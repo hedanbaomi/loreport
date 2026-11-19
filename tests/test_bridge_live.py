@@ -1,0 +1,590 @@
+"""End-to-end bridge tests against the actual server and an isolated local model."""
+
+import json
+import hashlib
+import io
+import tempfile
+import threading
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import room
+from bridge import client
+from bridge.client import (
+    BridgeError,
+    FileAdapter,
+    HostPolicy,
+    HTTPAdapter,
+    HTTPFailure,
+    Memory,
+    Server,
+    atomic_json,
+    process_once,
+)
+from server import make_server
+from storage import load_room
+from test_room import Player
+
+
+class ModelHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert "tools" not in body
+        result = json.dumps(
+            {"choices": [{"message": {"content": "本机模型的回复"}}]},
+            ensure_ascii=False,
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(result)))
+        self.end_headers()
+        self.wfile.write(result)
+
+
+class LiveBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.http = make_server("127.0.0.1", 0, self.root / "server.sqlite")
+        thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        self.app = self.http.app
+        origin = "http://127.0.0.1:" + str(self.http.server_port)
+        self.browser = Player(origin)
+        self.owner = self.browser.api(
+            "/api/register", {"name": "KP", "password": "fixture-password"}
+        )["user"]
+        with self.app.db.transaction(True) as con:
+            self.room_id = room.create(con, self.owner, {"name": "test"})["id"]
+            state = load_room(con, self.room_id)
+            self.kp = next(iter(state["seats"]))
+            result = self.app.action(
+                con,
+                state,
+                state["seats"][self.kp],
+                {
+                    "op": "seat.add",
+                    "id": "create-ai",
+                    "data": {"name": "Bot", "persona": "persona"},
+                },
+            )
+            self.seat, self.credential = result["seat"], result["credential"]
+        self.server = Server(origin)
+        self.identity = self.server.identify(self.credential)
+        self.memory = Memory(self.root / "memory")
+        self.memory.root.mkdir()
+        self.memory.initialize(self.identity)
+        self.server.connect(self.credential, self.memory.manifest())
+        self.policy = HostPolicy({})
+
+    def human(self, op, data):
+        with self.app.db.transaction(True) as con:
+            state = load_room(con, self.room_id)
+            return self.app.action(
+                con,
+                state,
+                state["seats"][self.kp],
+                {"op": op, "data": data, "id": uuid.uuid4().hex},
+            )
+
+    def wake(self):
+        self.human("ai.wake", {"seat": self.seat})
+        return self.server.state()["jobs"][0]
+
+    def test_loopback_model_closing_intent_archives_after_prose(self):
+        closing = "火种归位，调查结束。"
+
+        class ClosingModel(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt = json.loads(request["messages"][0]["content"])
+                assert prompt["job"]["channel"] == "ic"
+                message = json.dumps({
+                    "text": closing,
+                    "intents": [{"op": "room.archive", "data": {"archived": True}}],
+                }, ensure_ascii=False)
+                body = json.dumps({"choices": [{"message": {"content": message}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        self.wake()
+        model = ThreadingHTTPServer(("127.0.0.1", 0), ClosingModel)
+        thread = threading.Thread(target=model.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+        adapter = HTTPAdapter(f"http://127.0.0.1:{model.server_port}/v1/chat/completions", "local-test")
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        state = self.server.state()
+        self.assertTrue(state["view"]["archived"])
+        self.assertEqual(state["jobs"], [])
+        last_two = state["view"]["events"][-2:]
+        self.assertEqual(last_two[0]["text"], closing)
+        self.assertTrue(last_two[1]["text"].startswith("战役已封存"))
+        for mode in ("full", "story"):
+            report = self.browser.api(f"/api/rooms/{self.room_id}/export?mode={mode}")
+            self.assertIn(closing.encode(), report)
+
+    def test_invalid_credential_and_handover(self):
+        with self.assertRaises(HTTPFailure) as bad:
+            self.server.identify("not-a-valid-seat-token")
+        self.assertEqual(bad.exception.status, 401)
+        other = Server(self.server.base)
+        from bridge.client import BridgeError
+
+        with self.assertRaises(BridgeError):
+            other.connect(self.credential, dict(self.memory.manifest(), seat="wrong"))
+        self.assertEqual(self.server.state()["view"]["me"]["id"], self.seat)
+        other.connect(self.credential, self.memory.manifest())
+        with self.assertRaises(HTTPFailure):
+            self.server.state()
+        self.assertEqual(other.state()["view"]["me"]["id"], self.seat)
+
+    def test_file_http_swap_freeze_and_idempotent_reply(self):
+        adapter = FileAdapter(self.root / "exchange")
+        job = self.wake()
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        request = next(adapter.root.glob("*.request.json"))
+        atomic_json(
+            request.with_name(request.name.replace(".request.json", ".response.json")),
+            {"text": "文件工具的回复"},
+        )
+        self.human("room.settings", {"frozen": True})
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        self.assertFalse(list(adapter.root.glob("*.request.json")))
+        self.assertFalse(
+            any(
+                e.get("text") == "文件工具的回复"
+                for e in self.server.state()["view"]["events"]
+            )
+        )
+        self.human("room.settings", {"frozen": False})
+        # Wake again if freezing canceled the original in-flight job.
+        jobs = self.server.state()["jobs"]
+        if not jobs:
+            job = self.wake()
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        request = next(adapter.root.glob("*.request.json"))
+        atomic_json(
+            request.with_name(request.name.replace(".request.json", ".response.json")),
+            {"text": "文件工具的回复"},
+        )
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        self.server.action(
+            "bridge.reply",
+            {
+                "job": str(job["id"]),
+                "text": "文件工具的回复",
+                "channel": job["channel"],
+            },
+            "job:" + str(job["id"]),
+        )
+        self.assertEqual(
+            sum(
+                e.get("text") == "文件工具的回复"
+                for e in self.server.state()["view"]["events"]
+            ),
+            1,
+        )
+        model = ThreadingHTTPServer(("127.0.0.1", 0), ModelHandler)
+        thread = threading.Thread(target=model.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+        replacement = Server(self.server.base)
+        replacement.connect(self.credential, self.memory.manifest())
+        with self.assertRaises(HTTPFailure):
+            self.server.state()
+        self.server = replacement
+        self.wake()
+        process_once(
+            self.server,
+            self.memory,
+            HTTPAdapter(
+                "http://127.0.0.1:" + str(model.server_port) + "/v1/chat/completions",
+                "test",
+            ),
+            self.owner["id"],
+            self.policy,
+        )
+        self.assertTrue(
+            any(
+                e.get("text") == "本机模型的回复"
+                for e in self.server.state()["view"]["events"]
+            )
+        )
+
+    def test_private_relay_and_card_conflict(self):
+        self.human(
+            "game.card_create", {"id": self.seat, "seat": self.seat, "name": "Bot"}
+        )
+        self.human(
+            "control.request",
+            {
+                "seat": self.seat,
+                "operation": "memory.write",
+                "path": "campaign.json",
+                "content": '{"notes":"unique-private-test"}',
+            },
+        )
+        process_once(
+            self.server,
+            self.memory,
+            FileAdapter(self.root / "exchange"),
+            self.owner["id"],
+            self.policy,
+        )
+        self.assertEqual(
+            json.loads(
+                (self.memory.root / "campaign.json").read_text(encoding="utf-8")
+            )["notes"],
+            "unique-private-test",
+        )
+        self.assertNotIn(
+            "unique-private-test",
+            (self.memory.root / "snapshot.json").read_text(encoding="utf-8"),
+        )
+        with self.app.db.transaction() as con:
+            for table in ("rooms", "events", "receipts", "corrections"):
+                self.assertNotIn(
+                    "unique-private-test",
+                    str([tuple(row) for row in con.execute("SELECT * FROM " + table)]),
+                )
+        card_path = next((self.memory.root / "cards").glob("*.json"))
+        card = json.loads(card_path.read_text(encoding="utf-8"))
+        card["archive"]["background"] = "local change"
+        atomic_json(card_path, card)
+        self.human(
+            "game.change",
+            {
+                "card": self.seat,
+                "change": {
+                    "kind": "archive",
+                    "key": "background",
+                    "value": "remote change",
+                },
+            },
+        )
+        process_once(
+            self.server,
+            self.memory,
+            FileAdapter(self.root / "exchange"),
+            self.owner["id"],
+            self.policy,
+        )
+        self.assertEqual(
+            json.loads(card_path.read_text(encoding="utf-8"))["archive"]["background"],
+            "local change",
+        )
+        self.assertTrue(list((self.memory.root / "card-conflicts").glob("*.json")))
+
+    def test_offline_card_upload_waits_for_kp_and_deduplicates(self):
+        self.human(
+            "game.card_create", {"id": self.seat, "seat": self.seat, "name": "Bot"}
+        )
+        self.human(
+            "game.change",
+            {
+                "card": self.seat,
+                "change": {"kind": "appearance", "value": "Brown coat"},
+            },
+        )
+        self.human(
+            "game.change",
+            {"card": self.seat, "change": {"kind": "status", "name": "Ready"}},
+        )
+        adapter = FileAdapter(self.root / "exchange")
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        path = next((self.memory.root / "cards").glob("*.json"))
+        card = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(card["name"], "Bot")
+        self.assertEqual(card["appearance"], "Brown coat")
+        self.assertEqual(card["statuses"][0]["name"], "Ready")
+        card["archive"]["background"] = "offline edit"
+        card["name"] = "untrusted local override"
+        card["statuses"] = []
+        atomic_json(path, card)
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        game = self.server.state()["view"]["game"]
+        requests = [
+            r
+            for r in game["requests"]
+            if r["status"] == "pending" and r["change"]["kind"] == "archive_sync"
+        ]
+        self.assertEqual(len(requests), 1)
+        restored = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(restored["name"], "Bot")
+        self.assertEqual(restored["statuses"][0]["name"], "Ready")
+        self.human("game.review", {"id": requests[0]["id"], "approve": True})
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        self.assertEqual(
+            json.loads(path.read_text(encoding="utf-8"))["archive"]["background"],
+            "offline edit",
+        )
+
+    def test_cli_missing_path_reports_handover_and_reuses_registration(self):
+        credential = self.human("seat.key", {"seat": self.seat})["credential"]
+        profile = self.root / "profile"
+        args = [
+            "--server",
+            self.server.base,
+            "--credential-stdin",
+            "--adapter-dir",
+            str(self.root / "exchange-cli"),
+            "--once",
+        ]
+        with patch.object(Path, "home", return_value=profile):
+            with patch("sys.stdin", io.StringIO(credential + "\n")):
+                with self.assertRaisesRegex(BridgeError, "no registered memory"):
+                    client.main(args)
+            with self.app.db.transaction() as con:
+                self.assertEqual(
+                    load_room(con, self.room_id)["seats"][self.seat]["status"],
+                    "handover",
+                )
+            with patch("sys.stdin", io.StringIO(credential + "\n")):
+                self.assertEqual(
+                    client.main(args + ["--memory", str(self.memory.root)]), 0
+                )
+            self.human("chat.send", {"channel": "ic", "text": "catch up during swap"})
+            with patch("sys.stdin", io.StringIO(credential + "\n")):
+                self.assertEqual(client.main(args), 0)
+        self.assertIn(
+            "catch up during swap",
+            (self.memory.root / "snapshot.json").read_text(encoding="utf-8"),
+        )
+        manifest = json.loads(
+            (self.root / "exchange-cli" / "active.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["seat"]["seat"], self.seat)
+        self.assertEqual(manifest["active"], [])
+
+    def test_paged_history_restarts_after_role_revocation(self):
+        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        with self.app.db.transaction(True) as con:
+            state = load_room(con, self.room_id)
+            channel = "page-test-thread"
+            state["threads"][channel] = {
+                "id": channel,
+                "members": [self.kp],
+                "name": "private catchup",
+            }
+            commands = room.Commands(con, state, state["seats"][self.kp])
+            commands.record(
+                state["seats"][self.kp],
+                "dm/" + channel,
+                "private marker",
+                audience=[self.kp, self.seat],
+            )
+            for index in range(510):
+                commands.record(
+                    state["seats"][self.kp], "ooc", "page item " + str(index)
+                )
+            from storage import save
+
+            save(con, state)
+        requested = []
+        actual_request = client.request_json
+
+        def revoke_mid_sync(url, *args, **kwargs):
+            requested.append(url)
+            if (
+                "/api/bridge/events?" in url
+                and sum("/api/bridge/events?" in item for item in requested) == 1
+            ):
+                self.human("room.settings", {"listen": "off"})
+            return actual_request(url, *args, **kwargs)
+
+        with patch.object(client, "request_json", revoke_mid_sync):
+            result = self.server.state()
+        self.assertEqual(
+            len([item for item in requested if item.endswith("/api/bridge/state")]), 2
+        )
+        self.assertEqual(
+            sum(
+                item["text"].startswith("page item ")
+                for item in result["view"]["events"]
+            ),
+            510,
+        )
+        self.assertTrue(result["view"]["eventsComplete"])
+        self.assertFalse(
+            any(item["text"] == "private marker" for item in result["view"]["events"])
+        )
+
+    def test_structured_continuation_crosses_adapters_with_authoritative_receipts(self):
+        self.human(
+            "game.card_create", {"id": self.seat, "seat": self.seat, "name": "Bot"}
+        )
+        job = self.wake()
+        adapter = FileAdapter(self.root / "exchange-continuation")
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        key = hashlib.sha256(job["id"].encode()).hexdigest()
+        atomic_json(
+            adapter.root / (key + ".response.json"),
+            {
+                "text": "private intermediate text",
+                "intents": [
+                    {"op": "game.roll", "data": {"expression": "1d6"}},
+                    {"op": "host.read", "data": {"path": "anything"}},
+                ],
+                "continue": True,
+            },
+        )
+        process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        self.assertFalse((adapter.root / (key + ".request.json")).exists())
+        self.assertEqual(
+            json.loads((adapter.root / "active.json").read_text())["active"],
+            [hashlib.sha256((job["id"] + ":step:1").encode()).hexdigest()],
+        )
+        self.assertFalse(
+            any(
+                e.get("text") == "private intermediate text"
+                for e in self.server.state()["view"]["events"]
+            )
+        )
+        with patch.object(
+            HTTPAdapter, "respond", autospec=True, return_value={"text": "final answer"}
+        ) as respond:
+            process_once(
+                self.server,
+                self.memory,
+                HTTPAdapter("http://127.0.0.1:8099/unused", "fake"),
+                self.owner["id"],
+                self.policy,
+            )
+        next_job = respond.call_args.args[1]
+        self.assertEqual(next_job["step"], 1)
+        receipt, refused = next_job["action_receipts"]
+        self.assertEqual((receipt["op"], receipt["ok"]), ("game.roll", True))
+        self.assertIsInstance(receipt["result"], dict)
+        self.assertFalse(refused["ok"])
+        self.assertEqual(
+            sum(
+                e.get("text") == "final answer"
+                for e in self.server.state()["view"]["events"]
+            ),
+            1,
+        )
+
+    def test_map_is_authorized_and_old_copy_deleted_when_access_is_removed(self):
+        visible = self.human("scene.create", {"kind": "map", "name": "Visible"})["id"]
+        hidden = self.human(
+            "scene.create", {"kind": "map", "name": "Keeper only", "visibility": []}
+        )["id"]
+        with self.assertRaisesRegex(BridgeError, "not visible"):
+            client.acquire_map(self.server, self.memory, hidden)
+        result = client.acquire_map(self.server, self.memory, visible)
+        self.assertEqual(result.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        info = json.loads(
+            (self.memory.root / "latest-map.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual((info["scene"], info["projection"]["unit"]), (visible, "m"))
+        self.human("scene.settings", {"scene": visible, "visibility": []})
+        process_once(
+            self.server,
+            self.memory,
+            FileAdapter(self.root / "exchange-map"),
+            self.owner["id"],
+            self.policy,
+        )
+        self.assertFalse(result.exists())
+
+    def test_control_requires_current_lease_after_public_confirmation(self):
+        host = self.root / "approved-files"
+        host.mkdir()
+        target = host / "approved.txt"
+        target.write_text("unchanged", encoding="utf-8")
+        self.human(
+            "control.request",
+            {
+                "seat": self.seat,
+                "channel": "ic",
+                "operation": "host.write",
+                "path": "approved.txt",
+                "content": "changed",
+            },
+        )
+
+        def revoke_on_confirmation(details):
+            self.assertEqual(details["content"], "changed")
+            self.human("seat.key", {"seat": self.seat})
+            return True
+
+        policy = HostPolicy(
+            {
+                "root": str(host),
+                "files": {"approved.txt": ["write"]},
+                "confirm_private": False,
+            },
+            revoke_on_confirmation,
+        )
+        with self.assertRaises(HTTPFailure) as unavailable:
+            process_once(
+                self.server,
+                self.memory,
+                FileAdapter(self.root / "exchange-revoked"),
+                self.owner["id"],
+                policy,
+            )
+        self.assertEqual(unavailable.exception.status, 401)
+        self.assertEqual(target.read_text(encoding="utf-8"), "unchanged")
+        self.assertFalse((self.memory.root / "control-receipts.json").exists())
+
+    def test_draft_continuation_only_returns_staged_receipt_until_review(self):
+        self.human(
+            "game.card_create", {"id": self.seat, "seat": self.seat, "name": "Bot"}
+        )
+        self.human("seat.update", {"seat": self.seat, "draft": True})
+        self.wake()
+        adapter = HTTPAdapter("http://127.0.0.1:8099/unused", "fake")
+        model_results = [
+            {
+                "text": "draft intermediate",
+                "intents": [{"op": "game.roll", "data": {"expression": "1d6"}}],
+                "continue": True,
+            },
+            {"text": "draft final"},
+        ]
+        with patch.object(
+            HTTPAdapter, "respond", autospec=True, side_effect=model_results
+        ) as respond:
+            process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+            self.assertEqual(self.server.state()["view"]["game"]["rolls"], [])
+            process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+            receipt = respond.call_args.args[1]["action_receipts"][0]
+        self.assertEqual(receipt["result"], {"staged": True})
+        with self.app.db.transaction() as con:
+            state = load_room(con, self.room_id)
+            drafts = room.project(con, state, state["seats"][self.kp])["drafts"]
+            self.assertEqual(len(drafts), 1)
+            self.assertEqual(drafts[0]["text"], "draft final")
+        self.assertEqual(self.server.state()["view"]["game"]["rolls"], [])
+        self.human("ai.draft", {"id": drafts[0]["id"], "approve": True})
+        self.assertEqual(len(self.server.state()["view"]["game"]["rolls"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

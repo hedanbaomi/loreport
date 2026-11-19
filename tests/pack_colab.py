@@ -1,0 +1,54 @@
+"""Pack the source-only test payload for the hosted Colab acceptance notebook."""
+
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+FILES = (
+    "admin.py",
+    "server.py",
+    "room.py",
+    "storage.py",
+    "game.py",
+    "scenes.py",
+    "scheduler.py",
+    "bridge/__init__.py",
+    "bridge/client.py",
+    "integrations/mcp_stdio.py",
+    "tests/acceptance_external.py",
+)
+
+
+def pack(output, campaign=False, open_table=False):
+    root = Path(__file__).resolve().parents[1]
+    names = (*FILES, "tests/campaign_colab.py") if campaign or open_table else FILES
+    if open_table:
+        names = (*names, "tests/open_table_colab.py")
+    paths = [root / name for name in names]
+    if any(not path.is_file() or path.resolve() != path for path in paths):
+        raise ValueError(
+            "The acceptance sources must be regular files in this repository"
+        )
+    with ZipFile(output, "x", compression=ZIP_DEFLATED) as archive:
+        for name, path in zip(names, paths):
+            archive.write(path, name)
+        archive.writestr("tests/__init__.py", "")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output", type=Path, required=True, help="Path to a new ZIP file"
+    )
+    parser.add_argument(
+        "--campaign", action="store_true", help="Add the dual-seat campaign driver"
+    )
+    parser.add_argument(
+        "--open-table",
+        action="store_true",
+        help="Add the open-ended dual-seat table driver",
+    )
+    args = parser.parse_args()
+    pack(args.output, args.campaign, args.open_table)
+    print(args.output.resolve())

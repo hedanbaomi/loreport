@@ -1,0 +1,926 @@
+"""Room membership, per-seat projections and command dispatch."""
+
+import copy
+import base64
+import hashlib
+import json
+import secrets
+import threading
+import time
+from collections import defaultdict
+
+import game
+import scenes
+import scheduler
+from storage import active_user, digest, encode, save, uid
+
+
+ROLES = {"pl", "kp", "assistant", "observer"}
+PERMISSIONS = {
+    "chat",
+    "combat",
+    "cards",
+    "map",
+    "scenes",
+    "modules",
+    "ledger",
+    "secrets",
+    "drafts",
+    "npc",
+}
+_private = defaultdict(dict)
+_lock = threading.RLock()
+_last_seen = {}
+
+
+def string(value, label, limit=160, empty=False):
+    if (
+        not isinstance(value, str)
+        or len(value) > limit
+        or (not empty and not value.strip())
+    ):
+        raise ValueError(f"{label}无效（最多 {limit} 个字符）")
+    return value.strip()
+
+
+def allow(value, message="当前身份无权执行此操作"):
+    if not value:
+        raise PermissionError(message)
+
+
+def can(seat, feature):
+    return seat["role"] == "kp" or (
+        seat["role"] == "assistant" and feature in seat["permissions"]
+    )
+
+
+def human(seat):
+    return seat["kind"] == "human"
+
+
+def manages(seat, ai):
+    return human(seat) and ai["kind"] == "ai" and seat["owner"] == ai["admin"]
+
+
+def make_seat(user, name, role, kind="human", persona=None):
+    sid = uid()
+    return {
+        "id": sid,
+        "owner": user,
+        "admin": user,
+        "name": name,
+        "role": role,
+        "kind": kind,
+        "persona": persona or uid(),
+        "permissions": [],
+        "draft": False,
+        "wake": "mention",
+        "status": "offline" if kind == "ai" else "online",
+        "generation": 0,
+    }
+
+
+def create(con, user, data):
+    name = string(data.get("name"), "房间名称", 80)
+    seat = make_seat(user["id"], user["name"], "kp")
+    rid, invite = uid(), secrets.token_urlsafe(12)
+    room = {
+        "id": rid,
+        "name": name,
+        "owner": user["id"],
+        "invite": invite,
+        "revision": 1,
+        "seats": {seat["id"]: seat},
+        "threads": {},
+        "modules": {},
+        "audio": {},
+        "settings": {
+            "listen": "read",
+            "teamHP": "fuzzy",
+            "dndDC": 10,
+            "frozen": False,
+            "publicLimit": 4,
+            "privateLimit": 3,
+            "cardApproval": True,
+            "rule": string(data.get("rule") or "通用", "规则", 48),
+        },
+    }
+    con.execute(
+        "INSERT INTO rooms VALUES(?,?,?,?,?)",
+        (rid, invite, 1, int(time.time()), encode(room)),
+    )
+    con.execute("INSERT INTO members VALUES(?,?,?)", (rid, user["id"], seat["id"]))
+    return {"id": rid}
+
+
+LOUNGE = "0" * 24
+
+
+def join_lounge(con, user):
+    row = con.execute("SELECT body FROM rooms WHERE id=?", (LOUNGE,)).fetchone()
+    if row:
+        room = json.loads(row[0])
+    else:
+        room = {
+            "id": LOUNGE,
+            "kind": "lounge",
+            "owner": "",
+            "name": "团友闲聊",
+            "invite": secrets.token_urlsafe(18),
+            "revision": 1,
+            "seats": {},
+            "threads": {},
+            "modules": {},
+            "audio": {},
+            "settings": {
+                "listen": "off",
+                "teamHP": "fuzzy",
+                "frozen": False,
+                "publicLimit": 3,
+                "privateLimit": 3,
+                "cardApproval": True,
+            },
+        }
+        con.execute(
+            "INSERT INTO rooms VALUES(?,?,?,?,?)",
+            (LOUNGE, room["invite"], 1, int(time.time()), encode(room)),
+        )
+    if not con.execute(
+        "SELECT 1 FROM members WHERE user=? AND room=?", (user["id"], LOUNGE)
+    ).fetchone():
+        seat = make_seat(user["id"], user["name"], "pl")
+        room["seats"][seat["id"]] = seat
+        con.execute(
+            "INSERT INTO members VALUES(?,?,?)", (LOUNGE, user["id"], seat["id"])
+        )
+        save(con, room)
+    return {"id": LOUNGE}
+
+
+def target(room, sid):
+    if not isinstance(sid, str) or sid not in room["seats"]:
+        raise ValueError("席位不存在")
+    return room["seats"][sid]
+
+
+def channel_access(room, seat, channel, write=False):
+    if channel in ("ic", "ooc", "system"):
+        return not write or (
+            channel != "system" and (seat["role"] != "observer" or channel == "ooc")
+        )
+    if channel.startswith("dm/"):
+        if write and seat["role"] == "observer":
+            return False
+        thread = room["threads"].get(channel[3:])
+        return bool(
+            thread
+            and (
+                seat["id"] in thread["members"]
+                or (
+                    can(seat, "secrets")
+                    and room["settings"]["listen"]
+                    in (("intervene",) if write else ("read", "intervene"))
+                )
+            )
+        )
+    if channel.startswith("terminal/"):
+        ai = room["seats"].get(channel[9:])
+        return bool(
+            ai and ai["kind"] == "ai" and (seat["id"] == ai["id"] or manages(seat, ai))
+        )
+    return False
+
+
+def visible(room, seat, event):
+    audience = event.get("audience")
+    acl = event.get("acl")
+    if acl and seat["id"] not in acl["direct"]:
+        if acl["permission"] == "kp_only":
+            if seat["role"] != "kp":
+                return False
+        elif not can(seat, acl["permission"]):
+            return False
+    return (audience is None or seat["id"] in audience) and channel_access(
+        room, seat, event["channel"]
+    )
+
+
+def public_event(event):
+    result = {k: v for k, v in event.items() if k not in ("audience", "acl")}
+    if event["hidden"]:
+        result["text"] = ""
+    if event.get("audience") is not None:
+        result["knowers"] = list(event["audience"])
+    return result
+
+
+def event_stream(con, room, seat, since=None, through=None, start_id=0):
+    sql = "SELECT id,body FROM events WHERE room=? AND id>?"
+    # A revision also changes for edits to old events, so catch-up can replace a stale entry.
+    parameters = [room["id"], start_id]
+    if since is not None:
+        sql += " AND json_extract(body,'$.revision')>?"
+        parameters.append(since)
+    if through is not None:
+        sql += " AND json_extract(body,'$.revision')<=?"
+        parameters.append(through)
+    for row in con.execute(sql + " ORDER BY id", parameters):
+        event = json.loads(row["body"])
+        if visible(room, seat, event):
+            yield public_event(event)
+
+
+def events(con, room, seat, since=None):
+    return list(event_stream(con, room, seat, since))
+
+
+def event_page(con, room, seat, since, through, start_id):
+    batch = []
+    size = 0
+    for event in event_stream(con, room, seat, since, through, start_id):
+        cost = len(encode(event).encode())
+        if batch and (size + cost > 512 * 1024 or len(batch) >= 500):
+            return batch, batch[-1]["id"]
+        batch.append(event)
+        size += cost
+    return batch, None
+
+
+def private_records(rid):
+    now = time.time()
+    bucket = _private[rid]
+    for key in [k for k, v in bucket.items() if v["expires"] <= now]:
+        del bucket[key]
+    return bucket
+
+
+def private_view(room, seat):
+    with _lock:
+        return [
+            {k: v for k, v in r.items() if not k.startswith("_")}
+            for r in private_records(room["id"]).values()
+            if channel_access(room, seat, "terminal/" + r["seat"])
+            and r["admin"] == target(room, r["seat"])["admin"]
+        ]
+
+
+def seen(room, seat):
+    with _lock:
+        _last_seen[(room["id"], seat["id"])] = time.monotonic()
+
+
+def project(con, room, seat, since=None, with_events=True):
+    seatlist = []
+    for member in room["seats"].values():
+        item = dict(member)
+        if (
+            item["kind"] == "ai"
+            and item["status"] not in ("handover", "waiting")
+            and time.monotonic() - _last_seen.get((room["id"], item["id"]), -1000) > 45
+        ):
+            item["status"] = "offline"
+        elif item["kind"] == "ai" and item["status"] not in ("offline", "handover"):
+            item["status"] = scheduler.seat_activity(room, item["id"]) or item["status"]
+        seatlist.append(item)
+    return {
+        "id": room["id"],
+        "name": room["name"],
+        "owner": room["owner"],
+        "revision": room["revision"],
+        "accessRevision": room.get("accessRevision", 0),
+        "kind": room.get("kind", "campaign"),
+        "archived": room.get("archived", False),
+        "invite": room["invite"]
+        if human(seat) and (seat["owner"] == room["owner"] or seat["role"] == "kp")
+        else "",
+        "me": dict(seat),
+        "seats": seatlist,
+        "settings": room["settings"],
+        "events": events(con, room, seat, since) if with_events else [],
+        "threads": [
+            t
+            for t in room["threads"].values()
+            if channel_access(room, seat, "dm/" + t["id"])
+        ],
+        "drafts": scheduler.project(room, seat),
+        "controls": private_view(room, seat),
+        "modules": list(room["modules"].values()) if can(seat, "modules") else [],
+        "npcAliases": [
+            entry["name"]
+            for entry in room["modules"].values()
+            if entry["kind"] in ("npc", "monster")
+        ]
+        if can(seat, "npc") or can(seat, "combat")
+        else [],
+        "audio": room["audio"],
+        "game": game.project(room, seat),
+        "scenes": scenes.project(room, seat),
+    }
+
+
+def issue_key(con, room, seat, kind="credential"):
+    token = secrets.token_urlsafe(32)
+    con.execute(
+        "DELETE FROM keys WHERE room=? AND seat=? AND type=?",
+        (room["id"], seat["id"], kind),
+    )
+    if kind == "credential":
+        con.execute(
+            "DELETE FROM keys WHERE room=? AND seat=? AND type='lease'",
+            (room["id"], seat["id"]),
+        )
+    con.execute(
+        "INSERT INTO keys VALUES(?,?,?,?,?)",
+        (
+            digest(token),
+            room["id"],
+            seat["id"],
+            kind,
+            int(time.time()) + (86400 * 365 if kind == "credential" else 86400),
+        ),
+    )
+    return token
+
+
+class Commands:
+    def __init__(self, con, room, seat):
+        self.con, self.room, self.seat = con, room, seat
+
+    def record(self, seat, channel, text, audience=None, identity=None, portrayal=None):
+        event = {
+            "channel": channel,
+            "text": text,
+            "seat": seat["id"],
+            "name": seat["name"],
+            "speakerId": seat["owner"] if human(seat) else seat["id"],
+            "kind": seat["kind"],
+            "identity": identity or seat["name"],
+            "portrayal": portrayal or ("system" if channel == "system" else "persona"),
+            "at": int(time.time() * 1000),
+            "version": 1,
+            "revision": self.room["revision"] + 1,
+            "hidden": False,
+            "audience": audience,
+        }
+        if hasattr(audience, "acl"):
+            event["acl"] = audience.acl
+        row = self.con.execute(
+            "INSERT INTO events(room,body) VALUES(?,?)", (self.room["id"], "{}")
+        )
+        event["id"] = row.lastrowid
+        self.con.execute(
+            "UPDATE events SET body=? WHERE id=?", (encode(event), event["id"])
+        )
+        return event
+
+    def emit(self, text, audience=None):
+        return self.record(self.seat, "system", text, audience, "系统")
+
+    def chat(self, seat, channel, text, mentions=(), identity=None, portrayal=None):
+        room = self.room
+        allow(channel_access(room, seat, channel, True))
+        if channel.startswith("terminal/"):
+            ai = target(room, channel[9:])
+            item = {
+                "id": "local-" + uid(),
+                "seat": ai["id"],
+                "admin": ai["admin"],
+                "actor": seat["owner"],
+                "channel": channel,
+                "operation": "message",
+                "text": text,
+                "status": "message",
+                "expires": time.time() + 3600,
+            }
+            item["speaker"] = seat["id"]
+            item["name"] = seat["name"]
+            item["awaiting"] = human(seat) and not room["settings"]["frozen"]
+            with _lock:
+                private_records(room["id"])[item["id"]] = item
+            return {"id": item["id"]}
+        audience = (
+            None
+            if channel in ("ooc", "ic")
+            else [
+                s["id"]
+                for s in room["seats"].values()
+                if channel_access(room, s, channel)
+            ]
+        )
+        if channel == "ic" and (room.get("archived") or room.get("kind") == "lounge"):
+            raise ValueError("请到场外频道继续交流")
+        scheduler.check_chat(room, seat, channel, text)
+        if channel == "ic" and portrayal is None:
+            g = game.project(room, seat)
+            proxy = g.get("proxy") or {}
+            unit = next(
+                (
+                    u
+                    for u in g["initiative"]
+                    if u["id"] == proxy.get("unit")
+                    and proxy.get("seat") == seat["id"]
+                    and not u.get("hidden")
+                ),
+                None,
+            )
+            card = next(
+                (
+                    c
+                    for c in g["cards"]
+                    if c.get("seat") == seat["id"] and not c.get("npc")
+                ),
+                None,
+            )
+            identity = identity or (
+                unit["name"]
+                if unit
+                else "主持 · " + seat["name"]
+                if can(seat, "combat")
+                else (card or seat)["name"]
+            )
+            portrayal = (
+                "npc" if unit else "host" if can(seat, "combat") else "character"
+            )
+        event = self.record(seat, channel, text, audience, identity, portrayal)
+        eligible = []
+        for candidate in room["seats"].values():
+            sid = candidate["id"]
+            if (
+                candidate["kind"] != "ai"
+                or sid == seat["id"]
+                or not channel_access(room, candidate, channel, True)
+            ):
+                continue
+            named = sid in mentions or ("@" + candidate["name"]) in text
+            in_thread = (
+                channel.startswith("dm/")
+                and sid in room["threads"][channel[3:]]["members"]
+            )
+            if (
+                named
+                or in_thread
+                or (
+                    candidate.get("wake") == "free"
+                    and room.get("game", {}).get("mode") != "combat"
+                )
+            ):
+                eligible.append(sid)
+        scheduler.on_event(room, event, eligible)
+        return event
+
+    def run(self, op, d):
+        room, s, con = self.room, self.seat, self.con
+        if op == "room.archive":
+            allow(
+                room.get("kind") != "lounge"
+                and (s["role"] == "kp" or (human(s) and s["owner"] == room["owner"]))
+            )
+            if type(d.get("archived")) != bool:
+                raise ValueError("封存标识无效")
+            if not human(s):
+                allow(
+                    s["role"] == "kp"
+                    and d["archived"]
+                    and not room["settings"]["frozen"]
+                )
+            room["archived"] = d["archived"]
+            if room["archived"]:
+                scheduler.combat_changed(room)
+            self.emit(
+                "战役已封存，角色卡与场内记录已归档"
+                if room["archived"]
+                else "战役已恢复"
+            )
+            return {}
+        if (room.get("archived") or room.get("kind") == "lounge") and op.startswith(
+            ("game.", "scene.", "module.", "timeline.")
+        ):
+            raise PermissionError("当前只开放场外交流和档案查阅")
+        if op.startswith("game."):
+            allow(s["role"] != "observer")
+            old = room.get("game", {})
+            before = (
+                old.get("mode"),
+                old.get("round"),
+                old.get("current"),
+                old.get("ended"),
+                copy.deepcopy(old.get("reaction")),
+            )
+            res = game.apply(room, s, op, d, self.emit)
+            g = room.get("game", {})
+            after = (
+                g.get("mode"),
+                g.get("round"),
+                g.get("current"),
+                g.get("ended"),
+                g.get("reaction"),
+            )
+            if before != after:
+                scheduler.combat_changed(room)
+            if op == "game.end_turn":
+                host = next(
+                    (
+                        agent
+                        for agent in room["seats"].values()
+                        if agent["kind"] == "ai"
+                        and agent["role"] == "kp"
+                        and agent["id"] != s["id"]
+                    ),
+                    None,
+                )
+                if host:
+                    scheduler.wake_referee(
+                        room,
+                        s,
+                        host["id"],
+                        {
+                            "channel": "ic",
+                            "seat": s["id"],
+                            "speakerId": s["owner"] if human(s) else s["id"],
+                            "id": uid(),
+                            "text": "行动已结束，请主持裁决并调度下一位。",
+                        },
+                    )
+            if op in (
+                "game.next",
+                "game.focus",
+                "game.reaction",
+                "game.advance",
+                "game.mode",
+                "game.start",
+            ):
+                g = room.get("game", {})
+                unit = next(
+                    (u for u in g.get("initiative", []) if u["id"] == g.get("current")),
+                    {},
+                )
+                sid = (
+                    (g.get("reaction") or {}).get("seat")
+                    or unit.get("controller")
+                    or unit.get("seat")
+                )
+                if sid in room["seats"] and room["seats"][sid]["kind"] == "ai":
+                    scheduler.wake_turn(
+                        room,
+                        s,
+                        sid,
+                        {
+                            "channel": "ic",
+                            "text": "主持人点名，请按当前回合或反应行动",
+                            "seat": s["id"],
+                            "speakerId": s["owner"] if human(s) else s["id"],
+                            "id": uid(),
+                        },
+                    )
+            return res or {}
+        if op.startswith("scene."):
+            allow(s["role"] != "observer")
+            return scenes.apply(room, s, op, d, self.emit) or {}
+        if op == "chat.send":
+            ch = string(d.get("channel", "ic"), "频道", 100)
+            text = string(d.get("text"), "消息", 16000)
+            identity = None
+            portrayal = None
+            if ch == "ic":
+                projected = game.project(room, s)
+                alias = d.get("as")
+                if alias:
+                    options = (
+                        [
+                            m["name"]
+                            for m in room["modules"].values()
+                            if m["kind"] in ("npc", "monster")
+                        ]
+                        if can(s, "npc") or can(s, "combat")
+                        else []
+                    )
+                    if projected["mode"] == "combat":
+                        proxy = projected.get("proxy") or {}
+                        options = [
+                            u["name"]
+                            for u in projected["initiative"]
+                            if proxy.get("seat") == s["id"]
+                            and u["id"] == proxy.get("unit")
+                            and not u.get("hidden")
+                        ]
+                    allow(alias in options, "无权以该单位发言")
+                    identity = alias
+                    portrayal = "npc"
+            return {
+                "id": self.chat(
+                    s, ch, text, d.get("mentions", []), identity, portrayal
+                )["id"]
+            }
+        if op == "thread.create":
+            allow(s["role"] != "observer")
+            members = d.get("members")
+            if (
+                not isinstance(members, list)
+                or not members
+                or any(
+                    not isinstance(x, str) or x not in room["seats"] for x in members
+                )
+            ):
+                raise ValueError("请选择私聊对象")
+            tid = uid()
+            room["threads"][tid] = {
+                "id": tid,
+                "name": string(d.get("name") or "私聊", "名称", 80),
+                "members": list(dict.fromkeys([s["id"], *members])),
+            }
+            channel = "dm/" + tid
+            if d.get("text"):
+                self.chat(s, channel, string(d["text"], "首条私聊", 16000))
+            return {"id": tid, "channel": channel}
+        if op == "timeline.edit":
+            allow(can(s, "chat"))
+            row = con.execute(
+                "SELECT body FROM events WHERE id=? AND room=?",
+                (d.get("event"), room["id"]),
+            ).fetchone()
+            if not row:
+                raise LookupError("消息不存在")
+            event = json.loads(row[0])
+            allow(visible(room, s, event))
+            con.execute(
+                "INSERT INTO corrections VALUES(?,?,?)",
+                (event["id"], event["version"], encode(event)),
+            )
+            if d.get("restore"):
+                old = con.execute(
+                    "SELECT body FROM corrections WHERE event=? AND version<? ORDER BY version DESC LIMIT 1",
+                    (event["id"], event["version"]),
+                ).fetchone()
+                if not old:
+                    raise ValueError("没有上一版本")
+                original = json.loads(old[0])
+                event.update(text=original["text"], hidden=original["hidden"])
+            elif d.get("hide"):
+                event["hidden"] = True
+            else:
+                event.update(
+                    text=string(d.get("text"), "修订内容", 16000), hidden=False
+                )
+            event.update(version=event["version"] + 1, revision=room["revision"] + 1)
+            con.execute(
+                "UPDATE events SET body=? WHERE id=?", (encode(event), event["id"])
+            )
+            scheduler.timeline_changed(room, event)
+            return {}
+        if op == "room.settings":
+            allow(
+                s["role"] == "kp"
+                or (human(s) and s["owner"] == room["owner"] and set(d) == {"frozen"})
+            )
+            for key, val in d.items():
+                if (
+                    key in ("frozen", "cardApproval", "map_move_approval")
+                    and type(val) is bool
+                ):
+                    pass
+                elif (
+                    key in ("privateLimit", "publicLimit")
+                    and type(val) is int
+                    and 0 <= val <= 100
+                ):
+                    pass
+                elif key == "listen" and val in ("off", "read", "intervene"):
+                    pass
+                elif key == "teamHP" and val in ("fuzzy", "exact"):
+                    pass
+                elif key == "rule" and isinstance(val, str) and 0 < len(val) <= 48:
+                    pass
+                elif key == "dndDC" and type(val) is int and 1 <= val <= 40:
+                    pass
+                else:
+                    raise ValueError("房间设置无效")
+                room["settings"][key] = val
+            if d.get("frozen"):
+                scheduler.freeze(room)
+                with _lock:
+                    for entry in private_records(room["id"]).values():
+                        entry["awaiting"] = False
+            return {}
+        if op in ("seat.add", "seat.update", "seat.key"):
+            return self.membership(op, d)
+        if op == "ai.wake":
+            ai = target(room, d.get("seat"))
+            allow(can(s, "chat") or manages(s, ai))
+            scheduler.wake(
+                room,
+                ai["id"],
+                {
+                    "id": uid(),
+                    "seat": s["id"],
+                    "speakerId": s["owner"] if human(s) else s["id"],
+                    "channel": "ooc"
+                    if room.get("archived") or room.get("kind") == "lounge"
+                    else "ic",
+                    "text": "请回应主持点名",
+                },
+                manual=True,
+            )
+            return {}
+        if op == "ai.draft":
+            if type(d.get("approve")) is not bool:
+                raise ValueError("缺少审批决定")
+
+            def apply_staged(actor, action, payload):
+                scheduler.check_intent(room, actor, action, payload)
+                return Commands(con, room, actor).run(action, payload)
+
+            scheduler.review(
+                room,
+                s,
+                d.get("id"),
+                d["approve"],
+                d.get("text"),
+                self.chat,
+                apply_staged,
+            )
+            return {}
+        if op.startswith("module."):
+            allow(can(s, "modules"))
+            if op == "module.save":
+                mid = d.get("id") or uid()
+                if d.get("id") and mid not in room["modules"]:
+                    raise LookupError("档案不存在")
+                template = {**room["modules"].get(mid, {}), **d}
+                room["modules"][mid] = {
+                    "id": mid,
+                    "name": string(template.get("name"), "标题", 100),
+                    "text": string(template.get("text", ""), "内容", 80000, True),
+                    "kind": string(template.get("kind", "module"), "类型", 24),
+                }
+                if room["modules"][mid]["kind"] in ("npc", "monster"):
+                    room["modules"][mid].update(game.template_fields(template))
+                return {"id": mid}
+            if op == "module.delete" and d.get("id") in room["modules"]:
+                del room["modules"][d["id"]]
+                return {}
+        if op in ("audio.set", "audio.effect"):
+            allow(can(s, "chat"))
+            track = string(d.get("track", ""), "音轨", 6000000, True)
+            if track.startswith("data:"):
+                header, _, encoded = track.partition(",")
+                if header not in {
+                    "data:audio/" + mime + ";base64"
+                    for mime in ("mpeg", "ogg", "wav", "x-wav", "mp4", "webm")
+                }:
+                    raise ValueError("音频格式不支持")
+                body = base64.b64decode(encoded, validate=True)
+                if not 0 < len(body) <= 3 * 1024 * 1024:
+                    raise ValueError("音频过大或为空")
+                key = hashlib.sha256(body).hexdigest()
+                con.execute(
+                    "INSERT OR IGNORE INTO audio_assets VALUES(?,?,?,?)",
+                    (room["id"], key, header[5:-7], body),
+                )
+                track = f"/api/rooms/{room['id']}/audio/{key}"
+            elif track:
+                base = f"/api/rooms/{room['id']}/audio/"
+                if (
+                    not track.startswith(base)
+                    or not con.execute(
+                        "SELECT 1 FROM audio_assets WHERE room=? AND key=?",
+                        (room["id"], track[len(base) :]),
+                    ).fetchone()
+                ):
+                    raise ValueError("音轨不存在")
+            stamp = int(time.time() * 1000)
+            if op == "audio.effect":
+                room["audio"]["effect"] = {"id": uid(), "track": track, "at": stamp}
+            else:
+                room["audio"].update(
+                    track=track,
+                    playing=bool(d.get("playing")),
+                    position=max(0, float(d.get("position", 0))),
+                    volume=max(0, min(1, float(d.get("volume", 0.5)))),
+                    at=stamp,
+                )
+            return {}
+        if op == "control.request":
+            ai = target(room, d.get("seat"))
+            allow(manages(s, ai))
+            ch = string(d.get("channel") or "terminal/" + ai["id"], "入口", 100)
+            allow(
+                channel_access(room, s, ch, True)
+                and channel_access(room, ai, ch)
+                and (
+                    not ch.startswith("dm/")
+                    or set(room["threads"][ch[3:]]["members"]) == {s["id"], ai["id"]}
+                )
+            )
+            cmd = d.get("operation")
+            if cmd not in (
+                "host.read",
+                "host.write",
+                "host.delete",
+                "memory.read",
+                "memory.write",
+                "memory.list",
+                "persona.rollback",
+            ):
+                raise ValueError("不支持的本地操作")
+            destination = string(d.get("path", ""), "目标", 512, True)
+            content = string(d.get("content", ""), "内容", 100000, True)
+            obj = {
+                "id": uid(),
+                "seat": ai["id"],
+                "admin": ai["admin"],
+                "actor": s["owner"],
+                "channel": ch,
+                "operation": cmd,
+                "path": destination,
+                "content": content,
+                "revision": d.get("revision", destination),
+                "status": "pending",
+                "expires": time.time() + 300,
+            }
+            with _lock:
+                private_records(room["id"])[obj["id"]] = obj
+            return {"id": obj["id"]}
+        raise ValueError("未知操作")
+
+    def membership(self, op, d):
+        r, s = self.room, self.seat
+        owner = human(s) and r["owner"] == s["owner"]
+        steward = owner or (human(s) and s["role"] == "kp")
+        if op == "seat.add":
+            allow(human(s) and s["role"] != "observer")
+            role = d.get("role", "pl")
+            if role not in ROLES:
+                raise ValueError("职能无效")
+            allow(role not in ("kp", "assistant") or steward)
+            if len(r["seats"]) >= 100:
+                raise ValueError("房间席位已满")
+            persona = d.get("persona")
+            ai = make_seat(
+                s["owner"],
+                string(d.get("name"), "名称", 80),
+                role,
+                "ai",
+                string(persona, "本体标识", 120) if persona else None,
+            )
+            r["seats"][ai["id"]] = ai
+            return {"seat": ai["id"], "credential": issue_key(self.con, r, ai)}
+        subject = target(r, d.get("seat"))
+        if op == "seat.key":
+            allow(manages(s, subject))
+            allow(
+                active_user(self.con, subject["owner"])
+                and active_user(self.con, subject["admin"]),
+                "停用或待重置的账户无法签发席位凭证",
+            )
+            subject["status"] = "handover"
+            return {
+                "seat": subject["id"],
+                "credential": issue_key(self.con, r, subject),
+            }
+        for k, v in d.items():
+            if k == "seat":
+                continue
+            if k in ("role", "permissions"):
+                allow(steward and (subject["owner"] != r["owner"] or owner))
+                if k == "role" and v in ROLES:
+                    subject[k] = v
+                elif (
+                    k == "permissions"
+                    and isinstance(v, list)
+                    and all(x in PERMISSIONS for x in v)
+                ):
+                    subject[k] = v
+                else:
+                    raise ValueError("席位职能或授权无效")
+            elif k in ("admin", "draft", "wake", "name"):
+                allow(
+                    manages(s, subject)
+                    or (k == "name" and s["id"] == subject["id"])
+                    or (k == "draft" and can(s, "drafts"))
+                )
+                if k == "admin":
+                    allow(active_user(self.con, v), "管理员账户必须处于启用状态")
+                    if not any(
+                        human(x) and x["owner"] == v for x in r["seats"].values()
+                    ):
+                        raise ValueError("管理员必须是房间内的人类用户")
+                    if subject["admin"] == v:
+                        continue
+                    scheduler.cancel(r, subject["id"])
+                    subject["admin"] = v
+                    self.con.execute(
+                        "DELETE FROM keys WHERE room=? AND seat=?",
+                        (r["id"], subject["id"]),
+                    )
+                    subject["status"] = "handover"
+                elif k == "draft" and type(v) is bool:
+                    subject[k] = v
+                elif k == "name":
+                    subject[k] = string(v, "名称", 80)
+                elif k == "wake" and v in ("mention", "free", "manual"):
+                    subject[k] = v
+                else:
+                    raise ValueError("席位设置无效")
+            else:
+                raise ValueError("不支持的席位设置")
+        return {}

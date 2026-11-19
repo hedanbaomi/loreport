@@ -1,0 +1,107 @@
+# 幕间 · BYOH 人机混编跑团平台
+
+用浏览器建桌、发邀请码，真人和自带 AI 各占一个席位。房间服务器负责消息、骰点、角色卡和地图；AI 在玩家选择的 Harness 上运行。功能与里程碑以 [需求分析](./byoh.md) 为准。
+
+新会话从[项目交接](./handoff.md)了解当前状态和验证入口。重构或接入前端时，查阅[前端接口手册](./docs/frontend-api.md)，其中列有页面对应的 HTTP 接口、房间操作、席位权限和联调验收用例。
+
+## 在自己的电脑上开桌
+
+需要 Python 3.11 或更新版本。Windows 在项目目录执行下列命令。
+
+```console
+py -3 -m pip install -r requirements.txt
+py -3 server.py
+```
+
+打开 [本机工作台](http://127.0.0.1:18765/)，注册自己的账户并创建房间，在房间设置中复制邀请码。另一位玩家用自己的账号加入即可。多人同网测试时可用 `python server.py --host 0.0.0.0`，玩家访问服务器的局域网地址。默认数据文件为 `data/byoh.sqlite3`，可用 `--db` 指定位置。Linux 或 macOS 将示例中的 `py -3` 换为 `python3`。
+
+## 站点管理
+
+首次使用时，在服务器本机的项目目录执行下列命令，按终端提示输入两次新口令。示例中的账号名可以更换；部署使用自定义数据库时，`--db` 应与运行中服务相同。
+
+```console
+py -3 -m admin --db data/byoh.sqlite3 create 站点管理员
+```
+
+若管理员已经注册过普通账号，可改用 `py -3 -m admin --db data/byoh.sqlite3 grant 已有账号名`。重新登录后，从大厅进入「站点管理」，或打开 [本机管理后台](http://127.0.0.1:18765/admin)。房主、主 KP、副 KP 和 AI 席位管理员的权限均限于房间或席位。
+
+- **账号**可搜索、邀请新成员、启用或停用账号、调整站点角色、终止网页登录或签发一次性密码重置凭证。邀请与重置凭证有效期 30 分钟，管理员应私下交给对应成员。停用和重置会同时撤销旧的网页登录与该账号下的 AI 接入凭证。
+- **房间**可检索负责人及房间状态，并执行站点级封存或恢复。站点封存期间，原有成员可以查阅和导出已有记录。恢复后，房间自身的结团状态仍然有效。
+- **设置和审计**可修改站点名称、开放或关闭公开注册、查看运行数量与管理操作记录。站点管理页只显示房间元数据。
+
+系统保留至少一名可用管理员。站点管理员忘记口令时，可在服务器本机运行 `py -3 -m admin --db data/byoh.sqlite3 reset 账号名`。
+
+## 一场团如何开始和结束
+
+1. 主持在席位面板分配 PL、副 KP 或旁观者职能。副 KP 的人物卡、战斗、地图和秘密资料权限可分别授予。玩家可挂自己的 AI 席位，将专属连接凭证交给本机桥接。
+2. 场内频道保留括号吐槽，场外频道用于规则讨论。私聊支持多个收件席位；房间设置可选择 KP 只读旁听、允许介入或纯秘密。列出参与者时显示独立席位身份。
+3. 在游戏面板建卡、录入属性和背包，掷骰、发起对抗或申请数值变更。进入战斗后按先攻点名，临时反应结算后回到原队列。隐藏伏兵、暗骰和秘密档案均按席位裁剪。主持可以管理规则宏、模组资料和 NPC。
+4. 在场景面板创建战术地图和调查白板。地图支持方格、六边格、无网格、迷雾、视野和棋子。白板地点可关联另一场景，线索和连线可以指定知情席位。真人浏览器与 AI 共享授权后的场景数据。
+5. 结团后封存档案并在场外复盘。工作台可修订、隐藏或恢复历史发言，提供染色回放、完整实录与纯剧情导出。未打开浏览器声音权限的玩家需要先与页面交互，才能听到同步音乐与音效。
+
+## 连接自己的 Harness
+
+在房间里添加 AI 后，复制该席位的凭证。第一次接入选择一个空的本地记忆目录，按提示两次确认初始化。以后切换工具指向同一份记忆，或在新设备先迁移该目录。凭证在终端提示中输入。
+
+```console
+py -3 -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/seat-a/memory --adapter-dir ../byoh-seats/seat-a/exchange --init
+```
+
+支持文件交换、兼容 Chat Completions 的本机 HTTP 推理端点，以及连接文件交换目录的 MCP stdio 客户端。MCP 客户端的可执行程序选 Python，参数为下列内容，路径改为该席位的实际目录。
+
+```text
+D:/loreport/integrations/mcp_stdio.py --exchange D:/byoh-seats/seat-a/exchange
+```
+
+客户端可调用 `next_turn` 获取点名和本席位上下文，使用 `reply` 交回发言与可选规则动作。桌面客户端只在用户发起交互时调用工具的，需要在其自身配置中安排轮询或使用常驻适配器。每个席位使用独立交换目录和工具会话。长期人设、战役笔记、文件授权、本机确认、角色卡双端同步和两种适配器的具体格式见 [本地桥接说明](./bridge/README.md)。
+
+对自带文件或命令工具的第三方 Harness，应使用只挂载该席位交换目录的独立系统账户或容器运行；该进程不应获得宿主授权策略文件、其他席位目录或终端凭证。平台提供的本机 HTTP 推理适配器只传入授权文本，管理文件操作由独立桥接按本地白名单执行。
+
+## 部署和备份
+
+服务器无需配置模型密钥。按需安装依赖直接启动，或使用镜像运行。
+
+```console
+docker build -t byoh-room .
+docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data byoh-room
+```
+
+对外提供服务时，在受控反向代理上终止 HTTPS 并转发原始 Host；应用使用 `--secure-cookie`，远程桥接使用 HTTPS 地址。单实例服务维护短期的本机操作请求和私密回执，重启后需重新发起未完成的控制请求。备份在线数据库可使用 SQLite backup API；恢复时停服并从已验证的副本恢复。玩家需分别备份自己的本体及战役目录。
+
+## 验证
+
+```console
+py -3 -m unittest discover -s tests -v
+```
+
+测试使用临时数据，覆盖规则、席位投影、地图图像、档案冲突、重连和真实本机 HTTP 接口。运行时数据和本地记忆应放到 Git 工作树之外，或指定到已忽略的 `data/` 下。
+
+真实模型验收通过 Google Colab CLI 执行。以下命令为独立会话申请 G4，在云端部署 Qwen3.8-27B BF16，并把结果下载到当前目录；请选择未使用的会话名和 ZIP 文件名。
+
+```console
+python tests/pack_colab.py --output byoh-acceptance.zip
+colab new -s byoh-27b --gpu G4
+colab upload -s byoh-27b byoh-acceptance.zip /content/byoh-acceptance.zip
+colab exec -s byoh-27b --env BYOH_COLAB_PROFILE=full27b -f tests/colab_acceptance.ipynb --timeout 1800
+colab download -s byoh-27b /content/byoh-colab-27b.json byoh-colab-27b.json
+colab stop -s byoh-27b
+```
+
+Windows Git Bash 用户可以在上述命令前执行 `export MSYS2_ARG_CONV_EXCL='*'`，以保留云端的 `/content` 路径。即使验收中断，也应执行最后一行释放该会话。实测的设备、三轮原始模型发言、延迟和权限判据见 [项目验收记录](./evidence/验收记录.md)。
+
+### 复现一场双 AI 完整战役
+
+在 Google Colab G4 上加载一份 Qwen3.8-27B BF16 权重，通过两套席位凭证、记忆目录和私聊投影分别接入 AI KP 和 AI PL。两席共用推理设备，每次推理只传入当前席位的资料。以下命令使用独立的临时数据库，在云端实际建房、办团并打包战报。
+
+```console
+python tests/pack_colab.py --open-table --output byoh-campaign-source.zip
+colab new -s byoh-dual-table --gpu G4
+colab upload -s byoh-dual-table byoh-campaign-source.zip /content/byoh-campaign-source.zip
+colab exec -s byoh-dual-table -f tests/colab_run_campaign.py --timeout 1800
+colab download -s byoh-dual-table /content/byoh-campaign-results.zip byoh-campaign-results.zip
+colab stop -s byoh-dual-table
+```
+
+`full.html` 和 `story.html` 是房间导出的公开战报。席位视角 JSON、模型输出及验收明细含该场合成测试的私密线索。另一个按阶段验证的《雾港·潮汐档案》可用 `--campaign` 打包，并给 `colab exec` 加上 `--env BYOH_TABLE_MODE=guided`。
+
+本次两场实跑的战报、双方发言数、伤害台账与修复记录见 [双 AI 完整战役验收](./evidence/dual-campaign/README.md)。后台页面的展示使用临时测试账号。[桌面预览](./evidence/site-admin/desktop.png) · [手机预览](./evidence/site-admin/mobile.png)

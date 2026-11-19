@@ -1,0 +1,12 @@
+*
+!requirements.txt
+!Dockerfile
+!server.py
+!admin.py
+!room.py
+!storage.py
+!scheduler.py
+!game.py
+!scenes.py
+!web/
+!web/**

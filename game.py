@@ -1,0 +1,1435 @@
+"""Authoritative tabletop rules and seat-scoped projections.
+
+room['game'] contains cards keyed by seat/unit id, initiative entries, rolls,
+pending change requests and a ledger. A card's ``core`` is its sole numeric
+source; ``archive`` stores descriptive sections. Projections combine the two
+without maintaining a second, drifting copy of the numbers. No client supplied
+roll result is trusted. All mutations raise on invalid input or permissions.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+import secrets
+import unicodedata
+import uuid
+
+
+def _id():
+    return uuid.uuid4().hex
+
+
+def archive_hash(archive):
+    """Stable digest used by local archive synchronization and conflict checks."""
+    return hashlib.sha256(
+        json.dumps(
+            archive, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf8")
+    ).hexdigest()
+
+
+def _state(room):
+    return room.setdefault(
+        "game",
+        {
+            "mode": "free",
+            "round": 0,
+            "current": None,
+            "initiative": [],
+            "collecting": False,
+            "reaction": None,
+            "proxy": None,
+            "cards": {},
+            "rolls": [],
+            "requests": [],
+            "ledger": [],
+            "macros": {},
+        },
+    )
+
+
+def _gm(seat, permission=None):
+    return seat.get("role") == "kp" or (
+        seat.get("role") == "assistant"
+        and (
+            permission is None
+            or permission in seat.get("permissions", [])
+            or "*" in seat.get("permissions", [])
+        )
+    )
+
+
+def _require_gm(seat, permission):
+    if not _gm(seat, permission):
+        raise PermissionError("需要主持权限：" + permission)
+
+
+class Audience(list):
+    """Recipients at creation time, with live authorization metadata for events."""
+
+    def __init__(self, recipients, direct=(), permission="combat"):
+        super().__init__(dict.fromkeys(recipients))
+        self.acl = {"direct": list(dict.fromkeys(direct)), "permission": permission}
+
+
+def _gm_ids(room, permission="combat"):
+    eligible = (
+        (lambda s: s.get("role") == "kp")
+        if permission == "kp_only"
+        else (lambda s: _gm(s, permission))
+    )
+    return Audience(
+        [s["id"] for s in room.get("seats", {}).values() if eligible(s)],
+        permission=permission,
+    )
+
+
+def _text(value, label, limit=4000):
+    value = str(value or "").strip()
+    if not value or len(value) > limit:
+        raise ValueError(label + "不能为空或过长")
+    return value
+
+
+def _num(value, label="数值"):
+    if isinstance(value, bool):
+        raise ValueError(label + "必须是整数")
+    try:
+        n = int(value)
+        if str(value).strip() != str(n) and not isinstance(value, int):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise ValueError(label + "必须是整数")
+    if abs(n) > 1000000:
+        raise ValueError(label + "超出范围")
+    return n
+
+
+def _archive_fields(archive):
+    if (
+        not isinstance(archive, dict)
+        or len(archive) > 200
+        or any(
+            not isinstance(k, str)
+            or not k.strip()
+            or len(k) > 80
+            or not isinstance(v, str)
+            or len(v) > 20000
+            for k, v in archive.items()
+        )
+    ):
+        raise ValueError("角色卡档案格式无效")
+    return dict(archive)
+
+
+def _appearance(value):
+    if not isinstance(value, str) or len(value) > 2000:
+        raise ValueError("公开外貌应为 2000 字以内的文字")
+    return value.strip()
+
+
+_PRIVATE_STATUS = re.compile(
+    r"hidden|invisib|stealth|conceal|undetected|伏兵|埋伏|隐身|隱身|隐形|隱形|"
+    r"隐匿|隱匿|隐藏|隱藏|潜行|潛行"
+)
+
+
+def _public_status(status):
+    normalized = unicodedata.normalize("NFKC", status["name"]).casefold()
+    label = "".join(ch for ch in normalized if ch.isalnum())
+    return status.get("public") is True and not _PRIVATE_STATUS.search(label)
+
+
+def _status(data):
+    status = {"name": _text(data.get("name"), "状态", 80)}
+    status["rounds"] = _num(data.get("rounds", 0), "持续轮数")
+    if not 0 <= status["rounds"] <= 10000:
+        raise ValueError("持续轮数超出范围")
+    public = data.get("public", False)
+    if type(public) is not bool:
+        raise ValueError("公开状态标识无效")
+    if public:
+        status["public"] = True
+        if not _public_status(status):
+            raise ValueError("隐藏或隐身状态不能公开")
+    return status
+
+
+def _core_fields(core):
+    if not isinstance(core, dict) or len(core) > 200:
+        raise ValueError("模板数值格式无效")
+    numbers = {}
+    for key, value in core.items():
+        name = _text(key, "数值名称", 80)
+        if name in numbers:
+            raise ValueError("模板数值名称重复")
+        numbers[name] = _num(value)
+    return numbers
+
+
+def template_fields(data):
+    """Validate the shared structured NPC and monster template fields."""
+    numbers = _core_fields(data.get("core", {}))
+    raw = data.get("statuses", [])
+    if (
+        not isinstance(raw, list)
+        or len(raw) > 100
+        or any(not isinstance(item, dict) for item in raw)
+    ):
+        raise ValueError("模板状态格式无效")
+    statuses = [_status(item) for item in raw]
+    if len({item["name"] for item in statuses}) != len(statuses):
+        raise ValueError("模板状态名称重复")
+    return {
+        "core": numbers,
+        "archive": _archive_fields(data.get("archive", {})),
+        "appearance": _appearance(data.get("appearance", "")),
+        "statuses": statuses,
+    }
+
+
+def _card(game, key):
+    card = game["cards"].get(str(key))
+    if not card:
+        raise ValueError("角色卡不存在")
+    return card
+
+
+def _own(seat, card):
+    return card.get("seat") == seat["id"]
+
+
+def _read_card(seat, card):
+    return _own(seat, card) or _gm(seat, "cards")
+
+
+def _audience(room, *ids, permission="cards"):
+    direct = list(dict.fromkeys(filter(None, ids)))
+    return Audience(
+        [*direct, *_gm_ids(room, permission)], direct=direct, permission=permission
+    )
+
+
+def _dice(expression):
+    """Evaluate bounded NdM +/- integer expressions, never Python code."""
+    expression = re.sub(r"\s+", "", str(expression).lower())
+    if (
+        not expression
+        or len(expression) > 120
+        or not re.fullmatch(r"[0-9d+\-]+", expression)
+    ):
+        raise ValueError("骰式格式应为 2d6+3 或 1d20-1")
+    tokens = re.findall(r"[+-]?[^+-]+", expression)
+    if "".join(tokens) != expression or len(tokens) > 20:
+        raise ValueError("无效骰式")
+    total = 0
+    detail = []
+    dice_count = 0
+    for token in tokens:
+        sign = -1 if token.startswith("-") else 1
+        part = token.lstrip("+-")
+        if "d" in part:
+            match = re.fullmatch(r"(\d*)d(\d+)", part)
+            if not match:
+                raise ValueError("无效骰式")
+            count, sides = int(match.group(1) or 1), int(match.group(2))
+            dice_count += count
+            if count < 1 or dice_count > 100 or sides < 2 or sides > 10000:
+                raise ValueError("骰子数量或面数超出范围")
+            values = [secrets.randbelow(sides) + 1 for _ in range(count)]
+            total += sign * sum(values)
+            detail.append({"sign": sign, "dice": part, "values": values})
+        else:
+            value = int(part)
+            if value > 1000000:
+                raise ValueError("修正值过大")
+            total += sign * value
+            detail.append({"modifier": sign * value})
+    return total, detail
+
+
+def _coc_roll(bonus):
+    # CoC percentile tens digits: 00 is 100, not zero.
+    bonus = _num(bonus, "奖惩骰")
+    if abs(bonus) > 2:
+        raise ValueError("奖惩骰支持 -2 至 2")
+    ones = secrets.randbelow(10)
+    tens = [secrets.randbelow(10) for _ in range(abs(bonus) + 1)]
+    candidates = [10 * t + ones or 100 for t in tens]
+    value = (
+        min(candidates)
+        if bonus > 0
+        else max(candidates)
+        if bonus < 0
+        else candidates[0]
+    )
+    return value, [
+        {"ones": ones, "tens": tens, "candidates": candidates, "bonus": bonus}
+    ]
+
+
+def _parse_st(text):
+    text = _text(text, "录卡指令", 4000)
+    text = re.sub(r"^\.st\s*", "", text, flags=re.I)
+    result = []
+    pattern = re.compile(
+        r"\s*[,，;；]?\s*([^\W\d_][^\d\s,，;；:：=]*?)\s*[:：=]?\s*([+-]?\d+)\s*[%％]?",
+        re.UNICODE,
+    )
+    pos = 0
+    while pos < len(text):
+        match = pattern.match(text, pos)
+        if not match:
+            if not text[pos:].strip():
+                break
+            raise ValueError("录卡格式错误，请使用 .st 力量60敏捷50 HP12")
+        result.append((match.group(1), _num(int(match.group(2)))))
+        pos = match.end()
+    if not result or len(result) > 100 or any(len(key) > 80 for key, _ in result):
+        raise ValueError("录卡需要 1 至 100 个数值")
+    if len({key for key, _ in result}) != len(result):
+        raise ValueError("录卡包含重复数值名称")
+    return result
+
+
+_IMPORT_SECTIONS = {
+    "属性": None,
+    "attributes": None,
+    "能力值": None,
+    "ability scores": None,
+    "技能": None,
+    "skills": None,
+    "资源": None,
+    "resources": None,
+    "背包": "背包",
+    "物品": "背包",
+    "装备": "背包",
+    "携带物品": "背包",
+    "inventory": "背包",
+    "equipment": "背包",
+    "gear": "背包",
+    "法术": "法术",
+    "法术列表": "法术",
+    "spells": "法术",
+    "能力": "能力",
+    "特质": "能力",
+    "abilities": "能力",
+    "traits": "能力",
+    "外貌": "外貌",
+    "appearance": "外貌",
+    "背景": "背景",
+    "背景故事": "背景",
+    "background": "背景",
+    "backstory": "背景",
+    "秘密": "秘密",
+    "秘密栏": "秘密",
+    "隐藏秘密": "秘密",
+    "secret": "秘密",
+    "secrets": "秘密",
+}
+_IMPORT_RESOURCES = {
+    "hp": "HP",
+    "生命": "HP",
+    "生命值": "HP",
+    "体力": "HP",
+    "hit points": "HP",
+    "san": "SAN",
+    "理智": "SAN",
+    "理智值": "SAN",
+    "sanity": "SAN",
+    "mp": "MP",
+    "魔法值": "MP",
+    "魔力": "MP",
+    "magic points": "MP",
+    "hpmax": "HP_MAX",
+    "hp_max": "HP_MAX",
+    "最大生命": "HP_MAX",
+    "最大生命值": "HP_MAX",
+    "luck": "幸运",
+    "幸运值": "幸运",
+    "ammo": "弹药",
+    "slots": "法术位",
+}
+_RESOURCE_KEYS = {
+    "hp": ("HP", "生命值", "生命", "Hit Points"),
+    "san": ("SAN", "理智", "理智值", "Sanity"),
+    "mp": ("MP", "魔法值", "魔力", "Magic Points"),
+    "luck": ("幸运", "Luck", "幸运值"),
+    "ammo": ("弹药", "Ammo", "弹药量"),
+    "slots": ("法术位", "Slots", "Spell Slots"),
+}
+
+
+def _resource_shortcuts(card):
+    keys = {key.casefold(): key for key in card["core"]}
+    custom = card.get("resourceKeys", {})
+    shortcuts = {}
+    for name, aliases in _RESOURCE_KEYS.items():
+        configured = custom.get(name)
+        if configured:
+            shortcuts[name] = configured if configured in card["core"] else None
+        else:
+            shortcuts[name] = next(
+                (
+                    keys[label.casefold()]
+                    for label in aliases
+                    if label.casefold() in keys
+                ),
+                None,
+            )
+    return shortcuts
+
+
+_IMPORT_STAT = re.compile(
+    r"([^:：=\d\n]{1,80}?)\s*[:：=]\s*([+-]?\d+)"
+    r"(?:\s*/\s*(\d+))?\s*[%％]?"
+)
+_IMPORT_KEY = re.compile(r"[\w\-]+(?: [\w\-'()（）/]+)*")
+_IMPORT_ATTRIBUTES = frozenset(
+    "力量 敏捷 体质 智力 感知 魅力 意志 体型 外貌 教育 STR DEX CON INT WIS CHA SIZ POW APP EDU".casefold().split()
+)
+
+
+def _parse_import(source):
+    """Recognize numerical blocks and keep other lines in private archive sections."""
+    core = {}
+    archive = {}
+    section = "导入档案"
+    for line in source.splitlines():
+        stripped = line.strip()
+        title, *suffix = re.split(r"[:：]", stripped, maxsplit=1)
+        value = suffix[0] if suffix else ""
+        header = title.strip("#【】[]").strip().casefold()
+        if header in _IMPORT_SECTIONS and not (
+            header in ("外貌", "appearance") and value.strip().isdigit()
+        ):
+            section = _IMPORT_SECTIONS[header]
+            if not value.strip():
+                continue
+            if section is not None:
+                archive.setdefault(section, []).append(value.strip())
+                continue
+            stripped = value.strip()
+        pairs = None
+        if section in (None, "导入档案"):
+            inline_st = re.match(
+                r"^\.st(?=\s|[\u3400-\u9fff]|$)", stripped, re.IGNORECASE
+            )
+            if inline_st or (stripped and stripped[0].isalpha()):
+                try:
+                    candidates = _parse_st(stripped)
+                except ValueError:
+                    candidates = []
+                if (
+                    candidates
+                    and not re.search(r"\d[dD]\d", stripped)
+                    and (
+                        inline_st
+                        or section is None
+                        or candidates[0][0].casefold() in _IMPORT_RESOURCES
+                        or candidates[0][0].casefold() in _IMPORT_ATTRIBUTES
+                    )
+                ):
+                    pairs = candidates
+            scalar = _IMPORT_STAT.fullmatch(stripped)
+            if scalar:
+                key, value, maximum = scalar.groups()
+                key = key.strip()
+                if _IMPORT_KEY.fullmatch(key) and header not in (
+                    "姓名",
+                    "角色名",
+                    "年龄",
+                    "name",
+                    "character name",
+                    "age",
+                ):
+                    resource = _IMPORT_RESOURCES.get(key.casefold(), key)
+                    if not maximum or resource in ("HP", "SAN", "MP"):
+                        pairs = [(resource, _num(int(value)))]
+                        if maximum:
+                            pairs.append((resource + "_MAX", _num(int(maximum))))
+        if pairs is not None:
+            keys = {_IMPORT_RESOURCES.get(k.casefold(), k): v for k, v in pairs}
+            if (
+                len(keys) == len(pairs)
+                and core.keys().isdisjoint(keys)
+                and len(core) + len(keys) <= 200
+            ):
+                core.update(keys)
+                continue
+        archive.setdefault(section or "导入档案", []).append(line)
+    return {
+        "kind": "import",
+        "core": core,
+        "archive": _archive_fields(
+            {
+                key: "\n".join(lines).strip()
+                for key, lines in archive.items()
+                if any(lines)
+            }
+        ),
+    }
+
+
+def _check_result(total, target, system):
+    if system == "coc":
+        if total == 1:
+            return "大成功"
+        if total == 100 or (target < 50 and total >= 96):
+            return "大失败"
+        if total <= target // 5:
+            return "极难成功"
+        if total <= target // 2:
+            return "困难成功"
+        return "成功" if total <= target else "失败"
+    return "成功" if total >= target else "失败"
+
+
+def _visible_roll(roll, seat):
+    audience = roll["audience"]
+    if audience is None:
+        return True
+    if seat["id"] not in audience:
+        return False
+    # Older records did not retain recipient provenance. The roller is known;
+    # all other historical recipients require a currently held combat role.
+    acl = roll.get("acl") or {"direct": [roll.get("seat")], "permission": "combat"}
+    if seat["id"] in acl.get("direct", []):
+        return True
+    permission = acl.get("permission")
+    if permission == "kp_only":
+        return seat.get("role") == "kp"
+    return permission in ("combat", "cards") and _gm(seat, permission)
+
+
+def _unit(game, uid):
+    unit = next((u for u in game["initiative"] if u["id"] == uid), None)
+    if unit is None:
+        raise ValueError("先攻单位不存在")
+    return unit
+
+
+def _linked_units(game, card):
+    return [
+        u
+        for u in game["initiative"]
+        if u["id"] == card["id"] or u.get("card") == card["id"]
+    ]
+
+
+def _hidden_card(game, card):
+    units = _linked_units(game, card)
+    return card.get("npc") and (
+        any(u["hidden"] for u in units)
+        or (not card.get("public", False) and not any(not u["hidden"] for u in units))
+    )
+
+
+def _record(room, game, card, actor, action, detail, emit):
+    entry = {
+        "id": _id(),
+        "card": card["id"],
+        "actor": actor["id"],
+        "action": action,
+        "detail": detail,
+    }
+    game["ledger"].append(entry)
+    emit(
+        "角色卡变更：" + card["name"] + " · " + action,
+        _audience(room, card.get("seat")),
+    )
+
+
+def _consume_item(lines, item):
+    if item in lines:
+        lines.remove(item)
+        return
+    # Imports commonly describe stacks as "药水：2" or "药水 ×2".
+    stack = re.compile(
+        r"(\s*(?:[-*•]\s*)?" + re.escape(item) + r"\s*(?:[:：×xX]\s*))([0-9]{1,7})(\s*)"
+    )
+    for index, line in enumerate(lines):
+        match = stack.fullmatch(line)
+        if match and int(match[2]) > 0:
+            remaining = int(match[2]) - 1
+            if remaining:
+                lines[index] = match[1] + str(remaining) + match[3]
+            else:
+                lines.pop(index)
+            return
+    raise ValueError("背包中没有该物品")
+
+
+def _change(room, game, card, actor, change, emit):
+    kind = change.get("kind")
+    if kind == "core":
+        key = _text(change.get("key"), "数值名称", 80)
+        action = change.get("action", "set")
+        old = card["core"].get(key, 0)
+        if action == "set":
+            new = _num(change.get("value"))
+        elif action == "delta":
+            new = old + _num(change.get("value"))
+        elif action == "half":
+            new = old // 2
+        else:
+            raise ValueError("未知数值操作")
+        if abs(new) > 1000000:
+            raise ValueError("数值超出范围")
+        card["core"][key] = new
+        note = f"{key}: {old} → {new}"
+        if key.upper() == "HP":
+            max_hp = card["core"].get("HP_MAX", card["core"].get("HPmax", 0))
+            if new <= 0:
+                note += "（生命归零，请裁决）"
+            if max_hp > 0 and old - new >= max_hp / 2:
+                note += "（单次失血至少一半，请裁决）"
+    elif kind == "archive":
+        key = _text(change.get("key"), "栏目", 80)
+        value = str(change.get("value", ""))
+        if len(value) > 20000:
+            raise ValueError("栏目内容过长")
+        card["archive"][key] = value
+        note = key + " 已更新"
+    elif kind == "item":
+        item = _text(change.get("item"), "物品名称", 120)
+        if "\n" in item or "\r" in item:
+            raise ValueError("物品名称不能换行")
+        action = change.get("action")
+        lines = [line for line in card["archive"].get("背包", "").splitlines() if line]
+        if action == "add":
+            lines.append(item)
+        elif action == "remove":
+            _consume_item(lines, item)
+        else:
+            raise ValueError("未知物品操作")
+        value = "\n".join(lines)
+        if len(value) > 20000:
+            raise ValueError("背包内容过长")
+        card["archive"]["背包"] = value
+        note = ("获得" if action == "add" else "消耗/移除") + "物品：" + item
+    elif kind == "archive_sync":
+        if change.get("base") != archive_hash(card["archive"]):
+            raise ValueError("角色卡版本冲突")
+        archive = _archive_fields(change.get("archive"))
+        card["archive"] = archive
+        card["shares"] = {k: v for k, v in card["shares"].items() if k in archive}
+        note = "完整档案已同步"
+    elif kind == "import":
+        numbers = _core_fields(change.get("core"))
+        sections = _archive_fields(change.get("archive"))
+        archive = dict(card["archive"])
+        for key, value in sections.items():
+            old = archive.get(key, "")
+            archive[key] = (
+                "\n".join(filter(None, (old, value))) if old != value else old
+            )
+        # Validate the complete merged card before changing either layer.
+        archive = _archive_fields(archive)
+        card["core"].update(numbers)
+        card["archive"] = archive
+        card["shares"] = {k: v for k, v in card["shares"].items() if k not in sections}
+        note = f"导入角色卡（{len(numbers)} 项数值、{len(sections)} 个栏目）"
+    elif kind == "appearance":
+        card["appearance"] = _appearance(change.get("value"))
+        note = "公开外貌已更新"
+    elif kind == "resource_key":
+        resource = change.get("resource")
+        if not isinstance(resource, str) or resource not in _RESOURCE_KEYS:
+            raise ValueError("资源类型无效")
+        value = change.get("key", "")
+        if not isinstance(value, str) or len(value) > 80:
+            raise ValueError("资源数值名称无效")
+        keys = card.setdefault("resourceKeys", {})
+        if value.strip():
+            keys[resource] = value.strip()
+        else:
+            keys.pop(resource, None)
+        note = "资源快捷键已更新"
+    elif kind == "status":
+        status = _status(change)
+        name, rounds = status["name"], status["rounds"]
+        card["statuses"] = [x for x in card["statuses"] if x["name"] != name]
+        if not change.get("remove"):
+            card["statuses"].append(status)
+        note = name + (
+            " 已移除" if change.get("remove") else f"（{rounds or '持续'}轮）"
+        )
+    else:
+        raise ValueError("未知变更类型")
+    _record(room, game, card, actor, note, copy.deepcopy(change), emit)
+
+
+def _submit_changes(room, g, card, seat, changes, pending_message, emit):
+    if not _gm(seat, "cards") and room.get("settings", {}).get("cardApproval", False):
+        g["requests"].extend(
+            {
+                "id": _id(),
+                "card": card["id"],
+                "seat": seat["id"],
+                "change": change,
+                "status": "pending",
+            }
+            for change in changes
+        )
+        emit(pending_message, _audience(room, seat["id"]))
+    else:
+        for change in changes:
+            _change(room, g, card, seat, change, emit)
+
+
+def _spawn_template(room, g, seat, data, emit):
+    _require_gm(seat, "modules")
+    _require_gm(seat, "cards")
+    template = room.get("modules", {}).get(str(data.get("template")))
+    if not template or template.get("kind") not in ("npc", "monster"):
+        raise ValueError("NPC 或怪物模板不存在")
+    initiative = data.get("initiative", False)
+    hidden = data.get("hidden", True)
+    if type(initiative) is not bool or type(hidden) is not bool:
+        raise ValueError("先攻或隐藏标识无效")
+    if initiative:
+        _require_gm(seat, "combat")
+    score = _num(data.get("score", 0), "先攻")
+    name = _text(data.get("name", template["name"]), "角色名", 100)
+    fields = template_fields(template)
+    notes = template.get("text", "")
+    archive = fields["archive"]
+    for offset in range(0, len(notes), 20000):
+        number = 1 + offset // 20000
+        label = "模板备注" if number == 1 else f"模板备注（{number}）"
+        while label in archive:
+            number += 1
+            label = f"模板备注（{number}）"
+        archive[label] = notes[offset : offset + 20000]
+    _archive_fields(archive)
+    key = _id()
+    used = g["cards"].keys() | {u["id"] for u in g["initiative"]}
+    while key in used:
+        key = _id()
+    card = {
+        "id": key,
+        "seat": None,
+        "name": name,
+        "npc": True,
+        "public": False,
+        "shares": {},
+        **fields,
+    }
+    g["cards"][key] = card
+    _record(room, g, card, seat, "从模板创建角色卡", {"template": template["id"]}, emit)
+    if initiative:
+        apply(
+            room,
+            seat,
+            "game.unit",
+            {"id": key, "card": key, "name": name, "score": score, "hidden": hidden},
+            emit,
+        )
+    return {"card": key, "unit": key if initiative else None}
+
+
+def apply(room, seat, op, data, emit):
+    """Apply a game.* operation; ``emit(text, audience=None)`` records events."""
+    g = _state(room)
+    data = data or {}
+    sid = seat["id"]
+    if seat.get("role") == "observer":
+        raise PermissionError("旁观者不能修改游戏状态")
+    if op == "game.mode":
+        _require_gm(seat, "combat")
+        mode = data.get("mode")
+        if mode not in ("free", "combat"):
+            raise ValueError("未知模式")
+        g.update(mode=mode, proxy=None, reaction=None)
+        if mode == "combat" and not g["round"]:
+            g["round"] = 1
+        emit("进入" + ("战斗轮" if mode == "combat" else "自由叙事"))
+    elif op == "game.roll":
+        expr = str(data.get("expression", "1d20"))
+        macro = g["macros"].get(expr)
+        private_macro = False
+        if macro:
+            if isinstance(macro, dict):
+                if macro.get("visibility") == "gm" and not _gm(seat, "combat"):
+                    raise ValueError("骰式格式应为 2d6+3 或 1d20-1")
+                private_macro = macro.get("visibility") == "gm"
+                expr = macro["expression"]
+            else:  # Existing macros were public.
+                expr = macro
+        system = data.get("system", "generic")
+        if system not in ("generic", "coc", "dnd"):
+            raise ValueError("未知规则")
+        target = data.get("target")
+        card_id = data.get("card", sid)
+        attribute_value = None
+        if data.get("attribute"):
+            card = _card(g, card_id)
+            if not _read_card(seat, card):
+                raise PermissionError("无法读取该角色的数值")
+            key = _text(data["attribute"], "属性", 80)
+            if key not in card["core"]:
+                raise ValueError("属性不存在")
+            attribute_value = card["core"][key]
+        if system == "coc":
+            total, detail = _coc_roll(data.get("bonus", 0))
+            expr = "CoC 百分骰"
+        elif system == "dnd" and (
+            attribute_value is not None or data.get("advantage", "normal") != "normal"
+        ):
+            advantage = data.get("advantage", "normal")
+            if advantage not in ("normal", "advantage", "disadvantage"):
+                raise ValueError("优势状态无效")
+            if attribute_value is None:
+                modifier = _num(data.get("modifier", 0), "检定修正")
+            else:
+                mode = data.get("attributeMode", "score")
+                if mode not in ("score", "modifier"):
+                    raise ValueError("角色数值类型无效")
+                modifier = (
+                    (attribute_value - 10) // 2 if mode == "score" else attribute_value
+                )
+            if target in (None, ""):
+                target = room.get("settings", {}).get("dndDC")
+            values = [
+                secrets.randbelow(20) + 1
+                for _ in range(1 if advantage == "normal" else 2)
+            ]
+            chosen = min(values) if advantage == "disadvantage" else max(values)
+            total = chosen + modifier
+            detail = [
+                {
+                    "dice": f"{len(values)}d20",
+                    "values": values,
+                    "chosen": chosen,
+                    "modifier": modifier,
+                }
+            ]
+            expr = {
+                "normal": "1d20",
+                "advantage": "优势 2d20",
+                "disadvantage": "劣势 2d20",
+            }[advantage]
+        else:
+            total, detail = _dice(expr)
+        if system != "dnd" and attribute_value is not None:
+            target = attribute_value
+        audience = data.get("audience")
+        if data.get("visibility") == "kp_only":
+            if seat.get("role") != "kp":
+                raise PermissionError("仅主主持可以进行仅 KP 可见的暗骰")
+            audience = _gm_ids(room, "kp_only")
+        elif data.get("visibility") not in (None, "public", "self_gm"):
+            raise ValueError("骰点可见范围无效")
+        elif data.get("visibility") == "self_gm":
+            audience = data.get("audience", [])
+        if audience is not None:
+            if not isinstance(audience, list) or any(
+                not isinstance(x, str) or x not in room["seats"] for x in audience
+            ):
+                raise ValueError("暗骰对象无效")
+            if data.get("visibility") != "kp_only":
+                # A PL's own dark roll remains visible; hosts receive it by role
+                # unless the caller explicitly included them as a recipient.
+                owner = [] if _gm(seat, "combat") else [sid]
+                audience = _audience(room, *owner, *audience, permission="combat")
+        if private_macro and (
+            audience is None
+            or any(
+                not _gm(room["seats"][recipient], "combat") for recipient in audience
+            )
+        ):
+            raise ValueError("主持专用宏只能向主持团队暗骰")
+        if (
+            audience is None
+            and str(card_id) in g["cards"]
+            and _hidden_card(g, g["cards"][str(card_id)])
+        ):
+            raise ValueError("隐藏单位的骰点必须使用暗骰")
+        result = (
+            _check_result(total, _num(target, "检定目标"), system)
+            if target not in (None, "")
+            else None
+        )
+        roll = {
+            "id": _id(),
+            "seat": sid,
+            "card": str(card_id),
+            "expression": expr,
+            "total": total,
+            "detail": detail,
+            "system": system,
+            "target": _num(target) if target not in (None, "") else None,
+            "result": result,
+            "label": str(data.get("label", ""))[:120],
+            "audience": list(audience) if audience is not None else None,
+            "acl": copy.deepcopy(audience.acl)
+            if isinstance(audience, Audience)
+            else None,
+        }
+        g["rolls"].append(roll)
+        emit(
+            f"{seat['name']} 掷出 {expr} = {total}"
+            + (f"（{result}）" if result else ""),
+            audience,
+        )
+        if g["collecting"] and (data.get("initiative") is True):
+            unit = next((u for u in g["initiative"] if u.get("seat") == sid), None)
+            if unit and (audience is None or unit["hidden"]):
+                unit["score"] = total
+                g["initiative"].sort(key=lambda u: u["score"], reverse=True)
+        if not _visible_roll(roll, seat):
+            return {"accepted": True}
+        return {key: roll[key] for key in ("id", "total", "result", "expression")}
+    elif op == "game.macro":
+        _require_gm(seat, "combat")
+        name = _text(data.get("name"), "宏名称", 80)
+        if data.get("delete"):
+            g["macros"].pop(name, None)
+        else:
+            expr = _text(data.get("expression"), "骰式", 120)
+            # Validate grammar without using a roll as an authoritative event.
+            if not re.fullmatch(
+                r"\s*\d*d\d+(?:\s*[+-]\s*(?:\d*d\d+|\d+))*\s*", expr.lower()
+            ):
+                raise ValueError("无效宏骰式")
+            visibility = data.get("visibility", "public")
+            if visibility not in ("public", "gm"):
+                raise ValueError("宏可见性无效")
+            g["macros"][name] = {"expression": expr, "visibility": visibility}
+        emit("规则宏已更新", _gm_ids(room, "combat"))
+    elif op == "game.collect":
+        _require_gm(seat, "combat")
+        g["collecting"] = bool(data.get("enabled"))
+        emit("先攻收集" + ("已开启" if g["collecting"] else "已结束"))
+    elif op == "game.unit":
+        _require_gm(seat, "combat")
+        uid = str(data.get("id") or _id())
+        existing = next((u for u in g["initiative"] if u["id"] == uid), None)
+        unit = copy.deepcopy(existing) if existing else {"id": uid, "active": True}
+        unit.update(
+            name=_text(data.get("name", unit.get("name")), "单位名称", 100),
+            seat=data.get("seat", unit.get("seat")),
+            score=_num(data.get("score", unit.get("score", 0))),
+            hidden=bool(data.get("hidden", unit.get("hidden", False))),
+            active=bool(data.get("active", unit.get("active", True))),
+            controller=data.get("controller", unit.get("controller")),
+            card=data.get("card", unit.get("card")),
+        )
+        if unit["seat"] and unit["seat"] not in room["seats"]:
+            raise ValueError("席位不存在")
+        if unit["controller"] and unit["controller"] not in room["seats"]:
+            raise ValueError("代理席位不存在")
+        if unit["card"] and unit["card"] not in g["cards"]:
+            raise ValueError("角色卡不存在")
+        if existing:
+            existing.update(unit)
+        else:
+            g["initiative"].append(unit)
+        g["initiative"].sort(key=lambda u: u["score"], reverse=True)
+        emit(
+            "先攻表已更新" if not unit["hidden"] else "隐藏先攻单位已更新",
+            _gm_ids(room, "combat") if unit["hidden"] else None,
+        )
+    elif op == "game.unit_batch":
+        _require_gm(seat, "combat")
+        entries = data.get("units")
+        if (
+            not isinstance(entries, list)
+            or not 1 <= len(entries) <= 50
+            or any(not isinstance(e, dict) for e in entries)
+        ):
+            raise ValueError("批量单位应为 1 至 50 项")
+        staged = copy.deepcopy(room)
+        events = []
+        for entry in entries:
+            apply(
+                staged,
+                seat,
+                "game.unit",
+                entry,
+                lambda text, audience=None: events.append((text, audience)),
+            )
+        room["game"] = staged["game"]
+        for text, audience in events:
+            emit(text, audience)
+    elif op == "game.initiative_auto":
+        _require_gm(seat, "combat")
+        ids = data.get("ids")
+        if (
+            not isinstance(ids, list)
+            or not 1 <= len(ids) <= 50
+            or any(not isinstance(x, str) for x in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("请选择 1 至 50 个不同单位")
+        staged = copy.deepcopy(room)
+        events = []
+        for uid in ids:
+            unit = _unit(staged["game"], uid)
+            roll_data = {
+                "expression": data.get("expression", "1d20"),
+                "label": unit["name"] + " 先攻",
+            }
+            if unit["hidden"]:
+                roll_data["audience"] = []
+            apply(
+                staged,
+                seat,
+                "game.roll",
+                roll_data,
+                lambda text, audience=None: events.append((text, audience)),
+            )
+            roll_id = staged["game"]["rolls"][-1]["id"]
+            apply(
+                staged,
+                seat,
+                "game.initiative_roll",
+                {"id": uid, "roll": roll_id},
+                lambda text, audience=None: events.append((text, audience)),
+            )
+        room["game"] = staged["game"]
+        for text, audience in events:
+            emit(text, audience)
+    elif op == "game.initiative_roll":
+        _require_gm(seat, "combat")
+        unit = _unit(g, data.get("id"))
+        roll = next((r for r in g["rolls"] if r["id"] == data.get("roll")), None)
+        if not roll or not _visible_roll(roll, seat):
+            raise ValueError("骰点不存在或不可见")
+        if roll["audience"] is not None and not unit["hidden"]:
+            raise ValueError("暗骰只能录入隐藏单位的先攻")
+        unit["score"] = roll["total"]
+        g["initiative"].sort(key=lambda u: u["score"], reverse=True)
+        emit(
+            "先攻骰已录入",
+            _gm_ids(room, "combat")
+            if unit["hidden"] or roll["audience"] is not None
+            else None,
+        )
+    elif op == "game.contest":
+        first = next((r for r in g["rolls"] if r["id"] == data.get("first")), None)
+        second = next((r for r in g["rolls"] if r["id"] == data.get("second")), None)
+        if (
+            not first
+            or not second
+            or not all(_visible_roll(r, seat) for r in (first, second))
+        ):
+            raise ValueError("对抗骰不存在或不可见")
+        # CoC compares success tiers first; ties remain a GM decision.
+        tiers = {
+            "大失败": 0,
+            "失败": 1,
+            "成功": 2,
+            "困难成功": 3,
+            "极难成功": 4,
+            "大成功": 5,
+        }
+        if (
+            first["system"] == second["system"] == "coc"
+            and first["result"]
+            and second["result"]
+        ):
+            a, b = tiers[first["result"]], tiers[second["result"]]
+        else:
+            a, b = first["total"], second["total"]
+        outcome = (
+            "第一方胜出" if a > b else "第二方胜出" if b > a else "平局，请主持裁决"
+        )
+        private = [r for r in (first, second) if r["audience"] is not None]
+        audience = None
+        if private:
+            recipients = set.intersection(*(set(r["audience"]) for r in private))
+            acls = [
+                r.get("acl") or {"direct": [r.get("seat")], "permission": "combat"}
+                for r in private
+            ]
+            direct = (
+                set.intersection(*(set(a.get("direct", [])) for a in acls)) & recipients
+            )
+            permission = (
+                "kp_only"
+                if any(a.get("permission") == "kp_only" for a in acls)
+                else "combat"
+            )
+            audience = Audience(
+                sorted(recipients), direct=sorted(direct), permission=permission
+            )
+        emit("对抗检定：" + outcome, audience)
+    elif op == "game.unit_remove":
+        _require_gm(seat, "combat")
+        u = _unit(g, data.get("id"))
+        g["initiative"].remove(u)
+        if g["current"] == u["id"]:
+            g["current"] = None
+            g["proxy"] = None
+        emit("先攻单位已移除", _gm_ids(room, "combat") if u["hidden"] else None)
+    elif op == "game.order":
+        _require_gm(seat, "combat")
+        ids = data.get("ids")
+        if (
+            not isinstance(ids, list)
+            or len(ids) != len(g["initiative"])
+            or set(ids) != {u["id"] for u in g["initiative"]}
+        ):
+            raise ValueError("先攻顺序必须包含所有单位且不能重复")
+        by_id = {u["id"]: u for u in g["initiative"]}
+        g["initiative"] = [by_id[x] for x in ids]
+        emit(
+            "先攻顺序已调整",
+            _gm_ids(room, "combat")
+            if any(u["hidden"] for u in g["initiative"])
+            else None,
+        )
+    elif op == "game.next":
+        _require_gm(seat, "combat")
+        if g["mode"] != "combat":
+            raise ValueError("请先进入战斗轮")
+        active = [u for u in g["initiative"] if u["active"]]
+        if not active:
+            raise ValueError("没有可行动单位")
+        current = next((i for i, u in enumerate(active) if u["id"] == g["current"]), -1)
+        next_i = (current + 1) % len(active)
+        if current >= 0 and next_i == 0:
+            g["round"] += 1
+            for card in g["cards"].values():
+                for status in card["statuses"]:
+                    if status["rounds"] > 0:
+                        status["rounds"] -= 1
+                        if status["rounds"] == 0:
+                            status["expired"] = True
+                            emit(
+                                f"{card['name']} 的状态 {status['name']} 已到期，请裁决",
+                                _audience(room, card.get("seat")),
+                            )
+        u = active[next_i]
+        g.update(current=u["id"], reaction=None, proxy=None, ended=False)
+        emit(
+            f"第 {g['round']} 轮：{u['name']} 行动",
+            _gm_ids(room, "combat") if u["hidden"] else None,
+        )
+    elif op == "game.focus":
+        _require_gm(seat, "combat")
+        if g["mode"] != "combat":
+            raise ValueError("请先进入战斗轮")
+        u = _unit(g, data.get("id"))
+        if not u["active"]:
+            raise ValueError("单位已退场")
+        g.update(current=u["id"], reaction=None, proxy=None, ended=False)
+        emit(f"点名 {u['name']} 行动", _gm_ids(room, "combat") if u["hidden"] else None)
+    elif op == "game.end_turn":
+        if g["mode"] != "combat" or not g["current"]:
+            raise ValueError("当前没有行动单位")
+        u = _unit(g, g["current"])
+        if not _gm(seat, "combat") and sid not in (u.get("seat"), u.get("controller")):
+            raise PermissionError("无权结束此单位的行动")
+        if g.get("ended"):
+            raise ValueError("该单位已结束行动")
+        g.update(proxy=None, reaction=None, ended=True)
+        emit(
+            f"{u['name']} 行动结束，返回中立主持",
+            _gm_ids(room, "combat") if u["hidden"] else None,
+        )
+    elif op == "game.reaction":
+        _require_gm(seat, "combat")
+        target = data.get("seat")
+        if target not in room["seats"]:
+            raise ValueError("席位不存在")
+        g["reaction"] = (
+            {"seat": target, "reason": str(data.get("reason", ""))[:300]}
+            if not data.get("complete")
+            else None
+        )
+        emit("临时响应已" + ("结束" if data.get("complete") else "点名"))
+    elif op == "game.proxy":
+        uid = data.get("id")
+        if uid is None:
+            _require_gm(seat, "combat")
+            g["proxy"] = None
+        else:
+            unit = _unit(g, uid)
+            if not _gm(seat, "combat") and unit.get("controller") != sid:
+                raise PermissionError("无权代理该单位")
+            if g["mode"] != "combat" or g["current"] != uid:
+                raise ValueError("只能代理当前行动单位")
+            if g.get("ended"):
+                raise ValueError("该单位已结束行动")
+            g["proxy"] = {"unit": uid, "seat": sid}
+        emit("主持代理状态已切换", _gm_ids(room, "combat"))
+    elif op == "game.spawn_template":
+        return _spawn_template(room, g, seat, data, emit)
+    elif op == "game.card_create":
+        key = str(data.get("id") or (_id() if data.get("npc") else sid))
+        owner = data.get("seat", sid)
+        if data.get("npc") or owner != sid or key != sid:
+            _require_gm(seat, "cards")
+        if key in g["cards"]:
+            raise ValueError("角色卡已存在")
+        if owner is not None and owner not in room["seats"]:
+            raise ValueError("席位不存在")
+        card = {
+            "id": key,
+            "seat": owner,
+            "name": _text(data.get("name", seat.get("name")), "角色名", 100),
+            "npc": bool(data.get("npc", False)),
+            "public": False,
+            "core": {},
+            "archive": {},
+            "statuses": [],
+            "shares": {},
+        }
+        g["cards"][key] = card
+        _record(room, g, card, seat, "创建角色卡", {}, emit)
+    elif op == "game.card_visibility":
+        _require_gm(seat, "cards")
+        card = _card(g, data.get("card"))
+        if not card["npc"]:
+            raise ValueError("只有 NPC 卡可设置公开状态")
+        card["public"] = bool(data.get("public"))
+        emit("NPC 卡可见性已更新", _gm_ids(room, "cards"))
+    elif op == "game.st":
+        card = _card(g, data.get("card", sid))
+        if not _read_card(seat, card):
+            raise PermissionError("无权修改角色卡")
+        changes = [
+            {"kind": "core", "key": key, "value": value}
+            for key, value in _parse_st(data.get("text"))
+        ]
+        _submit_changes(room, g, card, seat, changes, "批量录卡待审核", emit)
+    elif op == "game.card_sync":
+        card = _card(g, data.get("card", sid))
+        if not _read_card(seat, card):
+            raise PermissionError("无权同步角色卡")
+        if data.get("base") != archive_hash(card["archive"]):
+            raise ValueError("角色卡版本冲突")
+        change = {
+            "kind": "archive_sync",
+            "base": data["base"],
+            "archive": _archive_fields(data.get("archive")),
+        }
+        _submit_changes(room, g, card, seat, [change], "角色卡同步待审核", emit)
+    elif op in ("game.change", "game.request"):
+        card = _card(g, data.get("card", sid))
+        if not _read_card(seat, card):
+            raise PermissionError("无权修改角色卡")
+        change = data.get("change")
+        if not isinstance(change, dict):
+            raise ValueError("缺少变更内容")
+        if op == "game.request" or (
+            not _gm(seat, "cards")
+            and room.get("settings", {}).get("cardApproval", False)
+        ):
+            request = {
+                "id": _id(),
+                "card": card["id"],
+                "seat": sid,
+                "change": copy.deepcopy(change),
+                "status": "pending",
+            }
+            g["requests"].append(request)
+            emit("角色卡变更待审核", _audience(room, sid))
+        else:
+            _change(room, g, card, seat, change, emit)
+    elif op == "game.review":
+        _require_gm(seat, "cards")
+        request = next((r for r in g["requests"] if r["id"] == data.get("id")), None)
+        if not request or request["status"] != "pending":
+            raise ValueError("申请不存在或已处理")
+        if data.get("approve"):
+            _change(room, g, _card(g, request["card"]), seat, request["change"], emit)
+        request["status"] = "approved" if data.get("approve") else "rejected"
+        emit(
+            "角色卡申请已" + ("通过" if data.get("approve") else "拒绝"),
+            _audience(room, request["seat"]),
+        )
+    elif op == "game.share":
+        card = _card(g, data.get("card", sid))
+        if not _read_card(seat, card):
+            raise PermissionError("无权分享角色卡")
+        key = _text(data.get("key"), "栏目", 80)
+        if key not in card["archive"]:
+            raise ValueError("栏目不存在")
+        recipients = data.get("seats", [])
+        if not isinstance(recipients, list) or any(
+            x not in room["seats"] for x in recipients
+        ):
+            raise ValueError("分享对象无效")
+        card["shares"][key] = list(dict.fromkeys(recipients))
+        emit("角色卡栏目分享范围已更新", _audience(room, card.get("seat"), *recipients))
+    elif op == "game.import":
+        card = _card(g, data.get("card", sid))
+        if not _read_card(seat, card):
+            raise PermissionError("无权导入角色卡")
+        source = _text(data.get("text"), "角色卡文本", 30000)
+        change = _parse_import(source)
+        _submit_changes(room, g, card, seat, [change], "角色卡导入待审核", emit)
+    elif op == "game.settle":
+        card = _card(g, data.get("card", sid))
+        if not _read_card(seat, card):
+            raise PermissionError("无权结算该角色")
+        roll = next((r for r in g["rolls"] if r["id"] == data.get("roll")), None)
+        if not roll or not _visible_roll(roll, seat):
+            raise ValueError("骰点不存在或不可见")
+        if roll["total"] < 0:
+            raise ValueError("结算骰点不能为负数")
+        amount = roll["total"] * (
+            -1 if data.get("direction", "damage") == "damage" else 1
+        )
+        if data.get("direction", "damage") not in ("damage", "heal"):
+            raise ValueError("结算方向无效")
+        resource = _text(data.get("key", "HP"), "资源名", 80)
+        change = {
+            "kind": "core",
+            "key": resource,
+            "action": "delta",
+            "value": amount,
+            "roll": roll["id"],
+        }
+        if not _gm(seat, "cards") and room.get("settings", {}).get(
+            "cardApproval", False
+        ):
+            request_id = _id()
+            g["requests"].append(
+                {
+                    "id": request_id,
+                    "card": card["id"],
+                    "seat": sid,
+                    "change": change,
+                    "status": "pending",
+                }
+            )
+            emit("骰点结算待审核", _audience(room, sid))
+            return {"status": "pending", "requestId": request_id}
+        else:
+            before = card["core"].get(resource, 0)
+            _change(room, g, card, seat, change, emit)
+            return {
+                "status": "applied",
+                "card": card["id"],
+                "targetName": card["name"],
+                "resource": resource,
+                "before": before,
+                "after": card["core"][resource],
+                "delta": card["core"][resource] - before,
+                "rollId": roll["id"],
+            }
+    else:
+        raise ValueError("未知游戏操作")
+    return None
+
+
+def project(room, seat):
+    """Return a detached projection; never expose secret state to other seats."""
+    g = _state(room)
+    sid = seat["id"]
+    combat_gm = _gm(seat, "combat")
+    cards_gm = _gm(seat, "cards")
+    units = [copy.deepcopy(u) for u in g["initiative"] if not u["hidden"] or combat_gm]
+    visible_ids = {u["id"] for u in units}
+    cards = []
+    for card in g["cards"].values():
+        if not cards_gm and _hidden_card(g, card):
+            continue
+        result = {
+            "id": card["id"],
+            "seat": card["seat"],
+            "name": card["name"],
+            "npc": card["npc"],
+            "appearance": card.get("appearance", ""),
+        }
+        if _read_card(seat, card):
+            result.update(
+                core=copy.deepcopy(card["core"]),
+                archive=copy.deepcopy(card["archive"]),
+                archiveVersion=archive_hash(card["archive"]),
+                statuses=copy.deepcopy(card["statuses"]),
+                shares=copy.deepcopy(card["shares"]),
+                resourceKeys=dict(card.get("resourceKeys", {})),
+                resources=_resource_shortcuts(card),
+            )
+        else:
+            result["statuses"] = [
+                {"name": status["name"]}
+                for status in card["statuses"]
+                if not status.get("expired") and _public_status(status)
+            ]
+            result["archive"] = {
+                k: v
+                for k, v in card["archive"].items()
+                if sid in card["shares"].get(k, [])
+            }
+            if not card["npc"]:
+                if room.get("settings", {}).get("teamHP", "fuzzy") == "exact":
+                    result["hp"] = card["core"].get("HP")
+                    result["hpMax"] = card["core"].get(
+                        "HP_MAX", card["core"].get("HPmax")
+                    )
+                else:
+                    hp = card["core"].get("HP")
+                    maximum = card["core"].get("HP_MAX", card["core"].get("HPmax"))
+                    if hp is not None and maximum and maximum > 0:
+                        result["condition"] = (
+                            "濒死"
+                            if hp <= 0
+                            else "重伤"
+                            if hp / maximum <= 0.25
+                            else "轻伤"
+                            if hp < maximum
+                            else "健康"
+                        )
+        cards.append(result)
+    visible_cards = {card["id"] for card in cards}
+    ledger_gm = _gm(seat, "ledger")
+    ledger = []
+    for entry in g["ledger"]:
+        card = g["cards"].get(entry["card"])
+        if cards_gm or (card and _own(seat, card)):
+            ledger.append(copy.deepcopy(entry))
+        elif ledger_gm and entry["card"] in visible_cards:
+            # A ledger grant permits audit metadata, independently of private card access.
+            summary = {
+                "appearance": "更新公开外貌",
+                "archive": "修改档案",
+                "archive_sync": "同步档案",
+                "core": "修改数值",
+                "import": "导入角色卡",
+                "item": "更新背包",
+                "resource_key": "更新资源快捷键",
+                "status": "更新状态",
+            }
+            ledger.append(
+                {
+                    **{key: entry[key] for key in ("id", "card", "actor")},
+                    "action": summary.get(
+                        entry.get("detail", {}).get("kind"), "创建角色卡"
+                    ),
+                }
+            )
+    return {
+        "mode": g["mode"],
+        "round": g["round"],
+        "current": g["current"] if g["current"] in visible_ids else None,
+        "ended": g.get("ended", False) if g["current"] in visible_ids else False,
+        "initiative": units,
+        "collecting": g["collecting"],
+        "reaction": copy.deepcopy(g["reaction"]),
+        "proxy": copy.deepcopy(g["proxy"])
+        if combat_gm or (g["proxy"] and g["proxy"]["unit"] in visible_ids)
+        else None,
+        "cards": cards,
+        "rolls": [copy.deepcopy(r) for r in g["rolls"] if _visible_roll(r, seat)],
+        "requests": [
+            copy.deepcopy(r) for r in g["requests"] if cards_gm or r["seat"] == sid
+        ],
+        "ledger": ledger,
+        "macros": {
+            name: (macro["expression"] if isinstance(macro, dict) else macro)
+            for name, macro in g["macros"].items()
+            if not isinstance(macro, dict)
+            or macro.get("visibility") != "gm"
+            or combat_gm
+        },
+    }

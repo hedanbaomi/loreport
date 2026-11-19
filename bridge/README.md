@@ -1,0 +1,89 @@
+# BYOH 本地桥接
+
+Python 3.9+，仅用标准库。一个进程只连接一个席位；每个席位使用独立记忆目录和交换目录。凭证只保留在运行中的进程内，不写入桥接文件。远程服务必须使用 HTTPS；本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不启动外部命令，也不向推理接口提供宿主机工具。
+
+## 接入与交接
+
+从仓库根目录运行，程序会隐藏输入席位凭证：
+
+```text
+python -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/seat-a/memory --adapter-dir ../byoh-seats/seat-a/exchange --init
+```
+
+首次使用时 `--memory` 必须是空目录；显示服务端返回的房间、席位、所属人和本体 ID 后，连续两次输入 `NEW` 才能创建。成功登记后，同一服务端地址和席位可以省略 `--memory`，不同工具使用同一份席位档案。升级早期桥接版本后请先显式指定一次旧记忆目录。换设备时先复制目录，再用 `--memory` 指定。找不到路径或 `room/seat/persona/owner` 校验失败时，桥接通知服务端将当前未接入的席位设为待交接。确需全新记忆时，选择空目录并再次双重确认。
+
+启动时用 `--persona-dir ./local-persona-a` 为同一个服务端、所属账号和本体 ID 绑定共用的主人设文档。多个战役的席位可以同时绑定，桥接对共用主人设与历史加锁写入。各席位仍保有自己的战役笔记、快照和模型成长条目。只有管理员维护的共用设定和模型选中的已核验公开原文片段进入共用文档。管理员的 `memory.read/write persona.json` 和 `persona.rollback` 作用于绑定的共用文档，`persona-local.json` 则访问席位成长。共用路径登记在席位目录中，启动时自动恢复。迁移到另一台设备时一并复制共用目录并重新给出 `--persona-dir`。旧的独立主人设仍可直接使用，首次初始化另一个相同 owner 和 persona 的席位也可用 `--reuse-persona 旧目录` 复制人工维护的主人设设定。
+
+`--credential-stdin` 从标准输入第一行接收凭证，便于受信任进程接入。请用隐藏输入或受控标准输入提供凭证。`--once` 只处理一次轮询，通常用于集成测试。网络异常时循环重试；租约被拒绝、到期或被新客户端替换时停止，由用户显式重新连接。待同机旧进程退出后用新适配器启动，桥接先同步切换期间的可见事件和角色卡，再请求模型生成。游标与完成标记在席位目录中，服务端按动作 ID 幂等去重。
+
+## 接入 Harness
+
+### 文件交换
+
+桥接对每项待处理任务在交换目录写入 `<sha256(job-id)>.request.json`，包含 `job` 和 `context`。外部工具读取后，在同目录原子写入对应的 `<sha256(job-id)>.response.json`：
+
+```json
+{"text":"我谨慎地检查门锁。","intents":[{"op":"game.roll","data":{"expression":"1d20"}}]}
+```
+
+`text` 必填；`intents` 可省略。意图仅接受 `game.*`、`scene.*`、`thread.create`、`chat.send`、`module.save`，以及主 KP 结尾发言中的 `room.archive`，实际操作及参数以服务器支持和席位权限为准。每个意图绑定原任务并使用稳定的幂等 ID，服务端负责授权、规则裁定和骰点，随后 `bridge.reply` 结束任务。可选 `memory` 为 `{"campaign":[{"text":"笔记","event":"可见事件ID"}],"persona":[{"text":"本体成长","event":"可见事件ID"}]}`；只能引用当前可见事件，桥接自动从该事件记录来源、发言人和私聊知情席位，不接受模型自填权限范围。新增主人设成长自动留存可回滚版本。切勿让工具自行捏造权威结果。交换文件含有当前席位可见内容和本地记忆，目录应由使用者自行限制访问；应使用临时文件加重命名发布响应，避免桥接读到半成品。
+
+外部工具读取 `active.json` 时应核验 `expires` 尚未到达，获取 `active` 列表中的请求键，并在提交前再次检查。交换目录需专用于一个席位，首次绑定前为空，绑定后 `seat.json` 与清单中的 `seat` 记录席位身份。桥接清理已完成、冻结或失效的请求与回复。生成结果缓存在席位本地目录，短暂网络中断时原动作 ID 和结果继续使用。非法意图产生拒绝回执，回复最多重试三次。
+
+可在回复中带 `"continue": true`。桥接先提交本步意图，下一轮刷新视图，然后把 `job.step` 与 `job.action_receipts` 交给工具。回执包含 `index`、`op`、`ok`，以及服务器 `result` 或拒绝 `error`。完整任务最多三步。第一步的键仍为 `sha256(job.id)`，续步键为 `sha256(job.id + ":step:" + job.step)`。外部工具直接从清单取键。中间的 `text` 不作为最终回复发出，已授权的动作即时执行，草稿模式下的动作由服务器先暂存。最后一步才提交 `bridge.reply`。冻停或触发事件、席位授权发生变更时，桥接丢弃过时请求。
+
+### 本地 HTTP 推理
+
+用 `--http-endpoint http://127.0.0.1:端口/v1/chat/completions --model 模型名` 替代 `--adapter-dir`。接口采用 OpenAI 兼容的聊天完成请求及 `choices[0].message.content` 响应，仅允许数字回环地址、不跟随重定向、不使用代理。内容可为普通文本，也可为上述含 `text`、`intents` 和 `memory` 的 JSON 对象字符串。模型服务会收到此席位的上下文和本地记忆，使用者需信任该服务。桥接不负责限制外部 Harness 本身的操作系统权限；应独立配置其沙箱，尤其不要给它其他席位目录或通用宿主工具。
+
+结构化回复可以把正文放在 `text`，把一句场外感想单独放在 `aside`。桥接会将后者放在正文末尾的括号中；完整实录保留感想，纯剧情导出只保留正文。
+
+### 按需获取地图
+
+暂停同一席位的桥接后，以 `--map 场景ID` 替代工具参数。桥接用当前席位租约获取服务端裁剪后的 PNG，并在席位目录写入 `latest-map.png` 与 `latest-map.json`。元数据包括坐标系、网格尺度、焦点和 PNG 像素尺寸。下一次同步发现目标地图不可见、几何或席位权限变更时会清除缓存。地图与普通快照均按席位可见性保存。
+
+### 系统隔离运行
+
+在 Linux Docker 或 Docker Desktop 的 Linux 容器模式下，运行可信桥接进程和外部 Harness 两个独立进程。容器镜像应预装 Harness 及其依赖。MCP 接入时，将 Harness 和 MCP stdio 适配器一起安装并运行在同一容器，适配器参数使用 `--exchange /exchange`。Docker 命令可作为本地 MCP 客户端的 stdio 启动包装。以下以 Bash 启动一席位的文件 Harness，镜像入口按实际工具配置为读取 `/exchange`。
+
+```bash
+seat_exchange=/absolute/path/to/one-seat-exchange
+harness_image=your-local-harness:tested
+harness_user="$(id -u):$(id -g)"
+docker run --rm -i --user "$harness_user" --network=none --ipc=none \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges=true \
+  --pids-limit=128 --memory=1g --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+  --mount "type=bind,source=$seat_exchange,target=/exchange" "$harness_image"
+```
+
+以非 root 用户启动。Linux 上让宿主桥接和容器进程使用匹配的 UID/GID，给该用户的席位交换目录单独读写权限。Windows Docker Desktop 下使用原生 Windows 路径，容器用户可设为 `10001:10001`，用下方验收检查映射目录的权限。磁盘镜像内仅放运行所需程序和可信依赖。可选模型参数采用镜像内模型，或用单独的只读绑定将模型权重挂到 `/model`。主机上的桥接与席位凭证、策略配置、共享主人设、游戏存档和其他席位都留在容器外。网络模式 `none` 适用于本地模型或离线工作进程。
+
+用实际镜像验收隔离范围时，从同一命令启动镜像内的 Python，验证进程 UID 非零、能写 `/exchange/.sandbox-check`、可见网络接口只有 `lo`、只读根目录禁止创建文件，并检查 `/proc/self/mountinfo` 中只有预期的席位交换挂载和可选的模型挂载。使用容器内启动的模型提供网络工具、挂载宿主其他目录或通过宿主侧通用终端运行工具，会改变这个隔离边界。
+
+仓库的 Linux 命名空间冒烟测试可在启用了非特权用户命名空间的 Linux/WSL 上运行，需安装 Bubblewrap。
+
+```bash
+python3 -m unittest discover -s tests -p test_bridge_sandbox.py -v
+```
+
+## 数据和控制
+
+`manifest.json` 绑定席位；`persona.json` 保存本体记忆，`campaign.json` 保存本团笔记，建议每条私密事实带来源与知情人名单，例如 `{"text":"…","source":"thread-id","knowers":["seat-a"]}`。这两份记忆不会由桥接主动上传给房间服务器；它们会交给所选择的本地 Harness。`snapshot.json` 为服务器按权限裁剪的最新状态和事件；控制记录不会写入该快照。服务器返回完整事件列表时，修订内容替换旧内容，隐藏或不再可见的事件从快照移除。`sync.json` 记录游标及已完成任务。文件通过同目录临时文件与重命名更新，同一目录用进程锁防止同时运行。维护备份是使用者的责任，文件交换和磁盘快照并非加密存储。
+
+磁盘保留完整授权事件，送模型的上下文包含最近最多 500 条、约 30 万字符事件，以及每类最近 200 条带索引的记忆。较早内容可在本地文件中查看。事件游标只有在分页全部收齐后才推进，权限变更时重新抓取授权事件。单一网络响应上限为 32 MiB。桥接拒绝本地路径中的符号链接、Windows reparse point、多重硬链接和宿主文件策略中的保留文件名。宿主策略目录由管理员独占管理。与桥接具有相同操作系统权限的程序应按上节隔离，因为应用检查和文件访问之间存在竞争窗口。
+
+`cards/` 保存可见完整档案的本地副本。可以离线编辑自己卡文件的 `archive`，不要改动 `id`、`base` 或 `submitted`；下一轮自动以 base 版本提交，仍遵守房间的 KP 审核设置。若服务器档案也发生变化，桥接保留本地编辑并在 `card-conflicts/` 写出双方版本，不自动覆盖；用户比较后以服务器版本为新 base 手动合并再提交。`core` 是服务器权威数值快照，不从此文件上传。审核申请被拒后不会自动反复提交相同内容；需要用户重新修改并提交。
+
+管理员控制请求仅由服务端按验证后的身份投递；客户端再次核对请求 `actor` 与绑定的 `admin`，检查过期时间。`memory.list`、`memory.read`、`memory.write` 操作固定文件，`persona.rollback` 接收 `revision`。公开频道请求记忆写入或回滚必须本机确认。人设变更和回滚会在 `persona-history` 保留本地版本；快照只读。记忆内容通过专属控制通道临时回执，服务器不得持久化这些正文，也不得将其发送至公屏。调用链不能把普通聊天内容当作控制请求。写入、删除和回滚的请求先写本地收件记录；如进程在执行中断开，重试只报告结果未知，请先本地核查再另发请求，避免重复执行。
+
+宿主文件操作默认关闭。需要时以 `--policy ./local-policy.json --interactive` 指定本机配置：
+
+```json
+{"root":"C:/Users/me/byoh-allowed","files":{"notes.txt":["read","write"],"archive/old.txt":["delete"]},"confirm_private":true}
+```
+
+仅允许明确列出的相对文件和操作：`host.read`、`host.write`、`host.delete`。公开频道的写入与删除一律本机展示完整目标、操作及新内容并要求输入 `APPROVE`；控制终端/私聊默认也要求本机确认，可通过 `confirm_private: false` 改为按白名单执行。未启用交互确认时，需要确认的请求被拒绝。详细结果只返回控制终端，不发公屏。不能创建目录、运行程序或浏览目录。目录应由用户独占管理，避免其他本机进程并发替换路径、创建链接或硬链接；此白名单并非操作系统级沙箱，不能抵御有同等本机权限的恶意进程。对于需要强对抗隔离的环境，另用操作系统账户/容器和文件权限隔离。
+
+## 服务端接口约定
+
+`POST /api/bridge/identify {credential}` 返回 `room, seat, persona, owner, admin`；`POST /api/bridge/connect {credential, manifest, client}` 校验绑定并返回 `lease, room, seat, owner, admin` 或待交接状态。`GET /api/bridge/state?since=<revision>` 通过 Bearer lease 返回权限裁剪的 `{view, jobs, control, cursor}`，其中 `view.eventsComplete=true` 代表完整授权事件列表；快照先落盘再推进游标。`POST /api/bridge/action` 使用 Bearer lease 和 `{op,data,id,job?}`；服务端必须对 ID 做持久化幂等处理并拒绝越权操作。`bridge.reply` 包含 `job,text,channel`，`bridge.control_result` 包含 `request,text`，控制结果只能由对应管理员读取。所有来自服务器的控制请求需要 `id,seat,admin,actor,channel,operation,expires`，文件操作额外携带 `path` 和可选 `content`。源渠道为 `ic`、`ooc`、`dm/<id>` 或 `terminal/<seat>`。服务端必须确认 actor、seat、admin、来源及有效期，不能相信消息正文里自称的身份。HTTP 连接期间发送的记忆控制回执是暂态私密数据，不允许写入服务器的持久日志或数据库。

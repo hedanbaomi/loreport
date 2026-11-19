@@ -1,0 +1,617 @@
+"""Persisted room-local AI scheduling; callers serialize room transactions."""
+
+import copy
+import json
+import re
+import time
+import uuid
+
+
+JOB_TTL = 600
+MAX_INTENTS = 20
+MAX_STAGED_BYTES = 9 * 1024 * 1024
+_PROCESS = uuid.uuid4().hex
+_ASIDE = re.compile(r"\([^()（）\n]{1,80}\)|（[^()（）\n]{1,80}）")
+
+
+def _state(room):
+    return room.setdefault("scheduler", {"jobs": {}, "drafts": {}, "chains": {}})
+
+
+def _closed(room, channel=None):
+    return room["settings"].get("frozen") or (room.get("archived") and channel == "ic")
+
+
+def _campaign_intent(op):
+    return op.startswith(("game.", "scene.", "module."))
+
+
+def _campaign_closed(room):
+    return room.get("archived") or room.get("kind") == "lounge"
+
+
+def _turn_seat(room):
+    game = room.get("game", {})
+    if game.get("mode") != "combat":
+        return None
+    if reaction := game.get("reaction"):
+        return reaction["seat"]
+    unit = _current_unit(game)
+    if not game.get("ended") and unit.get("active", True):
+        return unit.get("controller") or unit.get("seat")
+    return None
+
+
+def _current_unit(game):
+    return next(
+        (
+            unit
+            for unit in game.get("initiative", [])
+            if unit["id"] == game.get("current")
+        ),
+        {},
+    )
+
+
+def _out_of_turn(room, seat):
+    return (
+        seat.get("kind") == "ai"
+        and seat.get("role") == "pl"
+        and room.get("game", {}).get("mode") == "combat"
+        and _turn_seat(room) != seat["id"]
+    )
+
+
+def check_chat(room, seat, channel, text):
+    if (
+        channel == "ic"
+        and _out_of_turn(room, seat)
+        and not _ASIDE.fullmatch(text.strip())
+    ):
+        raise PermissionError("请等主持人点名或轮到你行动")
+
+
+def check_intent(room, seat, op, data):
+    if _campaign_closed(room) and _campaign_intent(op):
+        raise PermissionError("当前只开放场外交流和档案查阅")
+    if not _out_of_turn(room, seat):
+        return
+    initiative = (
+        op == "game.roll"
+        and data.get("initiative") is True
+        and room["game"].get("collecting")
+    )
+    if (
+        op in ("game.roll", "game.contest", "game.end_turn", "scene.move")
+        and not initiative
+    ):
+        raise PermissionError("请等主持人点名或轮到你行动")
+
+
+def _turn(room):
+    game = room.get("game", {})
+    if game.get("mode") != "combat":
+        return None
+    return [
+        _state(room).get("turn", 0),
+        game.get("round"),
+        game.get("current"),
+        game.get("ended", False),
+        game.get("reaction"),
+    ]
+
+
+def _access(room, seat, channel, event):
+    import room as rooms
+
+    return (
+        rooms.channel_access(room, seat, channel, True)
+        and (channel != "ic" or not _campaign_closed(room))
+        and (not event or not event.get("hidden") and rooms.visible(room, seat, event))
+    )
+
+
+def _valid(room, work, seat):
+    if (
+        not seat
+        or seat.get("kind") != "ai"
+        or not _access(room, seat, work["channel"], work.get("event"))
+    ):
+        return False
+    if _campaign_closed(room) and (
+        "finishTurn" in work
+        or any(_campaign_intent(item["op"]) for item in work.get("intents", []))
+    ):
+        return False
+    if "finishTurn" in work and work["finishTurn"] != _turn(room):
+        return False
+    if work.get("finishArchive") and seat.get("role") != "kp":
+        return False
+    if work["channel"] != "ic" or seat.get("role") != "pl":
+        return True
+    turn = _turn(room)
+    return not _out_of_turn(room, seat) and work.get("turn", turn) == turn
+
+
+def _clean(room):
+    state = _state(room)
+    now, monotonic = time.time(), time.monotonic()
+    for job_id, job in list(state["jobs"].items()):
+        if (
+            job.get("expires", 0) <= now
+            or (job.get("process") == _PROCESS and job.get("deadline", 0) <= monotonic)
+            or not _valid(room, job, room["seats"].get(job["seat"]))
+        ):
+            del state["jobs"][job_id]
+    for draft_id, draft in list(state["drafts"].items()):
+        seat = room["seats"].get(draft["seat"])
+        if not _valid(room, draft, seat) or not _has_reviewer(room, seat, draft):
+            del state["drafts"][draft_id]
+    return state
+
+
+def combat_changed(room):
+    state = _state(room)
+    state["turn"] = state.get("turn", 0) + 1
+    _clean(room)
+
+
+def timeline_changed(room, event):
+    import room as rooms
+
+    state = _state(room)
+    for lane in ("jobs", "drafts"):
+        for work_id, work in list(state[lane].items()):
+            if (
+                work["channel"] == event["channel"]
+                and (seat := room["seats"].get(work["seat"]))
+                and rooms.visible(room, seat, event)
+            ):
+                del state[lane][work_id]
+
+
+def cancel(room, seat_id):
+    state = _state(room)
+    for lane in ("jobs", "drafts"):
+        for work_id, work in list(state[lane].items()):
+            if work["seat"] == seat_id:
+                del state[lane][work_id]
+
+
+def seat_activity(room, seat_id):
+    state = _clean(room)
+    if any(draft["seat"] == seat_id for draft in state["drafts"].values()):
+        return "draft"
+    if any(job["seat"] == seat_id for job in state["jobs"].values()):
+        return "thinking"
+    return None
+
+
+def busy(room, seat_id):
+    return seat_activity(room, seat_id) is not None
+
+
+def _scope(channel):
+    return "private" if channel.startswith("dm/") else "public"
+
+
+def _chain(state, channel, reset=False):
+    scope = _scope(channel)
+    chains = state["chains"]
+    if reset or scope not in chains:
+        # Rooms created before scope-wide limits stored separate counters per channel.
+        legacy = [
+            chains.pop(key)
+            for key in list(chains)
+            if key not in ("public", "private") and _scope(key) == scope
+        ]
+        chains[scope] = (
+            legacy[0]
+            if len(legacy) == 1 and not reset
+            else {
+                "count": 0 if reset else sum(item["count"] for item in legacy),
+                "epoch": uuid.uuid4().hex,
+            }
+        )
+    return chains[scope]
+
+
+def _limit(room, channel):
+    return room["settings"].get(
+        "privateLimit" if _scope(channel) == "private" else "publicLimit", 0
+    )
+
+
+def _claim(room, chain, channel):
+    if chain["count"] >= _limit(room, channel):
+        raise PermissionError("AI 连续发言已达上限")
+    chain["count"] += 1
+
+
+def wake(room, seat_id, event, manual=False):
+    import room as rooms
+
+    actor = room["seats"].get(event.get("seat"))
+    seat = room["seats"].get(seat_id)
+    if manual and (
+        not actor
+        or actor.get("kind") != "human"
+        or not (
+            rooms.can(actor, "chat")
+            or rooms.can(actor, "combat")
+            or seat
+            and rooms.manages(actor, seat)
+        )
+        or not rooms.channel_access(room, actor, event.get("channel", ""), True)
+    ):
+        return None
+    return _wake(room, seat_id, event, manual)
+
+
+def _wake(room, seat_id, event, manual):
+    state = _clean(room)
+    seat = room["seats"].get(seat_id)
+    channel = event.get("channel", "")
+    if _closed(room, channel) or (
+        channel not in ("ic", "ooc") and not channel.startswith("dm/")
+    ):
+        return None
+    work = {"seat": seat_id, "channel": channel, "event": event}
+    if not _valid(room, work, seat) or seat.get("status") in ("handover", "waiting"):
+        return None
+    if not manual and seat.get("wake") == "manual":
+        return None
+    if any(
+        item["seat"] == seat_id
+        for item in (*state["jobs"].values(), *state["drafts"].values())
+    ):
+        return None
+    chain = _chain(state, channel, reset=manual)
+    if not manual and chain["count"] >= _limit(room, channel):
+        return None
+    chain["count"] += 1
+    identifier = uuid.uuid4().hex
+    state["jobs"][identifier] = {
+        **work,
+        "id": identifier,
+        "text": event.get("text", ""),
+        "event": copy.deepcopy(event),
+        "expires": time.time() + JOB_TTL,
+        "process": _PROCESS,
+        "deadline": time.monotonic() + JOB_TTL,
+        "epoch": chain["epoch"],
+        "turn": copy.deepcopy(_turn(room)),
+    }
+    return identifier
+
+
+def _wake_combat(room, actor, seat_id, event, kind):
+    human = actor.get("kind") == "human"
+    event = dict(event, speakerId=actor["owner"] if human else actor["id"])
+    identifier = _wake(room, seat_id, event, manual=human)
+    if identifier or _closed(room, "ic"):
+        return identifier
+    state = _state(room)
+    for lane in ("jobs", "drafts"):
+        for work in state[lane].values():
+            if work["seat"] == seat_id:
+                # The previous turn may finish while this seat is still replying.
+                work["handoff"] = {
+                    "kind": kind,
+                    "turn": copy.deepcopy(_turn(room)),
+                    "event": copy.deepcopy(event),
+                }
+                return None
+    return None
+
+
+def _release_handoff(room, work):
+    handoff = work.get("handoff")
+    if not handoff or handoff["turn"] != _turn(room):
+        return
+    event = handoff["event"]
+    actor = room["seats"].get(event["seat"])
+    if actor:
+        wake = wake_referee if handoff["kind"] == "referee" else wake_turn
+        wake(room, actor, work["seat"], event)
+
+
+def wake_turn(room, actor, seat_id, event):
+    import room as rooms
+
+    if (
+        not rooms.can(actor, "combat")
+        or _turn_seat(room) != seat_id
+        or event.get("channel") != "ic"
+        or event.get("seat") != actor["id"]
+    ):
+        return None
+    return _wake_combat(room, actor, seat_id, event, "turn")
+
+
+def wake_referee(room, actor, seat_id, event):
+    import room as rooms
+
+    game = room.get("game", {})
+    unit = _current_unit(game)
+    referee = room["seats"].get(seat_id)
+    if (
+        game.get("mode") != "combat"
+        or not game.get("ended")
+        or not unit
+        or not referee
+        or not rooms.can(referee, "combat")
+        or seat_id == actor["id"]
+        or (
+            actor["id"] not in (unit.get("controller"), unit.get("seat"))
+            and not rooms.can(actor, "combat")
+        )
+        or event.get("channel") != "ic"
+        or event.get("seat") != actor["id"]
+    ):
+        return None
+    return _wake_combat(room, actor, seat_id, event, "referee")
+
+
+def on_event(room, event, targets):
+    channel = event.get("channel", "")
+    if channel not in ("ic", "ooc") and not channel.startswith("dm/"):
+        return
+    source = room["seats"].get(event.get("seat"), {})
+    state = _clean(room)
+    if source.get("kind") == "human":
+        _chain(state, channel, reset=True)
+    elif source.get("kind") == "ai":
+        # Replies reserve their slot when scheduled; tool sends need a slot too.
+        sending = state.get("sending")
+        if sending != (source["id"], channel):
+            if _closed(room, channel):
+                raise PermissionError("AI 自动响应已暂停")
+            _claim(room, _chain(state, channel), channel)
+    if not _closed(room, channel):
+        for seat_id in dict.fromkeys(targets):
+            wake(room, seat_id, event)
+
+
+def _job(room, seat, job_id):
+    state = _clean(room)
+    job = state["jobs"].get(job_id)
+    if (
+        not job
+        or _closed(room, job["channel"])
+        or job["seat"] != seat["id"]
+        or seat.get("status") in ("handover", "waiting")
+    ):
+        raise PermissionError("任务已结束或无权回复")
+    return state, job
+
+
+def jobs(room, seat_id):
+    import room as rooms
+
+    state = _clean(room)
+    seat = room["seats"].get(seat_id)
+    if not seat or _closed(room) or seat.get("status") in ("handover", "waiting"):
+        return []
+    return [
+        {
+            **{key: job[key] for key in ("id", "seat", "channel", "text", "expires")},
+            "event": rooms.public_event(
+                {**copy.deepcopy(job["event"]), "hidden": False}
+            ),
+        }
+        for job in state["jobs"].values()
+        if job["seat"] == seat_id
+    ]
+
+
+def _pending_intent_count(work):
+    return (
+        len(work.get("intents", []))
+        + ("finishTurn" in work)
+        + bool(work.get("finishArchive"))
+    )
+
+
+def stage(room, seat, job_id, op, data):
+    state, job = _job(room, seat, job_id)
+    if not seat.get("draft") or seat.get("role") == "observer":
+        raise PermissionError("无权使用草稿操作")
+    if not (
+        op.startswith(("game.", "scene.")) or op in ("module.save", "thread.create")
+    ):
+        raise PermissionError("该操作不能加入草稿")
+    check_intent(room, seat, op, data)
+    size = len(
+        json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    staged = sum(
+        work.get("intentBytes", 0)
+        for lane in ("jobs", "drafts")
+        for work in state[lane].values()
+    )
+    intents = job.setdefault("intents", [])
+    if _pending_intent_count(job) >= MAX_INTENTS or staged + size > MAX_STAGED_BYTES:
+        raise ValueError("草稿操作超过上限")
+    intents.append({"op": op, "data": copy.deepcopy(data)})
+    job["intentBytes"] = job.get("intentBytes", 0) + size
+    return {"staged": True}
+
+
+def defer_end_turn(room, seat, job_id, data):
+    """Hold a turn close until the active job's concluding prose is published."""
+    import room as rooms
+
+    _, job = _job(room, seat, job_id)
+    check_intent(room, seat, "game.end_turn", data)
+    game = room.get("game", {})
+    unit = _current_unit(game)
+    if game.get("mode") != "combat" or not unit or game.get("ended"):
+        raise ValueError("当前没有可结束的行动")
+    if seat.get("role") == "observer" or (
+        not rooms.can(seat, "combat")
+        and seat["id"] not in (unit.get("seat"), unit.get("controller"))
+    ):
+        raise PermissionError("无权结束此单位的行动")
+    if _pending_intent_count(job) >= MAX_INTENTS and "finishTurn" not in job:
+        raise ValueError("草稿操作超过上限")
+    job["finishTurn"] = copy.deepcopy(_turn(room))
+    return {"staged": True}
+
+
+def defer_archive(room, seat, job_id, data):
+    """Bind campaign closure to this primary KP's concluding public IC reply."""
+    _, job = _job(room, seat, job_id)
+    if seat.get("role") != "kp" or job["channel"] != "ic":
+        raise PermissionError("只有主主持的场内任务可以封存战役")
+    if set(data) != {"archived"} or data["archived"] is not True:
+        raise PermissionError("AI 只能主动封存战役")
+    if _pending_intent_count(job) >= MAX_INTENTS and not job.get("finishArchive"):
+        raise ValueError("草稿操作超过上限")
+    job["finishArchive"] = True
+    return {"staged": True}
+
+
+def _send(room, state, seat, work, text, emit_chat):
+    channel = work["channel"]
+    check_chat(room, seat, channel, text)
+    chain = _chain(state, channel)
+    if work["epoch"] != chain["epoch"]:
+        _claim(room, chain, channel)
+    state["sending"] = (seat["id"], channel)
+    try:
+        return emit_chat(seat, channel, text)
+    finally:
+        state.pop("sending", None)
+
+
+def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
+    state, job = _job(room, seat, job_id)
+    if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+        raise ValueError("回复无效")
+    text = text.strip()
+    intents = job.get("intents", [])
+    finish_turn = "finishTurn" in job
+    finish_archive = job.get("finishArchive", False)
+    archive_intent = {"op": "room.archive", "data": {"archived": True}}
+    if seat.get("draft") or intents:
+        event = {
+            key: job["event"][key]
+            for key in ("channel", "audience", "acl", "hidden")
+            if key in job["event"]
+        }
+        if finish_turn and not any(
+            intent["op"] == "game.end_turn" for intent in intents
+        ):
+            intents = [*intents, {"op": "game.end_turn", "data": {}}]
+        if finish_archive:
+            intents = [*intents, archive_intent]
+        draft = {
+            "id": job_id,
+            "seat": seat["id"],
+            "name": seat["name"],
+            "channel": job["channel"],
+            "text": text,
+            "epoch": job["epoch"],
+            "event": event,
+            "turn": job.get("turn", _turn(room)),
+            "intents": intents,
+            "intentBytes": job.get("intentBytes", 0),
+        }
+        if finish_turn:
+            draft["finishTurn"] = job["finishTurn"]
+        if finish_archive:
+            draft["finishArchive"] = True
+        if "handoff" in job:
+            draft["handoff"] = job["handoff"]
+        del state["jobs"][job_id]
+        if not _has_reviewer(room, seat, draft):
+            _release_handoff(room, job)
+            return {"discarded": True, "reason": "no_reviewer"}
+        state["drafts"][job_id] = draft
+        return
+    if finish_turn and commit_intent is None:
+        raise ValueError("当前无法结束本回合")
+    if finish_archive and commit_intent is None:
+        raise ValueError("当前无法封存战役")
+    result = _send(room, state, seat, job, text, emit_chat)
+    if finish_turn:
+        commit_intent(seat, "game.end_turn", {})
+    if finish_archive:
+        commit_intent(seat, archive_intent["op"], archive_intent["data"])
+    state["jobs"].pop(job_id, None)
+    _release_handoff(room, job)
+    return result
+
+
+def _reviewer(room, actor, seat, draft):
+    import room as rooms
+
+    channel = draft["channel"]
+    return (
+        actor.get("kind") == "human"
+        and (actor.get("role") != "observer" or channel == "ooc")
+        and (rooms.manages(actor, seat) or rooms.can(actor, "drafts"))
+        and rooms.channel_access(room, actor, channel)
+        and (not draft.get("event") or rooms.visible(room, actor, draft["event"]))
+    )
+
+
+def _has_reviewer(room, seat, draft):
+    return any(_reviewer(room, actor, seat, draft) for actor in room["seats"].values())
+
+
+def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
+    if type(approve) is not bool:
+        raise ValueError("草稿审核标识无效")
+    state = _clean(room)
+    draft = state["drafts"].get(draft_id)
+    if not draft:
+        raise LookupError("草稿不存在")
+    seat = room["seats"][draft["seat"]]
+    if not _reviewer(room, actor, seat, draft):
+        raise PermissionError("无权审核草稿")
+    if not approve:
+        del state["drafts"][draft_id]
+        _release_handoff(room, draft)
+        return
+    if _closed(room, draft["channel"]):
+        raise PermissionError("当前无法发送草稿")
+    content = draft["text"] if text is None else text
+    if not isinstance(content, str) or not content.strip() or len(content) > 16000:
+        raise ValueError("草稿内容无效")
+    intents = draft.get("intents", [])
+    if intents and commit_intent is None:
+        raise ValueError("当前无法应用草稿操作")
+    for intent in intents:
+        if intent["op"] == "game.proxy":
+            commit_intent(seat, intent["op"], copy.deepcopy(intent["data"]))
+    result = _send(room, state, seat, draft, content.strip(), emit_chat)
+    for intent in intents:
+        if intent["op"] != "game.proxy":
+            commit_intent(seat, intent["op"], copy.deepcopy(intent["data"]))
+    state["drafts"].pop(draft_id, None)
+    _release_handoff(room, draft)
+    return result
+
+
+def freeze(room):
+    state = _state(room)
+    state["jobs"].clear()
+    for draft in state["drafts"].values():
+        draft.pop("handoff", None)
+    state["chains"].clear()
+    state.pop("sending", None)
+
+
+def project(room, actor):
+    if actor.get("kind") != "human":
+        return []
+    return [
+        {
+            **{key: draft[key] for key in ("id", "seat", "name", "channel", "text")},
+            "intents": [item["op"] for item in draft.get("intents", [])],
+        }
+        for draft in _clean(room)["drafts"].values()
+        if _reviewer(room, actor, room["seats"][draft["seat"]], draft)
+    ]
