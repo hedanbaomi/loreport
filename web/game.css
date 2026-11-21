@@ -46,6 +46,22 @@
   gap: 8px;
 }
 
+.game-section[hidden],
+.game-group[hidden],
+.game-resource[hidden],
+.game-panel [hidden] {
+  display: none !important;
+}
+
+.game-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
 .game-section h3,
 .game-section h4 {
   width: 100%;

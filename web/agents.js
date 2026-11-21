@@ -347,7 +347,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, esc, notify }) {
       else registration.reset();
       draw();
       const row = [...list.children].find((item) => item.dataset.agent === agent.id);
-      find("[data-agent-pair]", row).focus();
+      find("[data-agent-pair]", row)?.focus();
       openPairing(agent, claimed);
     });
   }
@@ -403,7 +403,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, esc, notify }) {
         if (signal.aborted) return;
         updateAgent(agent);
         feedback.textContent = `${agent.name} 的设备已断开。`;
-        find("[data-agent-pair]", button.closest("[data-agent]")).focus();
+        find("[data-agent-pair]", button.closest("[data-agent]"))?.focus();
       });
     } else if (button.matches("[data-claim-seat]")) {
       void registerAgent(button, { legacyRoom: button.dataset.claimRoom, legacySeat: button.dataset.claimSeat }, true);

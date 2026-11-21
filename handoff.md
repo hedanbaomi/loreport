@@ -4,6 +4,7 @@
 
 ## 当前交接点 · 2026-11-21
 
+- **前端增量渲染与状态保活。** 房间消息流、席位列表、模组库、草稿记录、音频控制条与染色回放改为按 ID 增量 DOM 协调和安全节点构建（替代每次轮询整块覆盖 `innerHTML`）；聊天输入框改为持久化表单，新成员入座或别名更新不再打断输入与中文输入法。游戏面板改为持久化表单 + 分区脏检查 + 按卡/台账 ID 增量更新（移除 `container.replaceChildren()` 全量重绘与焦点恢复 hack）。场景面板隐藏时延迟渲染，地图 PNG 用确定性版本键替换 `?v=Date.now()` 并复用已加载 `<img>`，消除后台偷拉和无变化闪烁。`mergeEvents` 增加空增量 O(1) 短路与顺序追加快路径。新增[前端增量渲染验收](tests/frontend_render_acceptance.py)；全量 201 项 Python 回归（195 通过、6 按环境/变量跳过）、19 项 Node 测试及 5 套 Chrome 验收全部通过。[房间前端](web/room.js) · [游戏面板](web/game.js) · [场景画布](web/scenes.js) · [事件合并](web/lobby-events.js)
 - **HTTP 与长轮询。** 服务端用 asyncio 套接字和 h11 处理 HTTP/1.1 与 keep-alive。已通过身份校验的长轮询在事件循环中等待，离开 SQLite 事务并释放工作线程。提交后的通知按房间、席位和凭证唤醒订阅者，超时、权限变更与重连时按当前权限返回。默认最多八个工作线程执行同步业务。[HTTP 服务](async_http.py) · [通知与限流](runtime_bus.py) · [接口和生命周期测试](tests/test_async_server.py)
 - **存储与私密状态。** SQLite 复用写连接和只读连接。首次打开旧库时，在一个事务中迁移房间状态、回填事件版本和席位索引。角色卡、场景和模组分开保存，聊天和调度只用房间热数据；战斗与 NPC 别名有专门的轻量字段。相同版本的底层房间数据可跨席位复用，角色卡与地图视图再按席位、权限、设置和冷数据版本缓存。终端、控制回执和在线状态由每个服务实例单独持有并按 TTL 过期。[存储事务接口](storage.py) · [私密运行时](room_runtime.py) · [迁移回归](tests/test_storage_upgrade.py)
 - **升级兼容性。** 使用 `82094ea` 的服务程序建立临时旧库，保留登录，升级后对比主持与玩家快照、两类战报，并重试升级前已处理的操作。原版下载的 `.pyz` 在新服务上完成配对、跨房、读写记忆与失效任务校验。复测时将 `BYOH_PREVIOUS_SOURCE` 设为可信的旧版源码目录。[真实升级测试](tests/test_previous_release.py) · [跨连接池竞态测试](tests/test_room_concurrency.py)
@@ -53,6 +54,7 @@
 | 后端规则、席位权限、桥接及 HTTP 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 后端并发和磁盘占用 | 使用 `tests/room_load.py` 的混合压测模式，固定房间数、席位数和写入轮次。配置、资源采样口径和逐次结果见[同条件对比](evidence/backend-load/README.md)。 |
 | 房间页面端到端，包括 P3 | `py -3.11 tests/browser_acceptance.py`。脚本自建临时服务和数据库，检查七种视口宽度的标签边界，并在 820px 实际切换到「草稿与记录」。 |
+| 前端增量渲染、焦点保活与地图缓存 | `py -3.11 tests/frontend_render_acceptance.py`。验证消息/席位/音频/输入框/游戏面板节点保活与焦点不丢、XSS 字面渲染、隐藏场景零拉图及确定性地图缓存。 |
 | 一键接入页面与真实安装包 | `py -3.11 tests/agent_onboarding_browser.py` 验证复制、失效和权限；`py -3.11 -m unittest discover -s tests -p "test_agent*.py" -v` 验证站点下载、后台桥接、接单及记忆交接。配对 HTTP 合约在 [test_pairing.py](tests/test_pairing.py)。 |
 | 大厅 AI 与跨房 | `py -3.11 tests/lobby_agents_browser.py` 检查大厅与旧席的用户操作，`py -3.11 -m unittest discover -s tests -p test_portable_bridge.py -v` 检查真实下载包和跨房 MCP。[身份与房间授权用例](tests/test_agent_accounts.py) |
 | QQ 会话与战斗唤醒 | `node --test integrations/deepseek_qq/host.test.mjs` 核对请求来源、重启及解绑。将 `BYOH_TEST_QQ_BRIDGE` 指向已装 Node 依赖的兼容 QQ Bridge 目录，运行 `py -3.11 -m unittest discover -s tests -p test_deepseek_qq.py -v`。该项复制程序源码并模拟 QQ、DSH 对端。另运行 `test_decision_wake.py` 检查公开行动与反应。 |

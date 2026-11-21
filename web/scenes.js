@@ -109,18 +109,57 @@ function editor(container, title, fields, submit, remove) {
   dialog.showModal();
 }
 
+function hashKey(text) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function mapImageKey(scene, me, isManager, bump = 0) {
+  const meId = me?.id || "";
+  const ownTokens = isManager
+    ? []
+    : (scene.tokens || [])
+        .filter((token) => token.seat === meId)
+        .map((token) => [token.id, token.x, token.y, token.sight || 0]);
+  return hashKey(
+    JSON.stringify([
+      scene.id,
+      scene.revision || 0,
+      Boolean(scene.fog),
+      Boolean(scene.has_image),
+      isManager,
+      isManager ? null : scene.reveals || [],
+      ownTokens,
+      bump,
+    ]),
+  );
+}
+
 export function renderScenes(container, ctx) {
-  ctx.workspace = { selected: null, mapTool: "move", cameras: new Map() };
+  ctx.workspace = {
+    selected: null,
+    mapTool: "move",
+    cameras: new Map(),
+    imageBumps: new Map(),
+    cachedImages: new Map(),
+  };
   const signature = (view) =>
     JSON.stringify([
       view.scenes,
-      view.me,
+      view.me ? [view.me.id, view.me.role, view.me.permissions] : null,
       view.archived,
-      view.game?.initiative,
-      view.seats?.map((s) => [s.id, s.name]),
+      view.game?.mode,
+      view.game?.current,
+      (view.game?.initiative || []).map((u) => [u.id, u.name]),
+      (view.seats || []).map((s) => [s.id, s.name]),
     ]);
   let last = signature(ctx.view);
   let active = ctx.view.scenes?.active;
+  let dirty = true;
   const exit = (event) => {
     if (
       event.key === "Escape" &&
@@ -131,7 +170,10 @@ export function renderScenes(container, ctx) {
     }
   };
   document.addEventListener("keydown", exit);
-  renderContent(container, ctx);
+  if (!container.hidden) {
+    dirty = false;
+    renderContent(container, ctx);
+  }
   return {
     update(view) {
       ctx.view = view;
@@ -149,11 +191,16 @@ export function renderScenes(container, ctx) {
       const next = signature(view);
       if (next !== last) {
         last = next;
+        dirty = true;
+      }
+      if (!container.hidden && dirty) {
+        dirty = false;
         renderContent(container, ctx);
       }
     },
     destroy() {
       document.removeEventListener("keydown", exit);
+      ctx.workspace.cachedImages.clear();
       container.replaceChildren();
     },
   };
@@ -162,6 +209,7 @@ export function renderScenes(container, ctx) {
 function toggleFullscreen(container, expanded) {
   container.classList.toggle("scene-fullscreen", expanded);
   const toggle = container.querySelector("[data-fullscreen]");
+  if (!toggle) return;
   toggle.textContent = expanded ? "返回分屏" : "画布全屏";
   toggle.setAttribute("aria-pressed", String(expanded));
 }
@@ -186,7 +234,14 @@ function renderContent(container, ctx) {
   };
   const send = async (op, data) => {
     try {
-      return (await ctx.act(`scene.${op}`, data)) || true;
+      const result = (await ctx.act(`scene.${op}`, data)) || true;
+      if (!isManager && (op === "move" || op === "approve") && data?.scene) {
+        workspace.imageBumps.set(
+          data.scene,
+          (workspace.imageBumps.get(data.scene) || 0) + 1,
+        );
+      }
+      return result;
     } catch (e) {
       (ctx.notify || window.alert)(e?.message || String(e));
       return false;
@@ -392,15 +447,41 @@ function renderMap(container, ctx, scene, send, isManager, canPlay, roomId) {
   container.append(hint);
   const map = el("div", `scene-map grid-${scene.grid}`);
   map.style.setProperty("--grid-size", `${scene.grid_size / 10}%`);
-  const img = el("img", "scene-map-image");
-  img.alt = "权限与迷雾裁剪后的地图";
-  img.onload = () =>
-    map.style.setProperty(
-      "--image-ratio",
-      String(img.naturalWidth / img.naturalHeight),
-    );
-  img.src = `/api/rooms/${encodeURIComponent(roomId)}/maps/${encodeURIComponent(scene.id)}?v=${Date.now()}`;
-  img.draggable = false;
+  const imageKey = mapImageKey(
+    scene,
+    ctx.view.me,
+    isManager,
+    workspace.imageBumps.get(scene.id) || 0,
+  );
+  const cached = workspace.cachedImages.get(scene.id);
+  let img;
+  if (cached && cached.key === imageKey) {
+    img = cached.img;
+    if (img.naturalWidth && img.naturalHeight) {
+      map.style.setProperty(
+        "--image-ratio",
+        String(img.naturalWidth / img.naturalHeight),
+      );
+    }
+  } else {
+    img = el("img", "scene-map-image");
+    img.alt = "权限与迷雾裁剪后的地图";
+    img.draggable = false;
+    img.src = `/api/rooms/${encodeURIComponent(roomId)}/maps/${encodeURIComponent(scene.id)}?v=${encodeURIComponent(imageKey)}`;
+    workspace.cachedImages.set(scene.id, { key: imageKey, img });
+    const liveIds = new Set((ctx.view.scenes?.items || []).map((item) => item.id));
+    for (const id of workspace.cachedImages.keys()) {
+      if (!liveIds.has(id)) workspace.cachedImages.delete(id);
+    }
+  }
+  img.onload = () => {
+    if (img.naturalWidth && img.naturalHeight) {
+      map.style.setProperty(
+        "--image-ratio",
+        String(img.naturalWidth / img.naturalHeight),
+      );
+    }
+  };
   map.append(img);
   const overlay = el("div", "scene-map-overlay");
   map.append(overlay);

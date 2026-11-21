@@ -879,6 +879,7 @@
   flex: 1;
 }
 
+.room-shell [hidden],
 .room-workspace-content [hidden] {
   display: none !important;
 }

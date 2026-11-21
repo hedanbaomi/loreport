@@ -156,16 +156,39 @@ export function mountRoom(root, ctx) {
     scenes,
     receivedView = false;
   let mention = "",
-    lastEvents = "",
     audioSource = "",
     effectId = "",
     replayTimer = null,
     replayIndex = 0,
     replayMode = "full",
     sending = false;
+  const dom = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  };
+  const syncSelectOptions = (select, pairs, fallback = "") => {
+    const sig = JSON.stringify(pairs);
+    if (select.dataset.sig === sig) return;
+    const current = select.value;
+    select.dataset.sig = sig;
+    select.replaceChildren(
+      ...pairs.map(([value, text]) => {
+        const option = dom("option", "", text);
+        option.value = String(value);
+        return option;
+      }),
+    );
+    if (pairs.some(([value]) => String(value) === current)) {
+      select.value = current;
+    } else {
+      select.value = String(fallback);
+    }
+  };
   const audio = new Audio();
   audio.preload = "metadata";
-  root.innerHTML = `<div class="room-shell"><header class="room-header"><div><span class="room-eyebrow">LOREPORT / 跑团工作台</span><h1 data-room-name>房间</h1></div><div class="room-header-actions"><button class="room-icon-button" type="button" data-action="full-chat" aria-pressed="false">聊天全屏</button><span class="room-live"><i></i> <span data-room-state>实时房间</span></span><button class="room-icon-button" data-action="archive" data-archive>结团封存</button><button class="room-icon-button" data-action="freeze" data-freeze>冻结 AI</button><button class="room-icon-button" data-action="invite">邀请</button><button class="room-icon-button" data-action="settings">房间设置</button><button class="room-icon-button" data-action="leave">离开</button></div></header><div class="room-layout"><aside class="room-sidebar"><div data-navigation></div><div data-members></div><div data-audio></div></aside><main class="room-main"><div class="room-main-top"><div><span class="room-eyebrow">ROOM CHANNEL</span><h2 data-channel-title>场内叙事</h2><p data-channel-hint></p></div><button class="room-icon-button" data-action="thread">＋ 新建私聊</button></div><div class="room-messages" data-messages></div><div data-composer></div></main><div class="room-divider" role="separator" tabindex="0" aria-label="调整聊天和工具区宽度" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="38"></div><aside class="room-workspace"><div class="room-workspace-head"><div><span class="room-eyebrow">TABLE TOOLS</span><h2>游戏桌面</h2></div><button class="room-icon-button" data-action="expand" title="展开工具区">↗</button></div><div class="room-tabs"><button data-panel="game">战斗与角色</button><button data-panel="scenes">地图与线索</button><button data-panel="library">模组与 NPC</button><button data-panel="review">草稿与记录</button></div><div class="room-workspace-content"><div data-game></div><div data-scenes></div><div data-library></div><div data-review></div></div></aside></div><div data-modal></div></div>`;
+  root.innerHTML = `<div class="room-shell"><header class="room-header"><div><span class="room-eyebrow">LOREPORT / 跑团工作台</span><h1 data-room-name>房间</h1></div><div class="room-header-actions"><button class="room-icon-button" type="button" data-action="full-chat" aria-pressed="false">聊天全屏</button><span class="room-live"><i></i> <span data-room-state>实时房间</span></span><button class="room-icon-button" data-action="archive" data-archive>结团封存</button><button class="room-icon-button" data-action="freeze" data-freeze>冻结 AI</button><button class="room-icon-button" data-action="invite">邀请</button><button class="room-icon-button" data-action="settings">房间设置</button><button class="room-icon-button" data-action="leave">离开</button></div></header><div class="room-layout"><aside class="room-sidebar"><div data-navigation></div><div data-members></div><div data-audio></div></aside><main class="room-main"><div class="room-main-top"><div><span class="room-eyebrow">ROOM CHANNEL</span><h2 data-channel-title>场内叙事</h2><p data-channel-hint></p></div><button class="room-icon-button" data-action="thread">＋ 新建私聊</button></div><div class="room-messages" data-messages></div><div data-composer></div></main><div class="room-divider" role="separator" tabindex="0" aria-label="调整聊天和工具区宽度" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="38"></div><aside class="room-workspace"><div class="room-workspace-head"><div><span class="room-eyebrow">TABLE TOOLS</span><h2>游戏桌面</h2></div><button class="room-icon-button" data-action="expand" title="展开工具区">↗</button></div><div class="room-tabs"><button data-panel="game">战斗与角色</button><button data-panel="scenes">地图与线索</button><button data-panel="library">模组与 NPC</button><button data-panel="review">草稿与记录</button></div><div class="room-workspace-content"><div data-game></div><div data-scenes hidden></div><div data-library hidden></div><div data-review hidden></div></div></aside></div><div data-modal></div></div>`;
   const q = (s) => root.querySelector(s);
   const shell = q(".room-shell");
   const layout = q(".room-layout");
@@ -393,7 +416,9 @@ export function mountRoom(root, ctx) {
   };
   const selectSeat = (name, selected = "", list = seats()) =>
     `<select name="${esc(name)}">${opts([["", "请选择"], ...list.map((s) => [s.id, `${s.name} · ${shortId(s.id)}`])], selected)}</select>`;
+  let navSig = "";
   const nav = () => {
+    const container = q("[data-navigation]");
     const links =
       view.kind === "lounge"
         ? [["ooc", "☕", "大厅闲聊"]]
@@ -402,36 +427,199 @@ export function mountRoom(root, ctx) {
             ["ooc", "☕", "场外闲聊"],
             ["system", "≡", "系统记录"],
           ];
-    const link = (id, icon, name) =>
-      `<button class="room-nav-link ${channel === id ? "active" : ""}" data-channel="${esc(id)}"><span>${icon}</span><span>${esc(name)}</span></button>`;
-    q("[data-navigation]").innerHTML =
-      `<div class="room-section-label">公共频道</div>${links.map((x) => link(...x)).join("")}<div class="room-section-label room-section-row">私密对话 <button data-action="thread" title="新建私聊">＋</button></div>${(view.threads || []).map((t) => link(`dm/${t.id}`, "◇", t.name || "私聊")).join("") || '<p class="room-muted room-small">还没有私聊</p>'}<div class="room-section-label">AI 控制终端</div>${
-        seats()
-          .filter(
-            (s) =>
-              s.kind === "ai" &&
-              ((s.admin === myUser() && mySeat()?.kind === "human") ||
-                s.id === myId()),
-          )
-          .map((s) => link(`terminal/${s.id}`, "⌘", s.name))
-          .join("") || '<p class="room-muted room-small">暂无可用终端</p>'
-      }`;
+    const threads = (view.threads || []).map((t) => [t.id, t.name || "私聊"]);
+    const terminals = seats()
+      .filter(
+        (s) =>
+          s.kind === "ai" &&
+          ((s.admin === myUser() && mySeat()?.kind === "human") ||
+            s.id === myId()),
+      )
+      .map((s) => [s.id, s.name]);
+    const hideThreadBtn = view.siteArchived || mySeat()?.role === "observer";
+    const sig = JSON.stringify([
+      channel,
+      view.kind,
+      hideThreadBtn,
+      threads,
+      terminals,
+    ]);
+    if (sig === navSig) return;
+    navSig = sig;
+    const focusedChannel =
+      document.activeElement &&
+      container.contains(document.activeElement) &&
+      document.activeElement.dataset?.channel;
+    const frag = document.createDocumentFragment();
+    const makeLink = (id, icon, name) => {
+      const btn = dom(
+        "button",
+        channel === id ? "room-nav-link active" : "room-nav-link",
+      );
+      btn.type = "button";
+      btn.dataset.channel = id;
+      btn.append(dom("span", "", icon), dom("span", "", name));
+      return btn;
+    };
+    frag.append(dom("div", "room-section-label", "公共频道"));
+    for (const [id, icon, name] of links) frag.append(makeLink(id, icon, name));
+    const dmHead = dom("div", "room-section-label room-section-row");
+    dmHead.append(document.createTextNode("私密对话 "));
+    const dmBtn = dom("button", "", "＋");
+    dmBtn.type = "button";
+    dmBtn.dataset.action = "thread";
+    dmBtn.title = "新建私聊";
+    dmBtn.hidden = hideThreadBtn;
+    dmHead.append(dmBtn);
+    frag.append(dmHead);
+    if (threads.length) {
+      for (const [id, name] of threads)
+        frag.append(makeLink(`dm/${id}`, "◇", name));
+    } else {
+      frag.append(dom("p", "room-muted room-small", "还没有私聊"));
+    }
+    frag.append(dom("div", "room-section-label", "AI 控制终端"));
+    if (terminals.length) {
+      for (const [id, name] of terminals)
+        frag.append(makeLink(`terminal/${id}`, "⌘", name));
+    } else {
+      frag.append(dom("p", "room-muted room-small", "暂无可用终端"));
+    }
+    container.replaceChildren(frag);
+    if (focusedChannel) {
+      for (const btn of container.querySelectorAll("[data-channel]")) {
+        if (btn.dataset.channel === focusedChannel) {
+          btn.focus();
+          break;
+        }
+      }
+    }
+  };
+
+  // Persistent members container with keyed per-seat reconciliation.
+  const membersBox = q("[data-members]");
+  const membersCount = dom("span", "", "0");
+  const membersHead = dom("div", "room-section-label room-section-row");
+  membersHead.append(document.createTextNode("席位 "), membersCount);
+  const memberListEl = dom("div", "room-member-list");
+  const addAiBtn = dom("button", "room-subtle-button", "＋ 挂载 AI 席位");
+  addAiBtn.type = "button";
+  addAiBtn.dataset.action = "add-ai";
+  membersBox.append(membersHead, memberListEl, addAiBtn);
+  const memberNodes = new Map();
+  let membersSig = "";
+  const updateMemberNode = (btn, s, lounge) => {
+    const avatar = btn.querySelector(".room-avatar");
+    avatar.style.setProperty("--avatar-color", color(s.id));
+    avatar.textContent = (s.name || "?").slice(0, 1);
+    btn.querySelector(".room-member-info strong").textContent = s.name || "";
+    btn.querySelector(".room-member-info small").textContent =
+      `${lounge ? "" : `${label(s.role)} · `}${label(s.kind)} · ${label(s.status)}`;
+    const dot = btn.querySelector(".room-status");
+    dot.className = s.status === "online" ? "room-status online" : "room-status";
+    dot.dataset.status = s.status || "offline";
+    dot.title = label(s.status);
+  };
+  const createMemberNode = (s, lounge) => {
+    const btn = dom("button", "room-member");
+    btn.type = "button";
+    btn.dataset.seat = s.id;
+    const avatar = dom("span", "room-avatar");
+    const info = dom("span", "room-member-info");
+    info.append(dom("strong"), dom("small"));
+    const dot = dom("span", "room-status");
+    btn.append(avatar, info, dot);
+    updateMemberNode(btn, s, lounge);
+    return btn;
   };
   const members = () => {
-    q("[data-members]").innerHTML =
-      `<div class="room-section-label room-section-row">席位 <span>${seats().length}</span></div><div class="room-member-list">${seats()
-        .map(
-          (s) =>
-            `<button class="room-member" data-seat="${esc(s.id)}"><span class="room-avatar" style="--avatar-color:${color(s.id)}">${esc((s.name || "?").slice(0, 1))}</span><span class="room-member-info"><strong>${esc(s.name)}</strong><small>${view.kind === "lounge" ? "" : `${esc(label(s.role))} · `}${esc(label(s.kind))} · ${esc(label(s.status))}</small></span><span class="room-status ${s.status === "online" ? "online" : ""}" data-status="${esc(s.status || "offline")}" title="${esc(label(s.status))}"></span></button>`,
-        )
-        .join(
-          "",
-        )}</div><button class="room-subtle-button" data-action="add-ai">＋ 挂载 AI 席位</button>`;
+    const list = seats();
+    const lounge = view.kind === "lounge";
+    const hideAddAI = view.siteArchived || !canAddAI();
+    addAiBtn.hidden = hideAddAI;
+    const sig = JSON.stringify([
+      lounge,
+      list.map((s) => [s.id, s.name, s.role, s.kind, s.status]),
+    ]);
+    if (sig === membersSig) return;
+    membersSig = sig;
+    membersCount.textContent = String(list.length);
+    const seen = new Set();
+    const ordered = [];
+    for (const s of list) {
+      seen.add(s.id);
+      const itemSig = JSON.stringify([lounge, s.name, s.role, s.kind, s.status]);
+      let entry = memberNodes.get(s.id);
+      if (!entry) {
+        entry = { el: createMemberNode(s, lounge), sig: itemSig };
+        memberNodes.set(s.id, entry);
+      } else if (entry.sig !== itemSig) {
+        updateMemberNode(entry.el, s, lounge);
+        entry.sig = itemSig;
+      }
+      ordered.push(entry.el);
+    }
+    for (const [id, entry] of memberNodes) {
+      if (!seen.has(id)) {
+        entry.el.remove();
+        memberNodes.delete(id);
+      }
+    }
+    for (let i = 0; i < ordered.length; i++) {
+      if (memberListEl.children[i] !== ordered[i]) {
+        memberListEl.insertBefore(ordered[i], memberListEl.children[i] || null);
+      }
+    }
   };
+
+  // Persistent audio panel so dragging the volume slider is never interrupted.
+  const audioBox = q("[data-audio]");
+  const audioWrap = dom("div", "room-audio");
+  const audioTitle = dom("div", "room-audio-title", "♫ 尚未选择音轨");
+  const audioControls = dom("div", "room-audio-controls");
+  const audioToggleBtn = dom("button", "", "播放");
+  audioToggleBtn.type = "button";
+  audioToggleBtn.dataset.action = "audio-toggle";
+  const audioPickBtn = dom("button", "", "选择音频");
+  audioPickBtn.type = "button";
+  audioPickBtn.dataset.action = "audio-pick";
+  const effectPickBtn = dom("button", "", "音效");
+  effectPickBtn.type = "button";
+  effectPickBtn.dataset.action = "effect-pick";
+  audioControls.append(audioToggleBtn, audioPickBtn, effectPickBtn);
+  const audioVolLabel = dom("label");
+  const audioVolInput = dom("input");
+  audioVolInput.setAttribute("aria-label", "音量");
+  audioVolInput.dataset.audioVolume = "";
+  audioVolInput.type = "range";
+  audioVolInput.min = "0";
+  audioVolInput.max = "1";
+  audioVolInput.step = "0.05";
+  audioVolInput.value = "0.5";
+  audioVolLabel.append(document.createTextNode("音量 "), audioVolInput);
+  audioWrap.append(
+    dom("div", "room-section-label", "房间背景音乐"),
+    audioTitle,
+    audioControls,
+    audioVolLabel,
+  );
+  audioBox.append(audioWrap);
+
   const audioPanel = () => {
     const a = view.audio || {};
-    q("[data-audio]").innerHTML =
-      `<div class="room-audio"><div class="room-section-label">房间背景音乐</div><div class="room-audio-title">♫ ${esc(a.name || (a.track ? "已选择音轨" : "尚未选择音轨"))}</div><div class="room-audio-controls"><button data-action="audio-toggle">${a.playing ? "暂停" : "播放"}</button><button data-action="audio-pick">选择音频</button><button data-action="effect-pick">音效</button></div><label>音量 <input aria-label="音量" data-audio-volume type="range" min="0" max="1" step="0.05" value="${Number.isFinite(Number(a.volume)) ? Number(a.volume) : 0.5}"></label></div>`;
+    const titleText = `♫ ${a.name || (a.track ? "已选择音轨" : "尚未选择音轨")}`;
+    if (audioTitle.textContent !== titleText) audioTitle.textContent = titleText;
+    const toggleText = a.playing ? "暂停" : "播放";
+    if (audioToggleBtn.textContent !== toggleText)
+      audioToggleBtn.textContent = toggleText;
+    const vol = Number.isFinite(Number(a.volume)) ? Number(a.volume) : 0.5;
+    if (document.activeElement !== audioVolInput) {
+      const nextVal = String(vol);
+      if (audioVolInput.value !== nextVal) audioVolInput.value = nextVal;
+    }
+    const hideAudioControls = view.siteArchived || !canManage();
+    audioControls.hidden = hideAudioControls;
+    audioVolInput.hidden = hideAudioControls;
     const raw = typeof a.track === "string" ? a.track : "";
     const src = /^[\w.-]+$/.test(raw) ? `/audio/${raw}` : raw;
     if (src && (/^data:audio\//i.test(src) || /^\/(?!\/)/.test(src))) {
@@ -501,76 +689,279 @@ export function mountRoom(root, ctx) {
       "仅该 AI 与其管理员可见。涉及本机的操作仍由本地安全策略决定。",
     ];
   };
+
+  // Keyed incremental message & terminal receipt renderer.
+  const messagesBox = q("[data-messages]");
+  const emptyMessagesNode = dom("div", "room-empty");
+  emptyMessagesNode.append(
+    dom("span", "", "✦"),
+    dom("strong", "", "故事从这里开始"),
+    dom("p", "", "发送第一条消息，邀请大家入座。"),
+  );
+  const eventNodes = new Map();
+  const receiptNodes = new Map();
+  let renderedChannel = null;
+  let lastEventsRef = null;
+  let lastControlsSig = "";
+  let lastMsgMetaSig = "";
+
+  const formatEventTime = (at) =>
+    at
+      ? new Date(at).toLocaleString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          month: "numeric",
+          day: "numeric",
+        })
+      : "";
+
+  const populateEventArticle = (article, event, manageable, archived) => {
+    const voice = portrait(event);
+    const speaker = identity(event);
+    article.className = `room-message room-message-voice-${voice}${event.hidden ? " is-hidden" : ""}`;
+    const avatar = dom("span", `room-avatar room-avatar-${voice}`, speaker.slice(0, 1));
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.style.setProperty("--avatar-color", portraitColor(event, voice));
+    const body = dom("div", "room-message-body");
+    const meta = dom("div", "room-message-meta");
+    meta.append(
+      dom("strong", "", speaker),
+      dom("span", "room-chip", portraits[voice]),
+    );
+    const idChip = dom("span", "room-id", shortId(event.seat));
+    idChip.title = String(event.seat || "");
+    meta.append(idChip);
+    if (event.name && speaker !== event.name) {
+      meta.append(dom("span", "", event.name));
+    }
+    meta.append(dom("time", "", formatEventTime(event.at)));
+    if (event.version > 1) meta.append(dom("span", "", "已修订"));
+    if (event.hidden) meta.append(dom("span", "", "已隐藏"));
+    if (manageable) {
+      const editBtn = dom("button", "", "修正");
+      editBtn.type = "button";
+      editBtn.dataset.editEvent = String(event.id);
+      editBtn.hidden = archived;
+      meta.append(editBtn);
+    }
+    const textEl = dom(
+      "div",
+      "room-message-text",
+      event.hidden && !manageable ? "此消息已隐藏" : event.text,
+    );
+    body.append(meta, textEl);
+    article.replaceChildren(avatar, body);
+  };
+
+  const populateReceiptArticle = (article, c, bodyText) => {
+    article.className = "room-message room-message-voice-terminal";
+    const avatar = dom("span", "room-avatar room-avatar-host", "⌘");
+    const body = dom("div", "room-message-body");
+    const meta = dom("div", "room-message-meta");
+    meta.append(
+      dom("strong", "", "操作回执"),
+      dom("span", "room-chip", c.status || "等待处理"),
+    );
+    body.append(meta, dom("div", "room-message-text", bodyText));
+    article.replaceChildren(avatar, body);
+  };
+
   const renderMessages = () => {
     const [title, hint] = channelInfo();
-    q("[data-channel-title]").textContent = title;
-    q("[data-channel-hint]").textContent = hint;
-    q(".room-main").classList.toggle(
-      "room-main-terminal",
-      channel.startsWith("terminal/"),
-    );
-    const list = (view.events || []).filter((e) => e.channel === channel);
-    const html = list
-      .map((event) => {
-        const voice = portrait(event);
-        const speaker = identity(event);
-        const time =
-          event.at &&
-          new Date(event.at).toLocaleString("zh-CN", {
-            hour: "2-digit",
-            minute: "2-digit",
-            month: "numeric",
-            day: "numeric",
-          });
-        return `<article class="room-message room-message-voice-${voice} ${event.hidden ? "is-hidden" : ""}">
-            <span class="room-avatar room-avatar-${voice}" aria-hidden="true" style="--avatar-color:${portraitColor(event, voice)}">${esc(speaker.slice(0, 1))}</span>
-            <div class="room-message-body">
-              <div class="room-message-meta">
-                <strong>${esc(speaker)}</strong>
-                <span class="room-chip">${portraits[voice]}</span>
-                <span class="room-id" title="${esc(event.seat)}">${esc(shortId(event.seat))}</span>
-                ${event.name && speaker !== event.name ? `<span>${esc(event.name)}</span>` : ""}
-                <time>${esc(time || "")}</time>
-                ${event.version > 1 ? "<span>已修订</span>" : ""}
-                ${event.hidden ? "<span>已隐藏</span>" : ""}
-                ${canManage() ? `<button data-edit-event="${esc(event.id)}">修正</button>` : ""}
-              </div>
-              <div class="room-message-text">${esc(event.hidden && !canManage() ? "此消息已隐藏" : event.text)}</div>
-            </div>
-          </article>`;
-      })
-      .join("");
-    const box = q("[data-messages]");
+    const titleEl = q("[data-channel-title]");
+    const hintEl = q("[data-channel-hint]");
+    if (titleEl.textContent !== title) titleEl.textContent = title;
+    if (hintEl.textContent !== hint) hintEl.textContent = hint;
+    const isTerminal = channel.startsWith("terminal/");
+    q(".room-main").classList.toggle("room-main-terminal", isTerminal);
+
+    const manageable = canManage();
+    const archived = !!view.archived;
+    const termSeatId = isTerminal ? terminalSeat()?.id || "" : "";
+    const receipts = isTerminal
+      ? (view.controls || []).filter((c) => c.seat === termSeatId)
+      : [];
+    const controlsSig = receipts.length ? JSON.stringify(receipts) : "";
+    const msgMetaSig = `${manageable}|${archived}|${termSeatId}`;
+
+    if (
+      channel === renderedChannel &&
+      view.events === lastEventsRef &&
+      controlsSig === lastControlsSig &&
+      msgMetaSig === lastMsgMetaSig
+    ) {
+      return;
+    }
+
+    const switchedChannel = channel !== renderedChannel;
     const nearBottom =
-      box.scrollHeight - box.scrollTop - box.clientHeight < 100;
-    const receipts = channel.startsWith("terminal/")
-      ? (view.controls || [])
-          .filter((c) => c.seat === terminalSeat()?.id)
-          .map(
-            (c) =>
-              `<article class="room-message room-message-voice-terminal"><span class="room-avatar room-avatar-host">⌘</span><div class="room-message-body"><div class="room-message-meta"><strong>操作回执</strong><span class="room-chip">${esc(c.status || "等待处理")}</span></div><div class="room-message-text">${esc(
-                [c.text, c.message, c.result]
-                  .filter(Boolean)
-                  .map((x) =>
-                    typeof x === "string" ? x : JSON.stringify(x, null, 2),
-                  )
-                  .join("\n"),
-              )}</div></div></article>`,
-          )
-          .join("")
-      : "";
-    const key = channel + "|" + html + receipts;
-    if (key !== lastEvents) {
-      box.innerHTML =
-        html + receipts ||
-        '<div class="room-empty"><span>✦</span><strong>故事从这里开始</strong><p>发送第一条消息，邀请大家入座。</p></div>';
-      if (nearBottom || !lastEvents.startsWith(channel + "|"))
-        box.scrollTop = box.scrollHeight;
-      lastEvents = key;
+      messagesBox.scrollHeight -
+        messagesBox.scrollTop -
+        messagesBox.clientHeight <
+      100;
+
+    renderedChannel = channel;
+    lastEventsRef = view.events;
+    lastControlsSig = controlsSig;
+    lastMsgMetaSig = msgMetaSig;
+
+    const list = (view.events || []).filter((e) => e.channel === channel);
+    let mutated = switchedChannel;
+
+    if (switchedChannel) {
+      eventNodes.clear();
+      receiptNodes.clear();
+      messagesBox.replaceChildren();
+    }
+
+    if (!list.length && !receipts.length) {
+      for (const entry of eventNodes.values()) entry.el.remove();
+      for (const entry of receiptNodes.values()) entry.el.remove();
+      eventNodes.clear();
+      receiptNodes.clear();
+      if (emptyMessagesNode.parentNode !== messagesBox) {
+        messagesBox.append(emptyMessagesNode);
+        mutated = true;
+      }
+      if (mutated) messagesBox.scrollTop = messagesBox.scrollHeight;
+      return;
+    }
+
+    if (emptyMessagesNode.parentNode === messagesBox) {
+      emptyMessagesNode.remove();
+      mutated = true;
+    }
+
+    const ordered = [];
+    const seenEvents = new Set();
+    for (const event of list) {
+      const key = String(event.id);
+      seenEvents.add(key);
+      const sig = JSON.stringify([
+        event.version,
+        event.hidden,
+        event.text,
+        event.identity,
+        event.name,
+        event.portrayal,
+        event.at,
+        event.seat,
+        manageable,
+        archived,
+      ]);
+      let entry = eventNodes.get(key);
+      if (!entry) {
+        const article = dom("article");
+        populateEventArticle(article, event, manageable, archived);
+        entry = { el: article, sig };
+        eventNodes.set(key, entry);
+        mutated = true;
+      } else if (entry.sig !== sig) {
+        populateEventArticle(entry.el, event, manageable, archived);
+        entry.sig = sig;
+        mutated = true;
+      }
+      ordered.push(entry.el);
+    }
+    for (const [key, entry] of eventNodes) {
+      if (!seenEvents.has(key)) {
+        entry.el.remove();
+        eventNodes.delete(key);
+        mutated = true;
+      }
+    }
+
+    const seenReceipts = new Set();
+    for (let index = 0; index < receipts.length; index++) {
+      const c = receipts[index];
+      const key = String(c.id || `idx-${index}`);
+      seenReceipts.add(key);
+      const bodyText = [c.text, c.message, c.result]
+        .filter(Boolean)
+        .map((x) => (typeof x === "string" ? x : JSON.stringify(x, null, 2)))
+        .join("\n");
+      const sig = `${c.status || ""}|${bodyText}`;
+      let entry = receiptNodes.get(key);
+      if (!entry) {
+        const article = dom("article");
+        populateReceiptArticle(article, c, bodyText);
+        entry = { el: article, sig };
+        receiptNodes.set(key, entry);
+        mutated = true;
+      } else if (entry.sig !== sig) {
+        populateReceiptArticle(entry.el, c, bodyText);
+        entry.sig = sig;
+        mutated = true;
+      }
+      ordered.push(entry.el);
+    }
+    for (const [key, entry] of receiptNodes) {
+      if (!seenReceipts.has(key)) {
+        entry.el.remove();
+        receiptNodes.delete(key);
+        mutated = true;
+      }
+    }
+
+    for (let i = 0; i < ordered.length; i++) {
+      if (messagesBox.children[i] !== ordered[i]) {
+        messagesBox.insertBefore(ordered[i], messagesBox.children[i] || null);
+        mutated = true;
+      }
+    }
+
+    if (mutated && (nearBottom || switchedChannel)) {
+      messagesBox.scrollTop = messagesBox.scrollHeight;
     }
   };
+
+  // Persistent composer form so live updates never interrupt typing or IME.
+  const composerBox = q("[data-composer]");
+  const composerNoteEl = dom("div", "room-composer-note");
+  const composerForm = dom("form", "room-composer");
+  composerForm.dataset.form = "chat";
+  const composerTools = dom("div", "room-composer-tools");
+  const asLabel = dom("label");
+  const asSelect = dom("select");
+  asSelect.name = "as";
+  asLabel.append(document.createTextNode("发言身份 "), asSelect);
+  const mentionLabel = dom("label");
+  const mentionSelect = dom("select");
+  mentionSelect.name = "mention";
+  mentionLabel.append(document.createTextNode("提及 "), mentionSelect);
+  const icHint = dom("span", "", "括号可用于行内场外话");
+  composerTools.append(asLabel, mentionLabel, icHint);
+  const composerTextarea = dom("textarea");
+  composerTextarea.name = "text";
+  composerTextarea.setAttribute("aria-label", "消息");
+  composerTextarea.rows = 3;
+  composerTextarea.maxLength = 12000;
+  composerTextarea.required = true;
+  const composerBottom = dom("div", "room-composer-bottom");
+  const controlBtn = dom("button", "room-icon-button", "本机操作请求");
+  controlBtn.type = "button";
+  controlBtn.dataset.action = "control";
+  const sendBtn = dom("button", "room-primary", "发送 ↗");
+  sendBtn.type = "submit";
+  composerBottom.append(
+    dom("span", "", "Enter 发送 · Shift + Enter 换行"),
+    controlBtn,
+    sendBtn,
+  );
+  const controlUnavailableEl = dom(
+    "p",
+    "room-muted room-small",
+    `${standbyReason}，本机操作暂不可用。`,
+  );
+  composerForm.append(
+    composerTools,
+    composerTextarea,
+    composerBottom,
+    controlUnavailableEl,
+  );
+  let composerChannel = null;
+
   const composer = () => {
-    const box = q("[data-composer]");
     const terminalStandby = isStandby(terminalSeat());
     const controlAvailable = controlTargets().length > 0;
     const controlUnavailable = !controlAvailable && controlSeats().some(isStandby);
@@ -600,45 +991,57 @@ export function mountRoom(root, ctx) {
       controlUnavailable,
       seats().map((s) => [s.id, s.name]),
     ]);
-    if (box.dataset.signature === signature) return;
-    const sameChannel = box.dataset.channel === channel;
-    const oldText = sameChannel ? box.querySelector("textarea")?.value : "";
-    const oldAs = sameChannel ? box.querySelector('[name="as"]')?.value : "";
-    const oldMention = sameChannel
-      ? box.querySelector('[name="mention"]')?.value
-      : "";
-    const focused =
-      sameChannel && document.activeElement === box.querySelector("textarea");
-    box.dataset.channel = channel;
-    box.dataset.signature = signature;
+    if (composerBox.dataset.signature === signature) return;
+    const sameChannel = composerChannel === channel;
+    composerChannel = channel;
+    composerBox.dataset.channel = channel;
+    composerBox.dataset.signature = signature;
+
+    let noteText = "";
     if (view.siteArchived) {
-      box.innerHTML =
-        '<div class="room-composer-note">站点管理员已将房间设为只读。你可以查阅记录或导出战报。</div>';
-      return;
-    }
-    if (channel === "system") {
-      box.innerHTML =
-        '<div class="room-composer-note">系统记录由游戏事件自动生成。</div>';
-      return;
-    }
-    if (terminalStandby) {
-      box.innerHTML = `<div class="room-composer-note">${standbyReason}。可以查阅终端记录。</div>`;
-      return;
-    }
-    if (view.archived && channel === "ic") {
-      box.innerHTML =
-        '<div class="room-composer-note">本团已封存，场内记录只读；可前往场外或私聊复盘。</div>';
-      return;
-    }
-    if (
+      noteText = "站点管理员已将房间设为只读。你可以查阅记录或导出战报。";
+    } else if (channel === "system") {
+      noteText = "系统记录由游戏事件自动生成。";
+    } else if (terminalStandby) {
+      noteText = `${standbyReason}。可以查阅终端记录。`;
+    } else if (view.archived && channel === "ic") {
+      noteText = "本团已封存，场内记录只读；可前往场外或私聊复盘。";
+    } else if (
       (channel === "ic" && mySeat()?.role === "observer") ||
       (channel.startsWith("dm/") && !canWriteThread())
     ) {
-      box.innerHTML =
-        '<div class="room-composer-note">当前席位可查阅此频道。</div>';
+      noteText = "当前席位可查阅此频道。";
+    }
+    if (noteText) {
+      composerNoteEl.textContent = noteText;
+      if (composerBox.firstChild !== composerNoteEl || composerBox.childNodes.length !== 1) {
+        composerBox.replaceChildren(composerNoteEl);
+      }
       return;
     }
-    box.innerHTML = `<form class="room-composer" data-form="chat"><div class="room-composer-tools">${aliases.length && channel === "ic" ? `<label>发言身份 <select name="as"><option value="">当前席位 / 中立主持</option>${aliases.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select></label>` : ""}<label>提及 <select name="mention">${opts(
+
+    if (composerBox.firstChild !== composerForm || composerBox.childNodes.length !== 1) {
+      composerBox.replaceChildren(composerForm);
+    }
+    if (!sameChannel) {
+      composerTextarea.value = "";
+      asSelect.value = "";
+      mentionSelect.value = mention;
+    }
+    const showAliases = aliases.length > 0 && channel === "ic";
+    asLabel.hidden = !showAliases;
+    asSelect.disabled = !showAliases;
+    if (showAliases) {
+      syncSelectOptions(
+        asSelect,
+        [["", "当前席位 / 中立主持"], ...aliases.map((name) => [name, name])],
+        "",
+      );
+    } else {
+      asSelect.value = "";
+    }
+    syncSelectOptions(
+      mentionSelect,
       [
         ["", "不提及"],
         ...seats()
@@ -646,63 +1049,196 @@ export function mountRoom(root, ctx) {
           .map((s) => [s.id, s.name]),
       ],
       mention,
-    )}</select></label>${channel === "ic" ? "<span>括号可用于行内场外话</span>" : ""}</div><textarea name="text" aria-label="消息" rows="3" maxlength="12000" required placeholder="${channel === "ic" ? "写下行动、台词，或一段故事…" : channel.startsWith("terminal/") ? "向 AI 管理员终端发送消息…" : "输入消息…"}"></textarea><div class="room-composer-bottom"><span>Enter 发送 · Shift + Enter 换行</span>${controlAvailable ? '<button type="button" class="room-icon-button" data-action="control">本机操作请求</button>' : ""}<button class="room-primary" type="submit">发送 ↗</button></div>${controlUnavailable ? `<p class="room-muted room-small">${standbyReason}，本机操作暂不可用。</p>` : ""}</form>`;
-    if (oldText) box.querySelector("textarea").value = oldText;
-    if (oldAs && box.querySelector('[name="as"]'))
-      box.querySelector('[name="as"]').value = oldAs;
-    if (oldMention) box.querySelector('[name="mention"]').value = oldMention;
-    if (focused) box.querySelector("textarea").focus();
+    );
+    icHint.hidden = channel !== "ic";
+    const placeholder =
+      channel === "ic"
+        ? "写下行动、台词，或一段故事…"
+        : channel.startsWith("terminal/")
+          ? "向 AI 管理员终端发送消息…"
+          : "输入消息…";
+    if (composerTextarea.placeholder !== placeholder)
+      composerTextarea.placeholder = placeholder;
+    controlBtn.hidden = !controlAvailable;
+    controlUnavailableEl.hidden = !controlUnavailable;
   };
+
   const library = () => {
     const container = q("[data-library]");
+    const archived = !!view.archived;
+    const canCards = can("cards");
+    const canCombat = can("combat");
+    const canModules = can("modules");
     const signature = JSON.stringify([
       view.modules,
-      can("cards"),
-      can("combat"),
+      canCards,
+      canCombat,
+      canModules,
+      archived,
     ]);
     if (signature === container.dataset.signature) return;
+    const openDetails = new Set(
+      Array.from(
+        container.querySelectorAll("details[open][data-module-detail]"),
+        (node) => node.dataset.moduleDetail,
+      ),
+    );
     container.dataset.signature = signature;
-    container.innerHTML = `<div class="room-panel-heading"><div><h3>模组与 NPC</h3></div><button class="room-small-button" data-action="module-new">＋ 新建</button></div><div class="room-library-list">${
-      (view.modules || [])
-        .map((m) => {
-          const template = isTemplate(m.kind);
-          const fields = [
-            m.appearance,
-            ...Object.entries(m.core || {}).map(
-              ([key, value]) => `${key} ${value}`,
-            ),
-            ...Object.entries(m.archive || {}).map(
-              ([key, value]) => `${key}：${value}`,
-            ),
-            ...(m.statuses || []).map(
-              (status) => `${status.name}（${status.rounds} 轮）`,
-            ),
-          ].filter(Boolean);
-          return `<article class="room-library-card">
-          <div><span class="room-chip">${moduleType[m.kind] || moduleType.module}</span><h4>${esc(m.name)}</h4><p>${esc(m.text)}</p>
-            ${template && fields.length ? `<details><summary>模板属性与档案</summary><ul>${fields.map((field) => `<li>${esc(field)}</li>`).join("")}</ul></details>` : ""}
-          </div>
-          <div>
-            ${template && can("cards") ? `<button data-module-spawn="${esc(m.id)}">生成角色卡</button>` : ""}
-            ${template && can("cards") && can("combat") ? `<button data-module-spawn="${esc(m.id)}" data-spawn-initiative>加入先攻</button>` : ""}
-            <button data-module-edit="${esc(m.id)}">编辑</button><button data-module-delete="${esc(m.id)}">删除</button>
-          </div>
-        </article>`;
-        })
-        .join("") ||
-      '<div class="room-panel-empty">还没有模组或 NPC 模板。</div>'
-    }</div>`;
+    const head = dom("div", "room-panel-heading");
+    const headTitle = dom("div");
+    headTitle.append(dom("h3", "", "模组与 NPC"));
+    const newBtn = dom("button", "room-small-button", "＋ 新建");
+    newBtn.type = "button";
+    newBtn.dataset.action = "module-new";
+    newBtn.hidden = archived || !canModules;
+    head.append(headTitle, newBtn);
+
+    const listWrap = dom("div", "room-library-list");
+    const modules = view.modules || [];
+    if (!modules.length) {
+      listWrap.append(dom("div", "room-panel-empty", "还没有模组或 NPC 模板。"));
+    } else {
+      for (const m of modules) {
+        const template = isTemplate(m.kind);
+        const fields = [
+          m.appearance,
+          ...Object.entries(m.core || {}).map(([key, value]) => `${key} ${value}`),
+          ...Object.entries(m.archive || {}).map(
+            ([key, value]) => `${key}：${value}`,
+          ),
+          ...(m.statuses || []).map(
+            (status) => `${status.name}（${status.rounds} 轮）`,
+          ),
+        ].filter(Boolean);
+        const card = dom("article", "room-library-card");
+        const info = dom("div");
+        info.append(
+          dom("span", "room-chip", moduleType[m.kind] || moduleType.module),
+          dom("h4", "", m.name || ""),
+          dom("p", "", m.text || ""),
+        );
+        if (template && fields.length) {
+          const details = dom("details");
+          details.dataset.moduleDetail = String(m.id);
+          details.open = openDetails.has(details.dataset.moduleDetail);
+          const ul = dom("ul");
+          for (const field of fields) ul.append(dom("li", "", field));
+          details.append(dom("summary", "", "模板属性与档案"), ul);
+          info.append(details);
+        }
+        const actionsWrap = dom("div");
+        if (template && canCards) {
+          const spawnBtn = dom("button", "", "生成角色卡");
+          spawnBtn.type = "button";
+          spawnBtn.dataset.moduleSpawn = m.id;
+          spawnBtn.hidden = archived;
+          actionsWrap.append(spawnBtn);
+        }
+        if (template && canCards && canCombat) {
+          const initBtn = dom("button", "", "加入先攻");
+          initBtn.type = "button";
+          initBtn.dataset.moduleSpawn = m.id;
+          initBtn.setAttribute("data-spawn-initiative", "");
+          initBtn.hidden = archived;
+          actionsWrap.append(initBtn);
+        }
+        const editBtn = dom("button", "", "编辑");
+        editBtn.type = "button";
+        editBtn.dataset.moduleEdit = m.id;
+        editBtn.hidden = archived;
+        const delBtn = dom("button", "", "删除");
+        delBtn.type = "button";
+        delBtn.dataset.moduleDelete = m.id;
+        delBtn.hidden = archived;
+        actionsWrap.append(editBtn, delBtn);
+        card.append(info, actionsWrap);
+        listWrap.append(card);
+      }
+    }
+    container.replaceChildren(head, listWrap);
   };
+
+  let reviewSig = "";
   const review = () => {
-    q("[data-review]").innerHTML =
-      `<div class="room-panel-heading"><div><h3>待审核草稿</h3><p>确认后才会发送到对应频道。</p></div></div>${(view.drafts || []).map((d) => `<article class="room-draft"><strong>${esc(d.name || seats().find((s) => s.id === d.seat)?.name || "AI 草稿")}</strong><p>${esc(d.text)}</p>${d.intents?.length ? `<p>确认发送时一并执行：${esc(d.intents.join("、"))}</p>` : ""}<div><button data-draft-edit="${esc(d.id)}">编辑并发送</button><button data-draft-reject="${esc(d.id)}">拒绝</button></div></article>`).join("") || '<div class="room-panel-empty">没有待审核草稿</div>'}<div class="room-panel-heading room-export-heading"><div><h3>跑团记录</h3><p>按权限导出带角色区分的回放。</p></div></div><div class="room-export-buttons"><a href="/api/rooms/${encodeURIComponent(ctx.roomId)}/export?mode=full" target="_blank" rel="noopener">完整实录 ↗</a><a href="/api/rooms/${encodeURIComponent(ctx.roomId)}/export?mode=story" target="_blank" rel="noopener">纯剧情 ↗</a><button class="room-small-button" data-action="replay">染色回放</button></div>`;
+    const container = q("[data-review]");
+    const seatNames = new Map(seats().map((s) => [s.id, s.name]));
+    const drafts = (view.drafts || []).map((d) => ({
+      id: d.id,
+      name: d.name || seatNames.get(d.seat) || "AI 草稿",
+      text: d.text || "",
+      intents: d.intents || [],
+    }));
+    const sig = JSON.stringify([ctx.roomId, drafts]);
+    if (sig === reviewSig) return;
+    reviewSig = sig;
+    const frag = document.createDocumentFragment();
+    const draftHead = dom("div", "room-panel-heading");
+    const draftTitle = dom("div");
+    draftTitle.append(
+      dom("h3", "", "待审核草稿"),
+      dom("p", "", "确认后才会发送到对应频道。"),
+    );
+    draftHead.append(draftTitle);
+    frag.append(draftHead);
+    if (!drafts.length) {
+      frag.append(dom("div", "room-panel-empty", "没有待审核草稿"));
+    } else {
+      for (const d of drafts) {
+        const card = dom("article", "room-draft");
+        card.append(dom("strong", "", d.name), dom("p", "", d.text));
+        if (d.intents.length) {
+          card.append(
+            dom("p", "", `确认发送时一并执行：${d.intents.join("、")}`),
+          );
+        }
+        const btnRow = dom("div");
+        const editBtn = dom("button", "", "编辑并发送");
+        editBtn.type = "button";
+        editBtn.dataset.draftEdit = d.id;
+        const rejectBtn = dom("button", "", "拒绝");
+        rejectBtn.type = "button";
+        rejectBtn.dataset.draftReject = d.id;
+        btnRow.append(editBtn, rejectBtn);
+        card.append(btnRow);
+        frag.append(card);
+      }
+    }
+    const exportHead = dom("div", "room-panel-heading room-export-heading");
+    const exportTitle = dom("div");
+    exportTitle.append(
+      dom("h3", "", "跑团记录"),
+      dom("p", "", "按权限导出带角色区分的回放。"),
+    );
+    exportHead.append(exportTitle);
+    const exportBtns = dom("div", "room-export-buttons");
+    for (const [mode, caption] of [
+      ["full", "完整实录 ↗"],
+      ["story", "纯剧情 ↗"],
+    ]) {
+      const link = dom("a", "", caption);
+      link.href = `/api/rooms/${encodeURIComponent(ctx.roomId)}/export?mode=${mode}`;
+      link.target = "_blank";
+      link.rel = "noopener";
+      exportBtns.append(link);
+    }
+    const replayBtn = dom("button", "room-small-button", "染色回放");
+    replayBtn.type = "button";
+    replayBtn.dataset.action = "replay";
+    exportBtns.append(replayBtn);
+    frag.append(exportHead, exportBtns);
+    container.replaceChildren(frag);
   };
+
   const panels = () => {
     root
       .querySelectorAll("[data-panel]")
       .forEach((b) => b.classList.toggle("active", b.dataset.panel === panel));
     for (const name of ["game", "scenes", "library", "review"])
       q(`[data-${name}]`).hidden = name !== panel;
+    if (view.kind !== "lounge") {
+      if (panel === "game") game?.update?.(view);
+      else if (panel === "scenes") scenes?.update?.(view);
+    }
   };
   const render = () => {
     if (destroyed) return;
@@ -738,20 +1274,6 @@ export function mountRoom(root, ctx) {
     root.querySelectorAll('[data-action="thread"]').forEach((button) => {
       button.hidden = view.siteArchived || mySeat()?.role === "observer";
     });
-    q('[data-action="add-ai"]').hidden = view.siteArchived || !canAddAI();
-    q('[data-action="module-new"]').hidden = view.archived || !can("modules");
-    root
-      .querySelectorAll(
-        "[data-module-edit],[data-module-delete],[data-module-spawn],[data-edit-event]",
-      )
-      .forEach((button) => {
-        button.hidden = !!view.archived;
-      });
-    root
-      .querySelectorAll(".room-audio-controls, [data-audio-volume]")
-      .forEach((control) => {
-        control.hidden = view.siteArchived || !canManage();
-      });
     if (!lounge) {
       game?.update?.(view);
       scenes?.update?.(view);
@@ -879,10 +1401,7 @@ export function mountRoom(root, ctx) {
     const select = form.elements.seat;
     const selected = select.value;
     const options = [["", "请选择"], ...targets.map((s) => [s.id, `${s.name} · ${shortId(s.id)}`])];
-    const signature = JSON.stringify(options);
-    if (select.dataset.signature === signature) return;
-    select.dataset.signature = signature;
-    select.innerHTML = opts(options, selected);
+    syncSelectOptions(select, options, "");
     if (selected && !select.value) q("[data-control-status]").textContent = standbyReason;
   };
   const moduleModal = (m) => {
@@ -930,15 +1449,42 @@ export function mountRoom(root, ctx) {
     if (!box) return;
     const list = replayItems();
     replayIndex = Math.max(0, Math.min(replayIndex, list.length));
-    box.innerHTML =
-      list
-        .slice(0, replayIndex)
-        .map(
-          (e) =>
-            `<article class="room-replay-line" style="--avatar-color:${portraitColor(e, portrait(e))}"><strong>${esc(identity(e))}</strong><span>${esc(e.text)}</span></article>`,
-        )
-        .join("") ||
-      '<div class="room-panel-empty">按播放或下一条开始回放</div>';
+    const slice = list.slice(0, replayIndex);
+    if (!slice.length) {
+      if (
+        box.children.length !== 1 ||
+        !box.firstElementChild.classList.contains("room-panel-empty")
+      ) {
+        box.replaceChildren(
+          dom("div", "room-panel-empty", "按播放或下一条开始回放"),
+        );
+      }
+      box.dataset.replaySig = "";
+    } else {
+      if (box.firstElementChild?.classList.contains("room-panel-empty")) {
+        box.replaceChildren();
+      }
+      if (box.dataset.replayMode !== replayMode) {
+        box.dataset.replayMode = replayMode;
+        box.replaceChildren();
+      }
+      while (box.children.length > slice.length) {
+        box.lastElementChild.remove();
+      }
+      for (let i = 0; i < slice.length; i++) {
+        const e = slice[i];
+        const speaker = identity(e);
+        const lineSig = `${e.id}|${e.version}|${speaker}|${e.text}`;
+        const existing = box.children[i];
+        if (existing && existing.dataset.sig === lineSig) continue;
+        const line = dom("article", "room-replay-line");
+        line.dataset.sig = lineSig;
+        line.style.setProperty("--avatar-color", portraitColor(e, portrait(e)));
+        line.append(dom("strong", "", speaker), dom("span", "", e.text));
+        if (existing) existing.replaceWith(line);
+        else box.append(line);
+      }
+    }
     box.scrollTop = box.scrollHeight;
     const count = q("[data-replay-count]");
     if (count) count.textContent = `${replayIndex} / ${list.length}`;
@@ -1098,7 +1644,6 @@ export function mountRoom(root, ctx) {
     try {
       if (t.dataset.channel) {
         channel = t.dataset.channel;
-        lastEvents = "";
         render();
         return;
       }
@@ -1453,7 +1998,6 @@ export function mountRoom(root, ctx) {
         (previousTerminal && !canOpenTerminal(terminalSeat()))
       ) {
         channel = "ooc";
-        lastEvents = "";
         closeModal();
       }
       const pairButton = q("[data-pair-seat]");
@@ -1473,6 +2017,9 @@ export function mountRoom(root, ctx) {
       if (replayTimer) clearInterval(replayTimer);
       audio.pause();
       audio.removeAttribute("src");
+      memberNodes.clear();
+      eventNodes.clear();
+      receiptNodes.clear();
       game?.destroy?.();
       scenes?.destroy?.();
       root.removeEventListener("click", onClick);
@@ -1480,7 +2027,7 @@ export function mountRoom(root, ctx) {
       root.removeEventListener("submit", onSubmit);
       root.removeEventListener("keydown", onKey);
       root.removeEventListener("change", onChange);
-      root.innerHTML = "";
+      root.replaceChildren();
     },
   };
 }
