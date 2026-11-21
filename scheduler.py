@@ -111,6 +111,10 @@ def _access(room, seat, channel, event):
     )
 
 
+def accepts_jobs(seat):
+    return seat.get("status") not in ("handover", "waiting", "standby")
+
+
 def _valid(room, work, seat):
     if (
         not seat
@@ -136,17 +140,36 @@ def _valid(room, work, seat):
 def _clean(room):
     state = _state(room)
     now, monotonic = time.time(), time.monotonic()
-    for job_id, job in list(state["jobs"].items()):
-        if (
-            job.get("expires", 0) <= now
-            or (job.get("process") == _PROCESS and job.get("deadline", 0) <= monotonic)
-            or not _valid(room, job, room["seats"].get(job["seat"]))
-        ):
-            del state["jobs"][job_id]
+    for lane in ("jobs", "mentions"):
+        jobs = state.get(lane, {})
+        for key, job in list(jobs.items()):
+            seat = room["seats"].get(job["seat"])
+            if (
+                job.get("expires", 0) <= now
+                or (job.get("process") == _PROCESS and job.get("deadline", 0) <= monotonic)
+                or not _valid(room, job, seat)
+                or (
+                    lane == "mentions"
+                    and (
+                        _closed(room, job["channel"])
+                        or not accepts_jobs(seat)
+                        or seat.get("wake") == "manual"
+                    )
+                )
+            ):
+                del jobs[key]
     for draft_id, draft in list(state["drafts"].items()):
         seat = room["seats"].get(draft["seat"])
         if not _valid(room, draft, seat) or not _has_reviewer(room, seat, draft):
             del state["drafts"][draft_id]
+    pending = state.get("mentions", {})
+    if pending:
+        busy = {
+            work["seat"] for lane in ("jobs", "drafts") for work in state[lane].values()
+        }
+        for seat_id, job in list(pending.items()):
+            if seat_id not in busy and _activate(room, state, job):
+                del pending[seat_id]
     return state
 
 
@@ -160,18 +183,20 @@ def timeline_changed(room, event):
     import room as rooms
 
     state = _state(room)
-    for lane in ("jobs", "drafts"):
-        for work_id, work in list(state[lane].items()):
+    for lane in ("jobs", "drafts", "mentions"):
+        works = state.get(lane, {})
+        for work_id, work in list(works.items()):
             if (
                 work["channel"] == event["channel"]
                 and (seat := room["seats"].get(work["seat"]))
                 and rooms.visible(room, seat, event)
             ):
-                del state[lane][work_id]
+                del works[work_id]
 
 
 def cancel(room, seat_id):
     state = _state(room)
+    state.get("mentions", {}).pop(seat_id, None)
     for lane in ("jobs", "drafts"):
         for work_id, work in list(state[lane].items()):
             if work["seat"] == seat_id:
@@ -228,7 +253,7 @@ def _claim(room, chain, channel):
     chain["count"] += 1
 
 
-def wake(room, seat_id, event, manual=False):
+def wake(room, seat_id, event, manual=False, *, reason=None):
     import room as rooms
 
     actor = room["seats"].get(event.get("seat"))
@@ -245,10 +270,21 @@ def wake(room, seat_id, event, manual=False):
         or not rooms.channel_access(room, actor, event.get("channel", ""), True)
     ):
         return None
-    return _wake(room, seat_id, event, manual)
+    return _wake(room, seat_id, event, manual, "manual" if manual else reason)
 
 
-def _wake(room, seat_id, event, manual):
+def _activate(room, state, job, manual=False):
+    channel = job["channel"]
+    chain = _chain(state, channel, reset=manual)
+    if not manual and chain["count"] >= _limit(room, channel):
+        return False
+    chain["count"] += 1
+    job["epoch"] = chain["epoch"]
+    state["jobs"][job["id"]] = job
+    return True
+
+
+def _wake(room, seat_id, event, manual, reason):
     state = _clean(room)
     seat = room["seats"].get(seat_id)
     channel = event.get("channel", "")
@@ -257,38 +293,61 @@ def _wake(room, seat_id, event, manual):
     ):
         return None
     work = {"seat": seat_id, "channel": channel, "event": event}
-    if not _valid(room, work, seat) or seat.get("status") in ("handover", "waiting"):
+    if not _valid(room, work, seat) or not accepts_jobs(seat):
         return None
-    if not manual and seat.get("wake") == "manual":
+    if not manual and (seat.get("wake") == "manual" or not _limit(room, channel)):
         return None
-    if any(
-        item["seat"] == seat_id
-        for item in (*state["jobs"].values(), *state["drafts"].values())
-    ):
+    actor = room["seats"].get(event.get("seat"), {})
+    source = actor.get("kind")
+    is_human_mention = reason == "mention" and source == "human"
+    active = next((job for job in state["jobs"].values() if job["seat"] == seat_id), None)
+    drafting = any(draft["seat"] == seat_id for draft in state["drafts"].values())
+    active_reason = active.get("wakeReason") if active else None
+    replace_background = (
+        is_human_mention
+        and active
+        and (
+            active_reason in ("free", "direct")
+            or (active_reason == "mention" and active.get("wakeBy") == "ai")
+        )
+        and not (active["channel"] == "ic" and active.get("turn") is not None)
+        and seat.get("status") != "thinking"
+        and not active.get("hasActions")
+        and not active.get("handoff")
+        and not _pending_intent_count(active)
+    )
+    if (active or drafting) and not is_human_mention:
         return None
-    chain = _chain(state, channel, reset=manual)
-    if not manual and chain["count"] >= _limit(room, channel):
-        return None
-    chain["count"] += 1
-    identifier = uuid.uuid4().hex
-    state["jobs"][identifier] = {
+    job = {
         **work,
-        "id": identifier,
+        "id": uuid.uuid4().hex,
         "text": event.get("text", ""),
         "event": copy.deepcopy(event),
         "expires": time.time() + JOB_TTL,
         "process": _PROCESS,
         "deadline": time.monotonic() + JOB_TTL,
-        "epoch": chain["epoch"],
         "turn": copy.deepcopy(_turn(room)),
     }
-    return identifier
+    if reason:
+        job["wakeReason"] = reason
+    if source in ("human", "ai"):
+        job["wakeBy"] = source
+    if (active and not replace_background) or drafting:
+        # Keep one explicit request per seat without disturbing a reply in progress.
+        state.setdefault("mentions", {})[seat_id] = job
+        return None
+    if not _activate(room, state, job, manual):
+        return None
+    state.get("mentions", {}).pop(seat_id, None)
+    if replace_background:
+        del state["jobs"][active["id"]]
+    return job["id"]
 
 
 def _wake_combat(room, actor, seat_id, event, kind):
     human = actor.get("kind") == "human"
     event = dict(event, speakerId=actor["owner"] if human else actor["id"])
-    identifier = _wake(room, seat_id, event, manual=human)
+    identifier = _wake(room, seat_id, event, manual=human, reason="turn")
     if identifier or _closed(room, "ic"):
         return identifier
     state = _state(room)
@@ -369,8 +428,9 @@ def on_event(room, event, targets):
                 raise PermissionError("AI 自动响应已暂停")
             _claim(room, _chain(state, channel), channel)
     if not _closed(room, channel):
-        for seat_id in dict.fromkeys(targets):
-            wake(room, seat_id, event)
+        choices = targets if isinstance(targets, dict) else dict.fromkeys(targets)
+        for seat_id in sorted(choices, key=lambda sid: choices[sid] != "mention"):
+            wake(room, seat_id, event, reason=choices[seat_id])
 
 
 def _job(room, seat, job_id):
@@ -380,7 +440,7 @@ def _job(room, seat, job_id):
         not job
         or _closed(room, job["channel"])
         or job["seat"] != seat["id"]
-        or seat.get("status") in ("handover", "waiting")
+        or not accepts_jobs(seat)
     ):
         raise PermissionError("任务已结束或无权回复")
     return state, job
@@ -391,11 +451,21 @@ def jobs(room, seat_id):
 
     state = _clean(room)
     seat = room["seats"].get(seat_id)
-    if not seat or _closed(room) or seat.get("status") in ("handover", "waiting"):
+    if not seat or _closed(room) or not accepts_jobs(seat):
         return []
+    public_player_turn = (
+        seat.get("role") == "pl"
+        and seat.get("status") in ("online", "idle", "thinking")
+        and seat.get("wake") != "manual"
+        and not _campaign_closed(room)
+        and _turn_seat(room) == seat_id
+        and not _current_unit(room["game"]).get("hidden")
+    )
     return [
         {
             **{key: job[key] for key in ("id", "seat", "channel", "text", "expires")},
+            **{key: job[key] for key in ("wakeReason", "wakeBy") if key in job},
+            **({"decision": "combat"} if public_player_turn and job.get("wakeReason") == "turn" else {}),
             "event": rooms.public_event(
                 {**copy.deepcopy(job["event"]), "hidden": False}
             ),
@@ -411,6 +481,11 @@ def _pending_intent_count(work):
         + ("finishTurn" in work)
         + bool(work.get("finishArchive"))
     )
+
+
+def preserve_job(room, seat, job_id):
+    _, job = _job(room, seat, job_id)
+    job["hasActions"] = True
 
 
 def stage(room, seat, job_id, op, data):
@@ -476,7 +551,10 @@ def _send(room, state, seat, work, text, emit_chat):
     channel = work["channel"]
     check_chat(room, seat, channel, text)
     chain = _chain(state, channel)
-    if work["epoch"] != chain["epoch"]:
+    pending = state.get("mentions", {}).get(seat["id"])
+    # Finish already reserved work without using the waiting human request's budget.
+    has_followup = pending and _scope(pending["channel"]) == _scope(channel)
+    if work["epoch"] != chain["epoch"] and not has_followup:
         _claim(room, chain, channel)
     state["sending"] = (seat["id"], channel)
     try:
@@ -598,6 +676,7 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
 def freeze(room):
     state = _state(room)
     state["jobs"].clear()
+    state.pop("mentions", None)
     for draft in state["drafts"].values():
         draft.pop("handoff", None)
     state["chains"].clear()

@@ -1,0 +1,73 @@
+"""Check the anonymous installation instructions against the deployed client package."""
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from zipfile import ZipFile
+
+from server import make_server
+from test_room import Player
+
+
+class AgentDownloadTest(unittest.TestCase):
+    def test_guide_installs_the_source_only_package_in_a_clean_home(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "agent home"
+            home.mkdir()
+            with make_server("127.0.0.1", 0, root / "site.sqlite3") as site:
+                thread = threading.Thread(target=site.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    origin = f"http://127.0.0.1:{site.server_port}"
+                    guest = Player(origin)
+                    guide = guest.api("/agent/setup.md").decode()
+                    manifest = guest.api("/agent/manifest.json")
+                    self.assertIn(manifest["package"], guide)
+                    script = re.search(
+                        r"```python\n(.+?)\n```", guide.replace("\r\n", "\n"), re.S
+                    )
+                    self.assertIsNotNone(script)
+                    run = subprocess.run(
+                        [sys.executable, "-I", "-", origin],
+                        input=script[1],
+                        env=dict(os.environ, HOME=str(home), USERPROFILE=str(home)),
+                        cwd=home,
+                        encoding="utf-8",
+                        capture_output=True,
+                        check=True,
+                        timeout=20,
+                    )
+                finally:
+                    site.shutdown()
+                    thread.join()
+            package = Path(run.stdout.strip())
+            self.assertTrue(package.is_relative_to(home))
+            self.assertEqual(
+                hashlib.sha256(package.read_bytes()).hexdigest(), manifest["sha256"]
+            )
+            with ZipFile(package) as archive:
+                self.assertEqual(
+                    set(archive.namelist()),
+                    {
+                        "__main__.py",
+                        "bridge/__init__.py",
+                        "bridge/agent_setup.py",
+                        "bridge/portable.py",
+                        "bridge/wake.py",
+                        "bridge/wake_transports.py",
+                        "bridge/deepseek_qq.py",
+                        "bridge/qq_install.py",
+                        "integrations/deepseek_qq/host.mjs",
+                        "integrations/deepseek_qq/qq-bridge.patch",
+                        "bridge/client.py",
+                        "integrations/__init__.py",
+                        "integrations/mcp_stdio.py",
+                    },
+                )

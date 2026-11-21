@@ -113,6 +113,24 @@ class Database:
             CREATE TABLE IF NOT EXISTS corrections(event INTEGER,version INTEGER,body TEXT,PRIMARY KEY(event,version));
             CREATE TABLE IF NOT EXISTS keys(key TEXT PRIMARY KEY, room TEXT, seat TEXT, type TEXT, expires INTEGER);
             CREATE INDEX IF NOT EXISTS keys_seat ON keys(room,seat,type);
+            CREATE TABLE IF NOT EXISTS agent_accounts(
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, persona TEXT NOT NULL,
+                active_room TEXT, generation INTEGER NOT NULL DEFAULT 0, token_hash TEXT UNIQUE
+            );
+            CREATE INDEX IF NOT EXISTS agent_accounts_owner ON agent_accounts(owner);
+            CREATE INDEX IF NOT EXISTS agent_accounts_room ON agent_accounts(active_room);
+            CREATE TABLE IF NOT EXISTS agent_seats(
+                agent TEXT NOT NULL, room TEXT NOT NULL, seat TEXT NOT NULL,
+                PRIMARY KEY(agent,room), UNIQUE(room,seat)
+            );
+            CREATE TABLE IF NOT EXISTS agent_creations(
+                owner TEXT NOT NULL, request_id TEXT NOT NULL, signature TEXT NOT NULL, agent TEXT NOT NULL,
+                PRIMARY KEY(owner,request_id)
+            );
+            CREATE TABLE IF NOT EXISTS agent_pairs(
+                agent TEXT NOT NULL, request_id TEXT NOT NULL, code_hash TEXT UNIQUE, expires INTEGER NOT NULL,
+                PRIMARY KEY(agent,request_id)
+            );
             CREATE TABLE IF NOT EXISTS audio_assets(room TEXT,key TEXT,mime TEXT,body BLOB, PRIMARY KEY(room,key));
             CREATE TABLE IF NOT EXISTS map_assets(room TEXT,key TEXT,body BLOB, PRIMARY KEY(room,key));
             CREATE TABLE IF NOT EXISTS receipts(room TEXT,seat TEXT,client_id TEXT,signature TEXT,result TEXT,

@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 
+import agent_accounts
 from storage import (
     ACTIVE_ACCOUNT,
     DEFAULT_DB,
@@ -17,8 +18,10 @@ from storage import (
     audit,
     digest,
     encode,
+    load_room,
     new_password,
     platform_settings,
+    save,
     uid,
 )
 
@@ -86,6 +89,7 @@ def _revoke_access(con, user_id):
         (user_id, user_id),
     )
     rooms.update(row["room"] for row in rows)
+    rooms.update(agent_accounts.revoke_user(con, user_id))
     return rooms
 
 
@@ -120,14 +124,16 @@ def _update_user(con, actor, row, data):
     con.execute(
         "UPDATE users SET site_role=?,disabled=? WHERE id=?", (role, disabled, user_id)
     )
-    rooms = ()
+    rooms = set()
     if old_role != role:
         con.execute("DELETE FROM sessions WHERE user=?", (user_id,))
+        if not (disabled and not old_disabled):
+            rooms.update(agent_accounts.revoke_user(con, user_id))
         audit(con, actor, "user.role", "user", user_id, {"from": old_role, "to": role})
     if old_disabled != disabled:
         if disabled:
             con.execute("DELETE FROM password_resets WHERE user_id=?", (user_id,))
-            rooms = _revoke_access(con, user_id)
+            rooms.update(_revoke_access(con, user_id))
         audit(
             con, actor, "user.disable" if disabled else "user.enable", "user", user_id
         )
@@ -363,18 +369,21 @@ def _archive_room(con, actor, room_id, data):
         raise LookupError("房间不存在")
     if bool(row["siteArchived"]) == archived:
         return _room_item(row), ()
+    state = load_room(con, room_id)
+    changed = {room_id}
     if archived:
         con.execute("INSERT INTO site_archives(room) VALUES(?)", (room_id,))
-        con.execute("DELETE FROM keys WHERE room=? AND type='lease'", (room_id,))
+        con.execute(
+            "DELETE FROM keys WHERE room=? AND type IN ('lease','agent_lease')",
+            (room_id,),
+        )
+        changed.update(agent_accounts.room_changed(con, state, archived=True))
     else:
         con.execute("DELETE FROM site_archives WHERE room=?", (room_id,))
-    con.execute(
-        "UPDATE rooms SET updated=?,revision=revision+1,"
-        "body=json_set(body,'$.revision',revision+1) WHERE id=?",
-        (int(time.time()), room_id),
-    )
+    con.execute("DELETE FROM keys WHERE room=? AND type='pair'", (room_id,))
+    save(con, state)
     audit(con, actor, "room.archive" if archived else "room.restore", "room", room_id)
-    return _room_item(con.execute(query, (room_id,)).fetchone()), (room_id,)
+    return _room_item(con.execute(query, (room_id,)).fetchone()), changed
 
 
 def _audit(con, params):
@@ -414,7 +423,7 @@ def _dashboard(con):
         (now,),
     ).fetchone()[0]
     leases = con.execute(
-        "SELECT COUNT(*) FROM keys WHERE type='lease' AND expires>?",
+        "SELECT COUNT(*) FROM keys WHERE type IN ('lease','agent_lease') AND expires>?",
         (now,),
     ).fetchone()[0]
     return {

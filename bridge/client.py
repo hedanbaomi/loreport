@@ -15,7 +15,6 @@ import json
 import math
 import os
 import stat
-from pathlib import Path
 import sys
 import tempfile
 import time
@@ -23,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 
 MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
@@ -33,6 +33,10 @@ BUSINESS_REFUSALS = (400, 403, 404, 409)
 
 
 class BridgeError(Exception):
+    pass
+
+
+class DirectoryBusy(BridgeError):
     pass
 
 
@@ -138,6 +142,15 @@ def load_json(path: Path, default=None, *, limit=None):
         return default
 
 
+def writable_memory_file(path):
+    return isinstance(load_json(path), dict) and os.access(path, os.W_OK)
+
+
+def require_writable_directory(path):
+    with tempfile.TemporaryFile(dir=path, prefix=".bridge-"):
+        pass
+
+
 def read_text_safe(path):
     check_path(path, file=True)
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -192,7 +205,9 @@ def directory_lock(root: Path, *, wait=0):
                 lock()
             except OSError as e:
                 if time.monotonic() >= deadline:
-                    raise BridgeError("local bridge directory is already in use") from e
+                    raise DirectoryBusy(
+                        "local bridge directory is already in use"
+                    ) from e
                 time.sleep(0.05)
             else:
                 break
@@ -222,10 +237,23 @@ class SharedPersona:
         self.key = key
         check_path(self.root)
 
-    def initialize(self):
+    def initialize(self, *, require_existing=False):
+        restore_message = (
+            "Shared persona restore required. Supply its matching directory "
+            "with --persona-dir PATH, then retry the pairing code."
+        )
+        if require_existing and not self.root.is_dir():
+            raise BridgeError(restore_message)
         with directory_lock(self.root, wait=5):
             path = self.root / "persona-owner.json"
             existing = load_json(path)
+            if require_existing:
+                if existing != {"identity": self.key} or not writable_memory_file(
+                    self.root / "persona.json"
+                ):
+                    raise BridgeError(restore_message)
+                require_writable_directory(self.root)
+                return
             if existing is not None:
                 if existing != {"identity": self.key}:
                     raise BridgeError(
@@ -490,6 +518,38 @@ class Server:
         self.identity = None
         self.lease = None
 
+    def pair_info(self, code):
+        return request_json(self.base + "/api/bridge/pair-info", {"code": code})
+
+    def pair_agent_info(self, code):
+        return request_json(self.base + "/api/bridge/agent-pair-info", {"code": code})
+
+    def pair_agent(self, code, snapshot):
+        return request_json(
+            self.base + "/api/bridge/agent-pair", {"code": code, "expected": snapshot}
+        )
+
+    def agent_target(self, token):
+        return request_json(
+            self.base + "/api/bridge/agent-target", token=token, timeout=5
+        )
+
+    def enter_agent(self, token, target, manifest):
+        return request_json(
+            self.base + "/api/bridge/agent-enter",
+            dict(
+                {key: target[key] for key in ("room", "seat", "generation")},
+                manifest=manifest,
+            ),
+            token,
+            timeout=5,
+        )
+
+    def redeem(self, code, expected):
+        return request_json(
+            self.base + "/api/bridge/redeem", {"code": code, "expected": expected}
+        )
+
     def identify(self, credential):
         return request_json(
             self.base + "/api/bridge/identify", {"credential": credential}
@@ -728,11 +788,20 @@ def prune_job_cache(memory, jobs):
 class FileAdapter:
     """A human/tool writes response JSON; the bridge never executes that tool."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, scope=None, strict_access=False):
         self.root = Path(os.path.abspath(Path(root).expanduser()))
         check_path(self.root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.identity = None
+        self.scope = uuid.uuid4().hex if strict_access and scope is None else scope
+        self.strict_access = strict_access
+        self.access_revision = None
+
+    def exchange_key(self, job):
+        key = turn_key(job)
+        if self.strict_access:
+            return archive_hash([self.scope, self.access_revision, key])
+        return archive_hash([self.scope, key]) if self.scope is not None else key
 
     def bind(self, identity):
         if self.identity == identity:
@@ -752,7 +821,7 @@ class FileAdapter:
         self.identity = dict(identity)
 
     def respond(self, job, context):
-        key = turn_key(job)
+        key = self.exchange_key(job)
         request = self.root / (key + ".request.json")
         response = self.root / (key + ".response.json")
         if not request.exists():
@@ -767,14 +836,22 @@ class FileAdapter:
             raise BridgeError("adapter response must contain text")
         return result
 
-    def sync_active(self, jobs):
-        active = {turn_key(job) for job in jobs}
+    def disconnect(self):
+        self.sync_active([], offline=True)
+
+    def sync_active(self, jobs, *, offline=False):
+        active = {self.exchange_key(job) for job in jobs}
         atomic_json(
             self.root / "active.json",
             {
                 "active": sorted(active),
                 "seat": self.identity,
-                "expires": time.time() + 60,
+                "expires": 0 if offline else time.time() + 60,
+                **(
+                    {"accessRevision": self.access_revision}
+                    if self.strict_access
+                    else {}
+                ),
             },
         )
         for path in self.root.iterdir():
@@ -1314,6 +1391,7 @@ def append_model_memory(memory, job, result):
 def process_once(server, memory, adapter, admin, policy):
     state = server.state(load_json(memory.root / "sync.json", {}).get("cursor"))
     view = state.get("view", {})
+    synced_access = view.get("accessRevision")
     manifest = memory.manifest()
     me = view.get("me", {})
     if (
@@ -1325,6 +1403,13 @@ def process_once(server, memory, adapter, admin, policy):
             "server projection does not match the connected seat or administrator"
         )
     jobs = [] if view.get("settings", {}).get("frozen") else state.get("jobs", [])
+    strict_access = isinstance(adapter, FileAdapter) and adapter.strict_access
+    if strict_access:
+        if type(synced_access) is not int or synced_access < 0:
+            raise BridgeError("server projection did not attest room access")
+        if adapter.access_revision != synced_access:
+            adapter.access_revision = synced_access
+            prune_job_cache(memory, [])
     prune_job_cache(memory, jobs)
     jobs = [
         turn
@@ -1467,13 +1552,19 @@ def process_once(server, memory, adapter, admin, policy):
                 ),
                 None,
             )
-            if not current_job or job_scope(
-                latest.get("view", {}), current_job
-            ) != job_scope(view, job):
+            latest_view = latest.get("view", {})
+            if (
+                not current_job
+                or (
+                    strict_access and latest_view.get("accessRevision") != synced_access
+                )
+                or job_scope(latest_view, current_job) != job_scope(view, job)
+            ):
                 discard_turn(memory, job)
                 continue
             # Refresh file and source provenance before replaying actions or memory proposals.
-            memory.sync(latest.get("view", {}), latest.get("cursor"))
+            memory.sync(latest_view, latest.get("cursor"))
+            synced_access = latest_view.get("accessRevision")
         intents = result.get("intents", [])
         if not isinstance(intents, list) or len(intents) > 20:
             print("invalid intents rejected", file=sys.stderr)
@@ -1511,6 +1602,7 @@ def process_once(server, memory, adapter, admin, policy):
                 if not memory.completed("job:" + str(job["id"]))
             ]
         )
+    return synced_access
 
 
 def valid_reply(value):
@@ -1574,30 +1666,45 @@ def registry_identity(server, identity):
     return archive_hash([server.origin, {key: identity[key] for key in IDENTITY_KEYS}])
 
 
-def remember_paths(registry_root, key, memory, adapter, policy):
+def check_registry_directory(registry_root, registry, directory, claim):
+    if within(directory, registry_root):
+        raise BridgeError("seat directories must be separate from the local registry")
+    for registered, existing in registry.get("bindings", {}).items():
+        registered = Path(registered)
+        if within(directory, registered) and (
+            directory != registered or existing != claim
+        ):
+            raise BridgeError(
+                "directory overlaps a previously registered seat directory"
+            )
+
+
+def remember_paths(
+    registry_root,
+    key,
+    memory,
+    adapter,
+    policy,
+    *,
+    restore_shared=False,
+    locked_registry=None,
+):
     choices = [(memory.root, "memory", key)]
     if isinstance(adapter, FileAdapter):
         choices.append((adapter.root, "exchange", key))
     if memory.shared:
         choices.append((memory.shared.root, "persona", memory.shared.key))
-    with directory_lock(registry_root):
+    with (
+        directory_lock(registry_root)
+        if locked_registry is None
+        else contextlib.nullcontext()
+    ):
         path = registry_root / "registry.json"
-        registry = load_json(path, {})
+        registry = load_json(path, {}) if locked_registry is None else locked_registry
         bindings = registry.setdefault("bindings", {})
         for directory, kind, identity in choices:
             claim = {"identity": identity, "kind": kind}
-            if within(directory, registry_root):
-                raise BridgeError(
-                    "seat directories must be separate from the local registry"
-                )
-            for registered, existing in bindings.items():
-                registered = Path(registered)
-                if within(directory, registered) and (
-                    directory != registered or existing != claim
-                ):
-                    raise BridgeError(
-                        "directory overlaps a previously registered seat directory"
-                    )
+            check_registry_directory(registry_root, registry, directory, claim)
             bindings[str(directory)] = claim
         if policy.root:
             protected = [registry_root] + [Path(directory) for directory in bindings]
@@ -1611,7 +1718,7 @@ def remember_paths(registry_root, key, memory, adapter, policy):
         if isinstance(adapter, FileAdapter):
             adapter.bind(memory.manifest())
         if memory.shared:
-            memory.shared.initialize()
+            memory.shared.initialize(require_existing=restore_shared)
             atomic_json(
                 memory.root / "persona-binding.json",
                 {"directory": str(memory.shared.root), "identity": memory.shared.key},
@@ -1631,6 +1738,57 @@ def report_offline(server):
     except BridgeError:
         # Heartbeat expiry also marks a terminated client offline.
         pass
+
+
+def connect_seat(server, credential, memory, identity):
+    connection = server.connect(credential, memory.manifest())
+    if any(connection.get(k) != identity.get(k) for k in (*IDENTITY_KEYS, "admin")):
+        raise BridgeError("connection identity changed; refusing to run")
+
+
+def shared_persona_key(server, identity):
+    return archive_hash([server.origin, identity["owner"], identity["persona"]])
+
+
+def configure_shared_persona(server, memory, identity, location=None):
+    persona_key = shared_persona_key(server, identity)
+    binding = load_json(memory.root / "persona-binding.json")
+    if binding is not None and not location:
+        if (
+            not isinstance(binding, dict)
+            or binding.get("identity") != persona_key
+            or not isinstance(binding.get("directory"), str)
+            or not binding["directory"]
+        ):
+            raise BridgeError("invalid shared persona binding for this server")
+        location = binding["directory"]
+        if not Path(location).is_dir():
+            raise BridgeError(
+                "shared persona missing; migrate it and set --persona-dir explicitly"
+            )
+    if location:
+        memory.shared = SharedPersona(location, persona_key)
+
+
+def poll_bridge(server, memory, adapter, identity, policy, *, once=False, ready=None):
+    while True:
+        try:
+            process_once(server, memory, adapter, identity.get("admin"), policy)
+        except BridgeError as exc:
+            if once:
+                raise
+            print("bridge retrying after: " + str(exc), file=sys.stderr)
+            if isinstance(exc, HTTPFailure) and exc.status == 401:
+                raise BridgeError(
+                    "authorization rejected; the lease may be replaced or the operation denied; review before reconnecting"
+                ) from exc
+        else:
+            if ready is not None:
+                ready()
+                ready = None
+        if once:
+            return 0
+        time.sleep(2)
 
 
 def main(argv=None):
@@ -1751,21 +1909,7 @@ def main(argv=None):
             raise BridgeError(
                 "memory handover required: choose a matching directory or explicitly initialize an empty directory"
             )
-        persona_key = archive_hash(
-            [server.origin, identity["owner"], identity["persona"]]
-        )
-        binding = load_json(memory.root / "persona-binding.json")
-        persona_location = args.persona_dir
-        if binding and not persona_location:
-            if binding["identity"] != persona_key:
-                raise BridgeError("invalid shared persona binding for this server")
-            persona_location = binding["directory"]
-            if not Path(persona_location).is_dir():
-                raise BridgeError(
-                    "shared persona missing; migrate it and set --persona-dir explicitly"
-                )
-        if persona_location:
-            memory.shared = SharedPersona(persona_location, persona_key)
+        configure_shared_persona(server, memory, identity, args.persona_dir)
         adapter = None
         if exchange:
             stack.enter_context(directory_lock(exchange))
@@ -1773,12 +1917,7 @@ def main(argv=None):
         elif args.http_endpoint:
             adapter = HTTPAdapter(args.http_endpoint, args.model)
         remember_paths(registry_root, registry_key, memory, adapter, policy)
-        connection = server.connect(credential, memory.manifest())
-        if any(
-            connection.get(k) != identity.get(k)
-            for k in ("room", "seat", "owner", "admin")
-        ):
-            raise BridgeError("connection identity changed; refusing to run")
+        connect_seat(server, credential, memory, identity)
         if args.map:
             try:
                 print(acquire_map(server, memory, args.map))
@@ -1789,20 +1928,7 @@ def main(argv=None):
             stack.callback(report_offline, server)
         if exchange and not args.once:
             stack.callback(adapter.sync_active, [])
-        while True:
-            try:
-                process_once(server, memory, adapter, identity.get("admin"), policy)
-            except BridgeError as exc:
-                if args.once:
-                    raise
-                print("bridge retrying after: " + str(exc), file=sys.stderr)
-                if isinstance(exc, HTTPFailure) and exc.status == 401:
-                    raise BridgeError(
-                        "authorization rejected; the lease may be replaced or the operation denied; review before reconnecting"
-                    ) from exc
-            if args.once:
-                return 0
-            time.sleep(2)
+        return poll_bridge(server, memory, adapter, identity, policy, once=args.once)
 
 
 if __name__ == "__main__":

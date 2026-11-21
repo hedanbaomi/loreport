@@ -11,7 +11,6 @@ import tempfile
 import time
 from pathlib import Path
 
-
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TURN_KEY = re.compile(r"[0-9a-f]{64}")
 MEMORY_ENTRIES = {
@@ -36,7 +35,14 @@ TOOLS = [
         "description": "Read the pending step and the seat's context. The previous step's referee results are in job.action_receipts.",
         "inputSchema": {
             "type": "object",
-            "properties": {"wait": {"type": "integer", "minimum": 0, "maximum": 30}},
+            "properties": {
+                "wait": {"type": "integer", "minimum": 0, "maximum": 30},
+                "key": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "Read only the step identified by this wake notification.",
+                },
+            },
             "additionalProperties": False,
         },
     },
@@ -80,6 +86,11 @@ TOOLS = [
         },
     },
 ]
+STATUS_TOOL = {
+    "name": "status",
+    "description": "Check which room the lobby-paired Agent is serving and whether it is ready.",
+    "inputSchema": {"type": "object", "additionalProperties": False},
+}
 
 
 def regular(path):
@@ -93,23 +104,29 @@ def regular(path):
     return stat.S_ISREG(info.st_mode) and not reparse and info.st_nlink == 1
 
 
-def active(directory):
+def active(directory, *, require_live=False):
     manifest = directory / "active.json"
-    if not regular(manifest):
-        return []
     try:
-        document = json.loads(manifest.read_text(encoding="utf-8"))
+        document = (
+            json.loads(manifest.read_text(encoding="utf-8"))
+            if regular(manifest)
+            else {}
+        )
     except FileNotFoundError:
-        return []
+        document = {}
     if not isinstance(document, dict):
         raise ValueError("invalid active manifest")
-    if "expires" in document:
-        expires = document["expires"]
+    if require_live or "expires" in document:
+        expires = document.get("expires")
         if (
             type(expires) not in (int, float)
             or expires <= time.time()
             or (type(expires) is float and not math.isfinite(expires))
         ):
+            if require_live:
+                raise ValueError(
+                    "Bridge offline or not synchronized: no recent seat heartbeat."
+                )
             return []
     keys = document.get("active", [])
     if not isinstance(keys, list):
@@ -117,31 +134,91 @@ def active(directory):
     return [k for k in keys if isinstance(k, str) and TURN_KEY.fullmatch(k)]
 
 
-def tool(directory, name, args):
+def turn_wait(args):
+    if not isinstance(args, dict):
+        raise ValueError("tool arguments must be an object")
+    wait = args.get("wait", 0)
+    if type(wait) is not int or not 0 <= wait <= 30 or set(args) - {"wait", "key"}:
+        raise ValueError("wait must be an integer from 0 to 30")
+    if "key" in args and not valid_turn_key(args["key"]):
+        raise ValueError("invalid turn key")
+    return wait
+
+
+def valid_turn_key(key):
+    return isinstance(key, str) and TURN_KEY.fullmatch(key) is not None
+
+
+def pending_turns(directory, *, require_live=False, key=None, skip=()):
+    for pending in active(directory, require_live=require_live):
+        if (key is not None and pending != key) or pending in skip:
+            continue
+        path = directory / (pending + ".request.json")
+        response = directory / (pending + ".response.json")
+        if not regular(path) or response.exists():
+            continue
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        if (
+            pending not in active(directory, require_live=require_live)
+            or response.exists()
+        ):
+            continue
+        yield {
+            "key": pending,
+            "job": value["job"],
+            "context": value.get("context", {}),
+        }
+
+
+def eligible_wake(turn):
+    job = turn.get("job")
+    if not isinstance(job, dict):
+        return False
+    channel, expiry = job.get("channel"), job.get("expires")
+    human_request = job.get("wakeReason") in ("mention", "manual") and job.get("wakeBy") == "human"
+    combat_decision = (
+        job.get("wakeReason") == "turn"
+        and job.get("decision") == "combat"
+        and job.get("wakeBy") in ("human", "ai")
+        and channel == "ic"
+    )
+    return (
+        (human_request or combat_decision)
+        and isinstance(channel, str)
+        and (channel in ("ic", "ooc") or channel.startswith("dm/"))
+        and type(expiry) in (int, float)
+        and time.time() < expiry < math.inf
+    )
+
+
+def next_wake(directory, *, key=None, skip=()):
+    return next(
+        (
+            turn
+            for turn in pending_turns(directory, require_live=True, key=key, skip=skip)
+            if eligible_wake(turn)
+        ),
+        None,
+    )
+
+
+def tool(directory, name, args, *, require_live=False):
     if not isinstance(args, dict):
         raise ValueError("tool arguments must be an object")
     if name == "next_turn":
-        wait = args.get("wait", 0)
-        if type(wait) is not int or not 0 <= wait <= 30 or set(args) - {"wait"}:
-            raise ValueError("wait must be an integer from 0 to 30")
-        until = time.monotonic() + wait
+        until = time.monotonic() + turn_wait(args)
         while True:
-            for key in active(directory):
-                path = directory / (key + ".request.json")
-                response = directory / (key + ".response.json")
-                if not regular(path) or response.exists():
-                    continue
-                try:
-                    value = json.loads(path.read_text(encoding="utf-8"))
-                except FileNotFoundError:
-                    continue
-                if key not in active(directory) or response.exists():
-                    continue
-                return {
-                    "key": key,
-                    "job": value["job"],
-                    "context": value.get("context", {}),
-                }
+            turn = next(
+                pending_turns(
+                    directory, require_live=require_live, key=args.get("key")
+                ),
+                None,
+            )
+            if turn is not None:
+                return turn
             if time.monotonic() >= until:
                 return {"waiting": True}
             time.sleep(0.25)
@@ -152,7 +229,7 @@ def tool(directory, name, args):
         raise ValueError("invalid turn key")
     req = directory / (key + ".request.json")
     dest = directory / (key + ".response.json")
-    if key not in active(directory) or not regular(req):
+    if key not in active(directory, require_live=require_live) or not regular(req):
         raise ValueError("turn not active")
     text = args.get("text")
     intents = args.get("intents", [])
@@ -208,7 +285,7 @@ def tool(directory, name, args):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             json.dump(result, out, ensure_ascii=False)
-        if key not in active(directory) or not regular(req):
+        if key not in active(directory, require_live=require_live) or not regular(req):
             raise ValueError("turn not active")
         os.link(tempname, dest)
     finally:
@@ -216,7 +293,12 @@ def tool(directory, name, args):
     return {"queued": True}
 
 
-def serve(directory, source, sink):
+def serve(directory, source, sink, *, require_live=False, dispatch=None):
+    def seat_dispatch(name, args):
+        return tool(directory, name, args, require_live=require_live)
+
+    invoke = dispatch or seat_dispatch
+    tools = [*TOOLS, STATUS_TOOL] if dispatch else TOOLS
     initialized = False
     for raw in source:
         message = {}
@@ -243,12 +325,10 @@ def serve(directory, source, sink):
             elif method == "ping":
                 result = {}
             elif initialized and method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": tools}
             elif initialized and method == "tools/call":
                 try:
-                    answer = tool(
-                        directory, params.get("name"), params.get("arguments", {})
-                    )
+                    answer = invoke(params.get("name"), params.get("arguments", {}))
                     result = {
                         "content": [
                             {

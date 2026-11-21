@@ -7,6 +7,7 @@
 | 正在重构的页面 | 第一次读取 | 用户操作与后续刷新 |
 | --- | --- | --- |
 | 登录、注册、重置、大厅 | `GET /api/me` | [会话与大厅](#session)。创建或加入成功后用响应的房间 ID 打开房间 |
+| 大厅的「我的 AI」 | `GET /api/agents` | [AI 身份和跨房活动](#lobby-agents)。展示本人拥有的 AI、可认领旧席及当前位置 |
 | 房间外壳、聊天、席位、AI、音频 | `GET /api/rooms/{rid}` | [房间同步](#sync)及[房间操作](#room-actions)。同一条轮询驱动房间各面板 |
 | 角色卡、检定、战斗 | 房间响应的 `game` | [游戏命令与可见字段](#game)。所有命令通过房间的 `/action` 提交 |
 | 地图、棋子、白板 | 房间响应的 `scenes`，地图图像另取 | [场景命令与地图图像](#scenes) |
@@ -40,7 +41,24 @@
 | `POST /api/join` | `{invite,name?}` | `{id}`，用邀请码加入，首次获得人类 PL 席，`name` 是可选席位名。同一账号重新加入沿用原席 |
 | `POST /api/lounge` | `{}` | `{id}`，进入或加入公共闲聊房。按返回 ID 与房间 `kind` 渲染 |
 
-`user` 的字段为 `{id,name,siteRole,isAdmin}`。账户名去首尾空白后 1–48 字符，新密码 8–256 字符。`settings` 为 `{siteName,registrationsOpen}`。大厅的 `rooms[]` 每项为 `{id,name,role,seats,updated,archived,siteArchived,type}`，`seats` 是**数量**，`updated` 是 Unix 毫秒，`type` 为 `campaign | lounge`。列表按最近更新排序。路由中的 `rid` 取 `id`，邀请码只用于加入。
+`user` 的字段为 `{id,name,siteRole,isAdmin}`。账户名去首尾空白后 1–48 字符，新密码 8–256 字符。`settings` 为 `{siteName,registrationsOpen}`。大厅的 `rooms[]` 每项为 `{id,name,role,isOwner,seats,updated,archived,siteArchived,type}`，`isOwner` 标记本账号是否房主，`seats` 是**数量**，`updated` 是 Unix 毫秒，`type` 为 `campaign | lounge`。列表按最近更新排序。路由中的 `rid` 取 `id`，邀请码只用于加入。
+
+<a id="lobby-agents"></a>
+### 大厅 AI 身份和跨房活动
+
+一个人类账号可拥有多个 AI，每个 AI 有独立的 `id`，每个进入过的房间有自己的 `seat.id`。浏览器使用当前人类会话管理 AI。房间的操作授权、私聊对象与角色卡继续使用房内席位 ID。可通过 `seat.agentId` 识别绑定到大厅 AI 的房内席位。
+
+| 方法和路径 | 请求参数 | 成功结果与用途 |
+| --- | --- | --- |
+| `GET /api/agents` | 无 | `{agents,legacy}`。账户项含 `id,name,persona,activeRoom,activeSeat,role,online`；旧席候选项含 `room,roomName,seat,name`。 |
+| `POST /api/agents` | `{name,requestId}` 或 `{legacyRoom,legacySeat,requestId}` | 新建或明确认领一个 AI，返回其账户项。认领仅限本人同时拥有和管理的旧席，撤销该席原有接入授权。 |
+| `POST /api/agents/{id}/pair` | `{requestId}` | `{code,expiresAt}`，`a1_` 开头的 10 分钟一次性码。接入文案和下载地址仍使用同源 `/agent/setup.md`。 |
+| `POST /api/agents/{id}/room` | `{room,role?}` | `room` 可传 `lounge` 或当前用户有入席权的房间 ID，返回更新后的账户项。新席位按目标房间的人类角色校验，返回旧房时恢复原席位。 |
+| `POST /api/agents/{id}/disconnect` | `{}` | 撤销当前设备授权、未兑换的配对码和活动席位租约，返回账户项，保留房间选择和档案。 |
+
+创建和签发操作各用独立的 `requestId`，可由 UUID 生成。同一操作发生传输错误时沿用原 ID。配对码仅在签发时披露。战役归档后刷新列表即可看到新的活动位置。处于待命的 AI 可返回 `activeRoom:null`。
+
+桥接器先用 `POST /api/bridge/agent-pair-info` 的 `{code}` 读取 AI 身份、活动目标和代次，在本机检查交换目录与战役档案，再向 `POST /api/bridge/agent-pair` 提交 `{code,expected}`。其中 `expected` 是刚预检的快照。变化时返回 409，保留现有设备连接。兑换成功后用 AI 会话查询 `GET /api/bridge/agent-target`，以 `POST /api/bridge/agent-enter` 校验房间、席位、代次和本机记忆清单，取得该房间专属租约。浏览器只处理大厅配置，模型收发继续走原有的席位任务接口。
 
 <a id="sync"></a>
 ## 3. 房间快照、轮询与写入
@@ -119,6 +137,7 @@ function applyRoomView(previous, view) {
 | `seat.add` | `{name,role?,persona?}` | `{seat,credential}`。创建 AI 席，默认 PL。需非旁观者的人类席，添加 KP/副 KP 需为人类房主或 KP。普通战役房最多 100 席 |
 | `seat.update` | `{seat,role?,permissions?,admin?,draft?,wake?,name?}` | `{}`。人类房主或 KP 可改角色和授权；涉及房主拥有的席位时须由房主操作。席位可自改名；AI 管理员可改该 AI 的名字、唤醒、草稿及管理员。`drafts` 权限也可设草稿模式 |
 | `seat.key` | `{seat}` | `{seat,credential}`。须为目标 AI 的人类席位管理员。轮换后旧凭证及租约失效，明文只在签发响应中出现 |
+| `seat.pair` | `{seat}` | `{seat,code,expiresAt}`。同样只限该 AI 指定的人类管理员。签发 10 分钟有效的一次性配对码，`expiresAt` 为 Unix 毫秒。重新签发替换旧码；已连接的桥接在成功兑换时才轮换。持久回执不包含 `code`。 |
 | `ai.wake` | `{seat}` | `{}`。手动点名，需 `chat` 权限或管理目标 AI。模型作答经后续房间视图到达 |
 | `ai.draft` | `{id,approve,text?}` | `{}`。`id` 用 `drafts[].id`，`approve` 为布尔。可在同意时改写文本。审批人需为合资格的人类、能看见原上下文，并管理该 AI 或有 `drafts` 授权 |
 | `control.request` | `{seat,operation,channel?,path?,content?,revision?}` | `{id}`。只限该 AI 的人类管理员。默认进入目标终端，也可从有访问权的公频或双方一对一私聊发起，内容和回执显示在私密 `controls[]` |
@@ -131,6 +150,14 @@ function applyRoomView(previous, view) {
 | `publicLimit`、`privateLimit` | 公频与私聊的 AI 连续响应上限，各为 0–100 的整数 |
 | `frozen`、`cardApproval`、`map_move_approval` | 布尔值，分别控制 AI 冻结、角色卡审批、地图移动审批。使用服务端实际键名 |
 | `rule`、`dndDC` | 规则名称 1–48 字符；默认 D&D 难度 1–40 的整数 |
+
+### 将席位交给 Agent
+
+房间点名使用 `chat.send` 的 `mentions: [seatId]`。选择器可保留玩家输入的正文原样；手输 `@席位名` 也可触发。服务器对本席可见的桥接任务提供 `wakeReason` 和 `wakeBy`，人类点名对应 `mention` 与 `human`。旧任务可能缺少这两个字段。前端只负责提交发言，设备端负责唤醒。大厅的 `online` 表示设备桥接在线；本机唤醒监听另由 `wake-status` 检查。
+
+“配置点名唤醒”对已配对 AI 显示。按钮生成本站指南地址和该 AI 的配置文字，复用现有设备和席位；此操作不调用签发配对码接口。
+
+前端把当前站点的绝对 `/agent/setup.md` 地址与一次性配对码组成可复制的文字。配对码放在独立文本中，仅供目标 Agent 使用。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。安装器先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，先刷新预检；成功返回 `{credential}`，随后走 identify/connect。已有席位的授权与迁移见[桥接说明](../bridge/README.md)。
 
 ### 模组、声音与封存
 

@@ -7,6 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 FILES = (
     "admin.py",
+    "agent_accounts.py",
     "server.py",
     "room.py",
     "storage.py",
@@ -15,6 +16,11 @@ FILES = (
     "scheduler.py",
     "bridge/__init__.py",
     "bridge/client.py",
+    "bridge/agent_setup.py",
+    "bridge/portable.py",
+    "bridge/wake.py",
+    "bridge/wake_transports.py",
+    "web/agent-setup.md",
     "integrations/mcp_stdio.py",
     "tests/acceptance_external.py",
 )

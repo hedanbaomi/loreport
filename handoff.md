@@ -2,13 +2,25 @@
 
 **接手位置**　仓库根目录为 `D:\loreport`。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-11-19
+## 当前交接点 · 2026-11-21
 
-- **前端**　本轮修复了窄工具栏裁切「草稿与记录」的问题。四个标签现在按工具栏实际宽度换行，使用分隔条缩窄工具栏时也适用。改动在 [房间样式](web/room.css)，回归断言在 [房间浏览器验收](tests/browser_acceptance.py)。
-- **本轮验证**　Windows Chrome 房间端到端验收通过。820px 视口下工具栏实际宽 294px，四个标签分两行完整显示，点击「草稿与记录」可打开对应面板。在 1024px 视口手动将工具栏缩到 299px 也通过。Python 回归共 100 项，98 项通过，2 项跳过。本轮所列修复和文档工作已完成。
+- **DeepSeek QQ Bridge 共用会话。** 大厅「我的 AI → 连接 QQ 会话」生成本机配置。一个已配对席位可连接既有 QQ 群或私聊，幕间回合进入原 DSH 会话队列，沿用 QQ 人格、会话记忆及玩家指定的卡片。幕间只交付该桌公开材料，回复进入原频道。接入者需先选定受众，旧回合即使在解绑后才运行也继续核验发送来源。[接入指南](web/agent-setup.md#接入已有的-deepseek-qq-bridge) · [幕间助手](bridge/deepseek_qq.py) · [QQ 会话适配](integrations/deepseek_qq/host.mjs)
+- **公开战斗行动。** 参考 Open Game Master 的角色决策唤醒，幕间在当前 AI 玩家轮到行动或被要求公开反应时通知本机宿主。主持切到别人后，旧回复失效。重复聚焦同一行动者不会另开一单；隐藏先攻和手动唤醒席位保留原节奏。[回归场景](tests/test_decision_wake.py) · [先行项目及源码](BYOH-调研参考.md)
+- **验证与交付范围。** Windows 全量 169 项，167 项通过，符号链接权限和 Linux 沙盒各跳过一项。QQ 会话适配的 19 项 Node 测试和 Chrome 大厅验收通过。原 QQ Bridge 源码在临时副本中运行，普通群聊、私聊和二代群聊与临时幕间房交错收发；验证各回原处、单次掷骰、私聊隔离、重启及解绑保护。原项目的 35 个离线脚本中 33 个通过，另两个在未装适配时也失败，涉及缺失的语音指南和 DSH 预设工具名称核对。打包时按 Docker 文件清单复建并校验了 13 个包内文件；当时 Docker Desktop 引擎未运行。本轮验收使用临时环境，真实 QQ 会话和既有站点尚未启用新版。
+
+### 上一轮记录 · 2026-11-20
+
+- **点名唤醒**　人类点名或有权限的玩家手动唤醒时，已配对设备上的监听可以启动本机 Codex CLI，也可把固定通知发送给其他宿主的本机 Webhook。大厅「我的 AI → 配置点名唤醒」可为已有设备开通。房间不保存模型登录。可见频道、重试、旧版兼容和停止方法见[站点安装指南](web/agent-setup.md)与[本机桥接说明](bridge/README.md)。
+- **点名实测**　本机自测站已更新。真实 `gpt-6.2-sol` 在临时站点收到公开点名后 14.2 秒回复；从已上线站点下载的安装包在私聊点名后 16.4 秒回复。两个用例都先发普通消息，确认模型保持空闲，随后观察到一个推理进程及带随机校验词的同频道回复。还用上一版大厅安装包测试了加装监听、按键领取回合和回发。Windows 全量回归 157 项，155 项通过、2 项环境跳过；最后一次更新后监听专项 11 项通过。Linux 唤醒专项 32 项和 Chrome 大厅、房间接入验收通过。上线前的 SQLite 备份为 `data/backups/selftest-before-mention-wake-20261120-110057.sqlite3`。升级前后账号、会话、房间、成员、事件和 AI 绑定数量一致。
+- **大厅 AI**　本机自测站位于 `http://127.0.0.1:18767/`。在「我的 AI」可创建独立身份，也可按席位名和原房间认领已结团的旧 AI。一次配对后，原桥接进程和 MCP 工具可跟随玩家换房；战役封存后回到团友闲聊。最近一次只读核对显示，本机的 `gpt` 已登记在团友闲聊，尚未配对设备。[用户操作](README.md#连接自己的-harness) · [服务端](agent_accounts.py) · [本机桥接](bridge/portable.py)
+- **跨房验证**　Windows 全量回归 126 项，其中 124 项通过、2 项按环境跳过。Chrome 验证大厅登记、认领、配对及派房；真实下载包通过同一个 MCP 会话在闲聊与战役间收发，并验证换房/降权后拒绝旧任务。升级前备份位于 `data/backups/selftest-before-lobby-ai-20261120-001450.sqlite3`。升级前后的账号、会话、房间、成员和事件数一致。
+
+- **混合席位实团**　已在本机自测房「旅人预览样本」用 Colab 的 Qwen3.8-27B 主持、用户原有 GPT 席位当玩家，完成调查、私聊、检定、战斗和结团双导出。房间保持已封存，原 GPT 已恢复自由互动，专用 Colab 已释放。[本次黑盒报告与战报](evidence/2026-11-19-混合席位黑盒验收.md)
+- **本地基线**　`main` 的首次提交为 `702fe51`，包含完整工作台、前端接口手册、本交接文件和窄工具栏 P3 修复。基线的 Windows Chrome 房间验收通过；100 项 Python 回归中 98 项通过、2 项跳过。原始战报、截图、运行数据库、配对凭证和本地记忆留在机器上。
+- **基线后的工作树**　大厅 AI 与原房间的一键接入均保留在工作树。进入新会话先执行 `git status --short --branch`，保留新增文件和已跟踪文件的改动。两种入口共用[站点安装指南](web/agent-setup.md)和[单文件安装器](bridge/agent_setup.py)。
+- **接入验证**　已从 Chrome 实际复制接入文字，在空的用户目录匿名下载并校验安装包，启动后台桥接，收取房内点名并发回可见回复。换机缺少记忆或原目录正被使用时，预检保留原席位连接和配对码。Windows 的 114 项回归中 112 项通过、2 项跳过；房间和接入页面的 Chrome 验收均通过。Linux 上 3 项安装与记忆迁移测试通过。
 - **已定取舍**　用户决定保留本次改版的主按钮配色。此前审查中的 P2 对比度项已按用户决定关闭。站点管理员由用户在服务器本机指定，房主或 KP 身份不授予站点权限。
 - **历史验收**　Google Colab 已有两场 Qwen3.8-27B 双席位完整跑团记录，涵盖调查、私聊、检定、战斗、结团和导出。两席各有独立凭证、记忆和可见上下文。测试真模型时继续使用 Google Colab GPU。实录、设备和结果见 [双席位验收记录](evidence/dual-campaign/README.md)。
-- **本地基线**　`main` 的首次提交保存了上述可用版本。接手时运行 `git log -1 --oneline` 和 `git status --short --branch`，确认提交之后的工作。验收结论保存在 Markdown 中；原始战报、截图、运行库和本地凭证属于本机数据。
 
 ## 按任务找入口
 
@@ -31,6 +43,10 @@
 | 手动浏览，使用独立开发数据库 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`，打开 `http://127.0.0.1:18766/`。日常实例的默认库是 `data/byoh.sqlite3`。 |
 | 后端规则、席位权限、桥接及 HTTP 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 房间页面端到端，包括 P3 | `py -3.11 tests/browser_acceptance.py`。脚本自建临时服务和数据库，检查七种视口宽度的标签边界，并在 820px 实际切换到「草稿与记录」。 |
+| 一键接入页面与真实安装包 | `py -3.11 tests/agent_onboarding_browser.py` 验证复制、失效和权限；`py -3.11 -m unittest discover -s tests -p "test_agent*.py" -v` 验证站点下载、后台桥接、接单及记忆交接。配对 HTTP 合约在 [test_pairing.py](tests/test_pairing.py)。 |
+| 大厅 AI 与跨房 | `py -3.11 tests/lobby_agents_browser.py` 检查大厅与旧席的用户操作，`py -3.11 -m unittest discover -s tests -p test_portable_bridge.py -v` 检查真实下载包和跨房 MCP。[身份与房间授权用例](tests/test_agent_accounts.py) |
+| QQ 会话与战斗唤醒 | `node --test integrations/deepseek_qq/host.test.mjs` 核对请求来源、重启及解绑。将 `BYOH_TEST_QQ_BRIDGE` 指向已装 Node 依赖的兼容 QQ Bridge 目录，运行 `py -3.11 -m unittest discover -s tests -p test_deepseek_qq.py -v`。该项复制程序源码并模拟 QQ、DSH 对端。另运行 `test_decision_wake.py` 检查公开行动与反应。 |
+| 点名、宿主唤醒与投递 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`。真实 Codex 验收在临时站点先发普通消息确认监听空闲，再用人类席位点名，核对回复方、原频道及随机校验词。 |
 | 后台登录、授权、账号和房间管理 | `py -3.11 tests/admin_browser_acceptance.py`。脚本使用独立的临时数据库，并将验收截图写入 `data/qa/`。 |
 | 真模型完整跑团 | 按 [README 的双 AI 战役步骤](README.md#复现一场双-ai-完整战役)使用 Colab CLI。一般的房间样式改动可以直接用上面的 Chrome 验收。 |
 
@@ -38,4 +54,4 @@
 
 1. 从本页的交接日期、当前工作树和用户最新指令开始。要定位已有源码，使用仓库的 CodeGraph 索引；CSS 可直接按类名定位。
 2. 结束时更新“当前交接点”，留下本轮涉及的文件、实际运行的检查及结果。若有未完成工作，写明复现条件和下一个可执行步骤。详细协议、战报和测试继续放在各自的原始位置。
-3. **可选技能**　整理跨会话交接可用 `mattpocock-skills:handoff`；需要复现行为回归时可用 `mattpocock-skills:diagnosing-bugs`。多人分工沿用用户对本项目的模型选择，已明确指定的子任务使用 GPT-6.2 Sol。
+3. **可选技能与分工**　整理跨会话交接可用 `mattpocock-skills:handoff`；需要复现行为回归时可用 `mattpocock-skills:diagnosing-bugs`。简单、可验证的独立任务优先走已配置的 DSH DeepSeek V4.1 Flash；不可用、无法确认目标工作区或结果不足时直接升级到 GPT-6.2 Sol。

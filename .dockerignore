@@ -3,6 +3,7 @@
 !Dockerfile
 !server.py
 !admin.py
+!agent_accounts.py
 !room.py
 !storage.py
 !scheduler.py
@@ -10,3 +11,17 @@
 !scenes.py
 !web/
 !web/**
+!bridge/
+!bridge/__init__.py
+!bridge/client.py
+!bridge/agent_setup.py
+!bridge/portable.py
+!bridge/wake.py
+!bridge/wake_transports.py
+!bridge/deepseek_qq.py
+!bridge/qq_install.py
+!integrations/
+!integrations/mcp_stdio.py
+!integrations/deepseek_qq/
+!integrations/deepseek_qq/host.mjs
+!integrations/deepseek_qq/qq-bridge.patch

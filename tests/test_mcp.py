@@ -23,6 +23,18 @@ class SeatMCPTests(unittest.TestCase):
         content = {"active": [self.key], **fields}
         (self.root / "active.json").write_text(json.dumps(content), encoding="utf-8")
 
+    def test_packaged_agent_distinguishes_offline_from_idle(self):
+        def read():
+            return tool(self.root, "next_turn", {}, require_live=True)
+
+        with self.assertRaisesRegex(ValueError, "offline"):
+            read()
+        self.manifest(active=[], expires=time.time() + 60)
+        self.assertEqual(read(), {"waiting": True})
+        self.manifest(active=[], expires=0)
+        with self.assertRaisesRegex(ValueError, "offline"):
+            read()
+
     def test_legacy_and_expired_active_manifests(self):
         self.manifest()
         self.assertEqual(tool(self.root, "next_turn", {})["job"]["text"], "检定")

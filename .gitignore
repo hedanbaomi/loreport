@@ -18,6 +18,10 @@ playwright-report/
 *.log
 /byoh-seats/
 /.byoh/
+/.byoh-agents/
+/.byoh-seats/
+/.byoh-personas/
+/.byoh-tools/
 /*-results.zip
 /byoh-*.zip
 /tests/*_output.ipynb

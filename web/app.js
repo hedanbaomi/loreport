@@ -1,4 +1,5 @@
 import { mergeEvents } from "./lobby-events.js";
+import { mountLobbyAgents } from "./agents.js";
 
 const app = document.querySelector("#app");
 const notices = document.querySelector("#notices");
@@ -7,8 +8,13 @@ let session = { user: null, rooms: [], settings: defaultSettings };
 let room = null;
 let roomEpoch = 0;
 let routeEpoch = 0;
+let sessionEpoch = 0;
+let destroyLobbyAgents;
 let noticeTimer;
 const adminPath = /^\/admin\/?$/.test(location.pathname);
+const accountChannel = !adminPath && typeof BroadcastChannel === "function"
+  ? new BroadcastChannel("loreport-account")
+  : null;
 let adminView;
 let adminEpoch = 0;
 let adminPending = false;
@@ -94,13 +100,20 @@ function stopRoom() {
 }
 
 async function refreshSession() {
+  const epoch = ++sessionEpoch;
   const data = await api("/api/me", { cache: "no-store" });
+  if (epoch !== sessionEpoch) return;
   session = {
     user: data.user || null,
     rooms: Array.isArray(data.rooms) ? data.rooms : [],
     settings: { ...defaultSettings, ...data.settings },
   };
   document.title = `${session.settings.siteName} · BYOH`;
+}
+
+function stopLobbyAgents() {
+  destroyLobbyAgents?.();
+  destroyLobbyAgents = null;
 }
 
 function dateLabel(value) {
@@ -138,6 +151,7 @@ function roleLabel(role) {
 const brandMark = `<span class="lobby-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 2.5L14.2 9.8L21.5 12L14.2 14.2L12 21.5L9.8 14.2L2.5 12L9.8 9.8Z" fill="currentColor"/></svg></span>`;
 
 function renderAuth(mode = "login") {
+  stopLobbyAgents();
   const { siteName, registrationsOpen } = session.settings;
   const name = escapeHTML(siteName);
   if (mode === "register" && !registrationsOpen) mode = "login";
@@ -204,6 +218,7 @@ function renderAuth(mode = "login") {
         notify("账号已创建，请登录。");
         return;
       }
+      accountChannel?.postMessage("change");
       await route();
     } catch (error) {
       form.querySelector(".form-error").textContent =
@@ -229,6 +244,7 @@ function roomKind(item) {
 
 function renderLobby() {
   stopRoom();
+  stopLobbyAgents();
   const rooms = session.rooms;
   const name = escapeHTML(session.settings.siteName);
   const adminLink =
@@ -237,10 +253,16 @@ function renderLobby() {
       : "";
   app.innerHTML = `<div class="lobby-shell"><header class="lobby-header"><a class="lobby-wordmark" href="#" aria-label="站点首页">${brandMark}<span class="lobby-site-name">${name} <small>BYOH</small></span></a><div class="header-account"><span class="account-name">${escapeHTML(session.user.name)}</span>${adminLink}<button id="logout" class="text-button">退出登录</button></div></header>
     <main class="lobby-main"><section class="lobby-intro"><div><p class="section-note">你的故事，从这里继续</p><h1>欢迎回来，${escapeHTML(session.user.name)}。</h1><p>召集同伴，打开一张桌子。接下来的故事，由你们来写。</p><button id="lounge" class="lounge-entry" type="button">去团友闲聊 <span aria-hidden="true">↗</span></button></div><div class="intro-stamp" aria-hidden="true"><div class="intro-stamp-mark">✳</div><span>${name}</span><small>STORIES BEGIN HERE<br>HUMAN + AI TABLETOP</small></div></section>
-    <div class="lobby-content"><section class="rooms-section"><div class="section-heading"><div><p class="section-note">STORY TABLES</p><h2>我的房间 <span>${rooms.length}</span></h2></div><button class="refresh-button" id="refresh">刷新列表 <span aria-hidden="true">↻</span></button></div>
+    <div class="lobby-content"><div class="lobby-tables"><section class="lobby-agents" aria-labelledby="lobby-agents-title"></section><section class="rooms-section"><div class="section-heading"><div><p class="section-note">STORY TABLES</p><h2>我的房间 <span>${rooms.length}</span></h2></div><button class="refresh-button" id="refresh">刷新列表 <span aria-hidden="true">↻</span></button></div>
       <div class="room-list">${rooms.length ? rooms.map((item) => `<button class="room-row" data-room="${escapeHTML(item.id)}"><span class="room-symbol" aria-hidden="true">✳</span><span class="room-detail"><strong>${escapeHTML(item.name || "未命名房间")}</strong><small>${escapeHTML(roomKind(item))} · ${escapeHTML(roleLabel(item.role))} · ${escapeHTML(seatsLabel(item.seats))}</small></span><span class="room-date">${escapeHTML(dateLabel(item.updated))}</span><span class="room-arrow" aria-hidden="true">↗</span></button>`).join("") : `<div class="empty-rooms"><span aria-hidden="true">✳</span><h3>这里还没有故事</h3><p>创建一个房间，或用邀请信息加入同伴。</p></div>`}</div>
-    </section><aside class="lobby-actions"><section class="action-block"><p class="section-note">开启一场故事</p><h2>创建房间</h2><p>为你的故事找一张桌子。</p><form id="create-form"><label>房间名称<input name="name" required maxlength="80" placeholder="例如：雾中的旅人"></label><label>规则系统 <span>选填</span><input name="rule" maxlength="48" placeholder="例如：CoC / D&D / 自由叙事"></label><button class="primary" type="submit">创建房间 <span aria-hidden="true">↗</span></button></form></section>
+    </section></div><aside class="lobby-actions"><section class="action-block"><p class="section-note">开启一场故事</p><h2>创建房间</h2><p>为你的故事找一张桌子。</p><form id="create-form"><label>房间名称<input name="name" required maxlength="80" placeholder="例如：雾中的旅人"></label><label>规则系统 <span>选填</span><input name="rule" maxlength="48" placeholder="例如：CoC / D&D / 自由叙事"></label><button class="primary" type="submit">创建房间 <span aria-hidden="true">↗</span></button></form></section>
       <section class="join-block"><h2>收到邀请了？</h2><p>输入邀请信息，加入同伴的房间。</p><form id="join-form"><label class="sr-only" for="invite">邀请信息</label><input id="invite" name="invite" required placeholder="输入邀请信息"><button type="submit">加入房间 <span aria-hidden="true">↗</span></button></form></section></aside></div></main><footer class="lobby-footer"><span>${name} · BYOH</span><span>每一次相聚，都是故事的开始。</span></footer></div>`;
+  mountAgents();
+  function mountAgents() {
+    destroyLobbyAgents = mountLobbyAgents(app.querySelector(".lobby-agents"), {
+      api, actionId, rooms, esc: escapeHTML, notify,
+    });
+  }
   app.querySelectorAll("[data-room]").forEach((button) =>
     button.addEventListener("click", () => {
       location.hash = `room/${encodeURIComponent(button.dataset.room)}`;
@@ -259,20 +281,34 @@ function renderLobby() {
       button.disabled = false;
     }
   });
-  app.querySelector("#logout").addEventListener("click", async () => {
+  app.querySelector("#logout").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    stopLobbyAgents();
+    const epoch = ++routeEpoch;
+    sessionEpoch++;
     try {
       await post("/api/logout", {});
+      routeEpoch++;
+      sessionEpoch++;
       session = { ...session, user: null, rooms: [] };
+      accountChannel?.postMessage("change");
       stopRoom();
       history.replaceState(null, "", location.pathname + location.search);
       renderAuth();
     } catch (error) {
+      if (epoch !== routeEpoch) return;
+      mountAgents();
       notify(error.message || "退出失败，请重试。", "error");
+    } finally {
+      button.disabled = false;
     }
   });
   app.querySelector("#refresh").addEventListener("click", async () => {
+    const epoch = routeEpoch;
     try {
       await refreshSession();
+      if (epoch !== routeEpoch) return;
       if (!session.user) renderAuth();
       else renderLobby();
       notify("房间列表已更新");
@@ -321,8 +357,8 @@ async function enterRoom(id) {
       import("./room.js"),
     ]);
     if (epoch !== roomEpoch) return;
-    const act = async (op, data = {}) => {
-      const body = { op, data, id: actionId() };
+    const act = async (op, data = {}, clientId = actionId()) => {
+      const body = { op, data, id: clientId };
       try {
         return await post(`${roomPath(id)}/action`, body);
       } catch (error) {
@@ -336,6 +372,7 @@ async function enterRoom(id) {
       user: session.user,
       roomId: id,
       act,
+      actionId,
       notify,
       leave: () => {
         location.hash = "";
@@ -395,6 +432,7 @@ async function enterRoom(id) {
 
 async function route() {
   const epoch = ++routeEpoch;
+  stopLobbyAgents();
   if (adminPath) {
     await openAdmin();
     return;
@@ -513,7 +551,30 @@ if (adminPath) {
     else openAdmin();
   });
 } else {
+  accountChannel?.addEventListener("message", async ({ data }) => {
+    if (data !== "change") return;
+    stopLobbyAgents();
+    stopRoom();
+    app.innerHTML = '<div class="boot" role="status">正在确认当前账号…</div>';
+    const epoch = ++routeEpoch;
+    try {
+      await refreshSession();
+    } catch {
+      if (epoch !== routeEpoch) return;
+      session = { ...session, user: null, rooms: [] };
+    }
+    if (epoch === routeEpoch) await route();
+  });
   window.addEventListener("hashchange", route);
+  window.addEventListener("pagehide", () => {
+    stopLobbyAgents();
+    stopRoom();
+    routeEpoch++;
+    sessionEpoch++;
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) void route();
+  });
 }
 try {
   if (!adminPath) await refreshSession();

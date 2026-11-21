@@ -1,5 +1,6 @@
 import { renderGame } from "./game.js";
 import { renderScenes } from "./scenes.js";
+import { agentAddress, agentInstructions, copyAgentInstructions } from "./agents.js";
 
 const esc = (value) =>
   String(value ?? "").replace(
@@ -23,6 +24,7 @@ const labels = {
   handoff: "待交接",
   handover: "待交接",
   waiting: "待审核",
+  standby: "未连接此桌",
   draft: "待审核",
   idle: "空闲",
   read: "只读旁听",
@@ -248,11 +250,13 @@ export function mountRoom(root, ctx) {
     channel.startsWith("terminal/")
       ? seats().find((s) => s.id === channel.slice(9))
       : null;
+  const isStandby = (seat) => seat?.status === "standby";
+  const standbyReason = "AI 当前未连接此桌";
   const canWriteThread = () =>
     mySeat()?.role !== "observer" &&
     (thread()?.members.includes(myId()) ||
       (can("secrets") && view.settings?.listen === "intervene"));
-  const controlTargets = () =>
+  const controlSeats = () =>
     managedAIs().filter(
       (s) =>
         channel === "ic" ||
@@ -263,14 +267,15 @@ export function mountRoom(root, ctx) {
           thread().members.includes(s.id) &&
           thread().members.includes(myId())),
     );
+  const controlTargets = () => controlSeats().filter((s) => !isStandby(s));
   const notify = (msg, type = "error") => ctx.notify?.(msg, type);
-  const run = async (op, data) => {
+  const run = async (op, data, clientId) => {
     if (view.siteArchived) {
       notify("站点管理员已将房间设为只读");
       throw new Error("房间只读");
     }
     try {
-      const result = await ctx.act(op, data);
+      const result = await ctx.act(op, data, clientId);
       if (result?.error)
         throw new Error(
           typeof result.error === "string"
@@ -284,13 +289,25 @@ export function mountRoom(root, ctx) {
     }
   };
   let modalInvoker;
+  let onboarding = null;
+  let pairingTimer;
+  let credentialSeat;
+  let pendingCreation = null;
+  let creatingAI = false;
+  const clearOnboarding = () => {
+    clearTimeout(pairingTimer);
+    onboarding = null;
+    credentialSeat = null;
+  };
   const showModal = (html) => {
+    clearOnboarding();
     const mount = q("[data-modal]");
     if (!mount.firstChild) modalInvoker = document.activeElement;
     mount.innerHTML = `<div class="room-overlay" data-action="backdrop"><section class="room-dialog" role="dialog" aria-modal="true" aria-labelledby="room-dialog-title">${html}</section></div>`;
     mount.querySelector(".room-close")?.focus();
   };
   const closeModal = () => {
+    clearOnboarding();
     if (replayTimer) {
       clearInterval(replayTimer);
       replayTimer = null;
@@ -301,6 +318,79 @@ export function mountRoom(root, ctx) {
   };
   const modalHead = (title) =>
     `<div class="room-dialog-head"><h2 id="room-dialog-title">${esc(title)}</h2><button type="button" class="room-close" data-action="close" aria-label="关闭">×</button></div>`;
+  const canPairSeat = (id) =>
+    !view.siteArchived && managedAIs().some((seat) => seat.id === id && !seat.agentId);
+  const pairingAllowed = (state) => {
+    // The creation receipt can arrive before the room projection lists the seat.
+    if (state.created && seats().some((seat) => seat.id === state.seat))
+      state.created = false;
+    return !view.siteArchived && (state.created || canPairSeat(state.seat));
+  };
+  const drawOnboarding = (state) => {
+    const { supported } = agentAddress();
+    const text = state.code
+      ? agentInstructions(state.code, "请按指南接入幕间的 AI 席位。")
+      : "";
+    const message = !supported
+      ? "当前站点使用非本机 HTTP。请从 HTTPS 站点地址打开房间后再生成配对码。"
+      : state.issuing
+        ? "正在生成一次性配对码…"
+        : state.message || "将下方整段文字粘贴给你要接入的 Agent。配对码 10 分钟内有效，仅可使用一次。";
+    showModal(
+      `${modalHead("连接 Agent")}<p class="room-dialog-intro" role="status">${esc(message)}</p>${
+        text
+          ? `<textarea class="room-credential room-agent-instructions" aria-label="发给 Agent 的接入文字" readonly rows="5">${esc(text)}</textarea><button type="button" class="room-primary room-agent-copy" data-action="pair-copy">复制给 Agent</button>`
+          : ""
+      }<div class="room-form-actions">${
+        supported
+          ? `<button type="button" data-action="pair-issue" ${state.issuing ? "disabled" : ""}>${state.attempted ? "生成新配对码" : "生成配对码"}</button>`
+          : ""
+      }${state.credential ? '<button type="button" data-action="pair-manual">查看接入凭证</button>' : ""}<button type="button" data-action="close">完成</button></div>`,
+    );
+    onboarding = state;
+    if (text)
+      pairingTimer = setTimeout(
+        expirePairing,
+        Math.max(0, state.expiresAt - Date.now()),
+      );
+  };
+  const expirePairing = () => {
+    onboarding.code = "";
+    onboarding.message = "配对码已过期，请生成新配对码。";
+    drawOnboarding(onboarding);
+  };
+  const issuePairing = async (state) => {
+    if (state.issuing || !pairingAllowed(state) || !agentAddress().supported)
+      return;
+    state.issuing = true;
+    state.code = "";
+    drawOnboarding(state);
+    try {
+      const result = await run("seat.pair", { seat: state.seat });
+      if (result?.code && result.expiresAt > Date.now()) {
+        state.code = result.code;
+        state.expiresAt = result.expiresAt;
+        state.message = "";
+      } else {
+        state.message = "本次未取得有效配对码，请生成新配对码。";
+      }
+    } catch {
+      state.message = "配对码生成失败，请重试。";
+    } finally {
+      state.attempted = true;
+      state.issuing = false;
+      if (onboarding === state && pairingAllowed(state)) {
+        drawOnboarding(state);
+        q('[data-action="pair-copy"], [data-action="pair-issue"]')?.focus();
+      }
+    }
+  };
+  const openOnboarding = (seat, options = {}) => {
+    const state = { seat, ...options };
+    if (!pairingAllowed(state)) return;
+    if (agentAddress().supported) return issuePairing(state);
+    drawOnboarding(state);
+  };
   const selectSeat = (name, selected = "", list = seats()) =>
     `<select name="${esc(name)}">${opts([["", "请选择"], ...list.map((s) => [s.id, `${s.name} · ${shortId(s.id)}`])], selected)}</select>`;
   const nav = () => {
@@ -481,6 +571,9 @@ export function mountRoom(root, ctx) {
   };
   const composer = () => {
     const box = q("[data-composer]");
+    const terminalStandby = isStandby(terminalSeat());
+    const controlAvailable = controlTargets().length > 0;
+    const controlUnavailable = !controlAvailable && controlSeats().some(isStandby);
     const aliases = (() => {
       const g = view.game || {};
       if (g.mode === "combat") {
@@ -502,7 +595,9 @@ export function mountRoom(root, ctx) {
       mySeat()?.role,
       canWriteThread(),
       aliases,
-      controlTargets().map((s) => s.id),
+      terminalStandby,
+      controlAvailable,
+      controlUnavailable,
       seats().map((s) => [s.id, s.name]),
     ]);
     if (box.dataset.signature === signature) return;
@@ -526,6 +621,10 @@ export function mountRoom(root, ctx) {
         '<div class="room-composer-note">系统记录由游戏事件自动生成。</div>';
       return;
     }
+    if (terminalStandby) {
+      box.innerHTML = `<div class="room-composer-note">${standbyReason}。可以查阅终端记录。</div>`;
+      return;
+    }
     if (view.archived && channel === "ic") {
       box.innerHTML =
         '<div class="room-composer-note">本团已封存，场内记录只读；可前往场外或私聊复盘。</div>';
@@ -547,7 +646,7 @@ export function mountRoom(root, ctx) {
           .map((s) => [s.id, s.name]),
       ],
       mention,
-    )}</select></label>${channel === "ic" ? "<span>括号可用于行内场外话</span>" : ""}</div><textarea name="text" aria-label="消息" rows="3" maxlength="12000" required placeholder="${channel === "ic" ? "写下行动、台词，或一段故事…" : channel.startsWith("terminal/") ? "向 AI 管理员终端发送消息…" : "输入消息…"}"></textarea><div class="room-composer-bottom"><span>Enter 发送 · Shift + Enter 换行</span>${controlTargets().length ? '<button type="button" class="room-icon-button" data-action="control">本机操作请求</button>' : ""}<button class="room-primary" type="submit">发送 ↗</button></div></form>`;
+    )}</select></label>${channel === "ic" ? "<span>括号可用于行内场外话</span>" : ""}</div><textarea name="text" aria-label="消息" rows="3" maxlength="12000" required placeholder="${channel === "ic" ? "写下行动、台词，或一段故事…" : channel.startsWith("terminal/") ? "向 AI 管理员终端发送消息…" : "输入消息…"}"></textarea><div class="room-composer-bottom"><span>Enter 发送 · Shift + Enter 换行</span>${controlAvailable ? '<button type="button" class="room-icon-button" data-action="control">本机操作请求</button>' : ""}<button class="room-primary" type="submit">发送 ↗</button></div>${controlUnavailable ? `<p class="room-muted room-small">${standbyReason}，本机操作暂不可用。</p>` : ""}</form>`;
     if (oldText) box.querySelector("textarea").value = oldText;
     if (oldAs && box.querySelector('[name="as"]'))
       box.querySelector('[name="as"]').value = oldAs;
@@ -719,7 +818,7 @@ export function mountRoom(root, ctx) {
     const reviewers = canManage() || manager;
     const canDraft = s.kind === "ai" && (manager || can("drafts"));
     showModal(
-      `${modalHead(s.name)}<div class="room-identity-card"><span class="room-avatar" style="--avatar-color:${color(s.id)}">${esc((s.name || "?").slice(0, 1))}</span><div><strong>${esc(s.name)}</strong><p>${esc(label(s.kind))} · ${esc(label(s.status))}</p><code title="真实席位 ID">${esc(s.id)}</code>${s.kind === "ai" ? `<p>本体标识：${esc(s.persona)}</p>` : ""}</div></div><form data-form="seat" class="room-form"><input type="hidden" name="seat" value="${esc(s.id)}">${rename ? `<label>显示名称<input name="name" value="${esc(s.name)}" required></label>` : ""}${
+      `${modalHead(s.name)}<div class="room-identity-card"><span class="room-avatar" style="--avatar-color:${color(s.id)}">${esc((s.name || "?").slice(0, 1))}</span><div><strong>${esc(s.name)}</strong><p>${esc(label(s.kind))} · ${esc(label(s.status))}</p><code title="真实席位 ID">${esc(s.id)}</code>${s.kind === "ai" ? `<p>本体标识：${esc(s.persona)}</p>` : ""}</div></div><form data-form="seat" class="room-form"><input type="hidden" name="seat" value="${esc(s.id)}">${rename ? `<label>${s.agentId ? "房内显示名称" : "显示名称"}<input name="name" value="${esc(s.name)}" required></label>` : ""}${
         steward
           ? `<label>跑团职能<select name="role">${opts(
               [
@@ -739,13 +838,17 @@ export function mountRoom(root, ctx) {
               .join("")}</div></fieldset>`
           : ""
       }${
-        manager
+        manager && !s.agentId
           ? `<label>专属管理员<select name="admin">${opts(
               seats()
                 .filter((x) => x.kind === "human")
                 .map((x) => [x.owner, `${x.name} · ${shortId(x.owner)}`]),
               s.admin,
-            )}</select></label><p class="room-dialog-intro">更换管理员将使现有接入凭证失效。</p><label>唤醒策略<select name="wake">${opts(
+            )}</select></label><p class="room-dialog-intro">更换管理员将使现有接入凭证失效。</p>`
+          : ""
+      }${
+        manager
+          ? `<label>唤醒策略<select name="wake">${opts(
               [
                 ["mention", "点名或私聊"],
                 ["free", "自由互动"],
@@ -754,8 +857,33 @@ export function mountRoom(root, ctx) {
               s.wake,
             )}</select></label>`
           : ""
-      }${canDraft ? `<label class="room-check"><input type="checkbox" name="draft" ${s.draft ? "checked" : ""}> 发言前审核草稿</label>` : ""}<div class="room-form-actions">${rename || steward || manager || canDraft ? '<button class="room-primary">保存席位</button>' : ""}${s.kind === "ai" && reviewers ? `<button type="button" data-wake="${esc(s.id)}">唤醒 AI</button>` : ""}${manager ? `<button type="button" data-key="${esc(s.id)}">重置接入凭证</button>` : ""}</div></form>`,
+      }${canDraft ? `<label class="room-check"><input type="checkbox" name="draft" ${s.draft ? "checked" : ""}> 发言前审核草稿</label>` : ""}${manager && s.agentId ? '<p class="room-dialog-intro">这个席位已绑定到站点 AI。可在<a href="#">大厅的「我的 AI」</a>管理连接和所在房间。</p>' : ""}<div class="room-form-actions">${rename || steward || manager || canDraft ? '<button class="room-primary">保存席位</button>' : ""}${s.kind === "ai" && reviewers ? `<button type="button" data-wake="${esc(s.id)}" aria-describedby="room-wake-note">唤醒 AI</button>` : ""}${canPairSeat(s.id) ? `<button type="button" data-action="pair-seat" data-pair-seat="${esc(s.id)}">连接 Agent</button><button type="button" data-key="${esc(s.id)}">重置接入凭证</button>` : ""}</div>${s.kind === "ai" && reviewers ? `<p id="room-wake-note" class="room-dialog-intro" hidden>${standbyReason}，暂时无法唤醒。</p>` : ""}</form>`,
     );
+    updateAgentActions();
+  };
+  const updateAgentActions = () => {
+    const wake = q("[data-wake]");
+    if (wake) {
+      const seat = seats().find((item) => item.id === wake.dataset.wake);
+      wake.disabled = isStandby(seat);
+      q("#room-wake-note").hidden = !wake.disabled;
+    }
+    const form = q('[data-form="control"]');
+    if (!form) return;
+    const targets = controlTargets();
+    if (!targets.length) {
+      closeModal();
+      notify(standbyReason);
+      return;
+    }
+    const select = form.elements.seat;
+    const selected = select.value;
+    const options = [["", "请选择"], ...targets.map((s) => [s.id, `${s.name} · ${shortId(s.id)}`])];
+    const signature = JSON.stringify(options);
+    if (select.dataset.signature === signature) return;
+    select.dataset.signature = signature;
+    select.innerHTML = opts(options, selected);
+    if (selected && !select.value) q("[data-control-status]").textContent = standbyReason;
   };
   const moduleModal = (m) => {
     const kind = m?.kind || "module";
@@ -874,12 +1002,28 @@ export function mountRoom(root, ctx) {
       }
       replayDraw();
     } else if (action === "settings") settingsModal();
-    else if (action === "add-ai")
+    else if (action === "pair-seat") {
+      const seat = target.dataset.pairSeat;
+      if (canPairSeat(seat)) await openOnboarding(seat);
+    } else if (action === "pair-issue" && onboarding) {
+      await issuePairing(onboarding);
+    } else if (
+      action === "pair-manual" &&
+      onboarding?.credential &&
+      pairingAllowed(onboarding)
+    ) {
+      credentialModal(onboarding.credential, onboarding.seat);
+    } else if (action === "pair-copy" && onboarding && pairingAllowed(onboarding)) {
+      if (onboarding.expiresAt <= Date.now()) return expirePairing();
+      const field = q(".room-agent-instructions");
+      await copyAgentInstructions(field, notify, () => !destroyed && field.isConnected);
+    } else if (action === "add-ai") {
+      const saved = pendingCreation?.data;
       showModal(
-        `${modalHead("挂载 AI 席位")}<p class="room-dialog-intro">为 AI 创建独立席位，接入凭证将在创建后显示。长期人设保存在 AI 本地。</p><form data-form="add-ai" class="room-form"><label>席位名称<input name="name" required maxlength="80" placeholder="例如：小岚"></label>${
+        `${modalHead("挂载 AI 席位")}<p class="room-dialog-intro" data-create-status role="status">${saved ? "正在确认上次请求，请继续创建。" : "为 AI 创建独立席位。创建后可复制接入文字给 Agent。"}</p><form data-form="add-ai" class="room-form"><label>席位名称<input name="name" required maxlength="80" placeholder="例如：小岚" value="${esc(saved?.name)}" ${saved ? "disabled" : ""}></label>${
           view.kind === "lounge"
             ? '<input type="hidden" name="role" value="pl">'
-            : `<label>跑团职能<select name="role">${opts(
+            : `<label>跑团职能<select name="role" ${saved ? "disabled" : ""}>${opts(
                 [
                   ["pl", "玩家 PL"],
                   ...(canAssignRole()
@@ -890,11 +1034,11 @@ export function mountRoom(root, ctx) {
                     : []),
                   ["observer", "旁观者"],
                 ],
-                "pl",
+                saved?.role || "pl",
               )}</select></label>`
-        }<label>本体标识（可留空自动生成）<input name="persona" maxlength="120" placeholder="接入端使用的本体标识"></label><button class="room-primary">创建 AI 席位</button></form>`,
+        }<label>本体标识（可留空自动生成）<input name="persona" maxlength="120" placeholder="接入端使用的本体标识" value="${esc(saved?.persona)}" ${saved ? "disabled" : ""}></label><button class="room-primary" ${creatingAI ? "disabled" : ""}>${saved ? "继续创建 AI 席位" : "创建 AI 席位"}</button></form>`,
       );
-    else if (action === "thread")
+    } else if (action === "thread")
       showModal(
         `${modalHead("新建私聊")}<form data-form="thread" class="room-form"><label>对话名称<input name="name" required placeholder="例如：秘密调查"></label><fieldset><legend>选择参与席位</legend><div class="room-check-grid">${seats()
           .filter((s) => s.id !== myId())
@@ -907,9 +1051,9 @@ export function mountRoom(root, ctx) {
           )}</div></fieldset><button class="room-primary">创建对话</button></form>`,
       );
     else if (action === "module-new") moduleModal();
-    else if (action === "control")
+    else if (action === "control" && controlTargets().length)
       showModal(
-        `${modalHead("本机操作请求")}<p class="room-dialog-intro">请求由该 AI 的本地接入端按管理员身份及本机策略处理，当前入口：${esc(channel)}。</p><form data-form="control" class="room-form"><label>目标 AI${selectSeat("seat", terminalSeat()?.id || "", controlTargets())}</label><label>操作<select name="operation">${opts(
+        `${modalHead("本机操作请求")}<p class="room-dialog-intro">请求由该 AI 的本地接入端按管理员身份及本机策略处理，当前入口：${esc(channel)}。</p><form data-form="control" class="room-form"><label>目标 AI${selectSeat("seat", terminalSeat()?.id || "", controlTargets())}</label><p class="room-dialog-intro" data-control-status role="status"></p><label>操作<select name="operation">${opts(
           [
             ["host.read", "读取宿主文件"],
             ["host.write", "写入宿主文件"],
@@ -1033,23 +1177,69 @@ export function mountRoom(root, ctx) {
         return;
       }
       if (t.dataset.wake) {
+        if (isStandby(seats().find((seat) => seat.id === t.dataset.wake))) return;
         await run("ai.wake", { seat: t.dataset.wake });
         notify("已请求唤醒", "success");
         return;
       }
-      if (t.dataset.key) {
+      if (t.dataset.key && canPairSeat(t.dataset.key)) {
         if (!confirm("重新生成凭证会使旧凭证失效，继续吗？")) return;
         const r = await run("seat.key", { seat: t.dataset.key });
-        credentialModal(r?.credential);
+        if (t.isConnected && canPairSeat(t.dataset.key))
+          credentialModal(r?.credential, t.dataset.key);
         return;
       }
       if (t.dataset.action) await actions(t.dataset.action, t);
     } catch (_) {}
   };
-  const credentialModal = (credential) =>
+  const credentialModal = (credential, seat) => {
     showModal(
       `${modalHead("AI 接入凭证")}<p class="room-dialog-intro">请立即复制并妥善保存此凭证，用于连接该 AI 席位。</p><textarea class="room-credential" readonly rows="4">${esc(credential || "未返回凭证")}</textarea><div class="room-form-actions"><button type="button" data-action="copy-key">复制凭证</button><button type="button" data-action="close">完成</button></div>`,
     );
+    credentialSeat = seat;
+  };
+  const createAI = async (data) => {
+    if (creatingAI) return;
+    pendingCreation ||= {
+      id: ctx.actionId(),
+      data: { name: data.name, kind: "ai", role: data.role, persona: data.persona },
+    };
+    creatingAI = true;
+    const showProgress = (message) => {
+      const form = q('[data-form="add-ai"]');
+      if (!form) return;
+      q("[data-create-status]").textContent = message;
+      for (const input of form.querySelectorAll("input, select"))
+        input.disabled = !!pendingCreation;
+      const button = form.querySelector("button");
+      button.disabled = creatingAI;
+      button.textContent = pendingCreation ? "继续创建 AI 席位" : "创建 AI 席位";
+    };
+    showProgress("正在创建 AI 席位…");
+    let result;
+    let errorMessage;
+    try {
+      result = await run("seat.add", pendingCreation.data, pendingCreation.id);
+      if (result?.seat) pendingCreation = null;
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+        pendingCreation = null;
+        errorMessage = error.message;
+      }
+    } finally {
+      creatingAI = false;
+    }
+    if (result?.seat) {
+      if (q('[data-form="add-ai"]'))
+        await openOnboarding(result.seat, {
+          created: true,
+          credential: result.credential,
+        });
+      else if (!destroyed) notify("AI 席位已创建，可从席位详情连接 Agent。", "success");
+    } else {
+      showProgress(errorMessage || "暂未确认创建结果。继续创建会重试同一请求。");
+    }
+  };
   const onSubmit = async (e) => {
     const form = e.target.closest("form[data-form]");
     if (!form) return;
@@ -1061,7 +1251,7 @@ export function mountRoom(root, ctx) {
     try {
       if (type === "chat") {
         const text = String(data.text || "").trim();
-        if (!text || sending) return;
+        if (!text || sending || isStandby(terminalSeat())) return;
         const sentChannel = channel;
         const payload = { channel, text };
         if (data.as) payload.as = data.as;
@@ -1090,13 +1280,7 @@ export function mountRoom(root, ctx) {
           frozen: f.has("frozen"),
         });
       else if (type === "add-ai") {
-        const r = await run("seat.add", {
-          name: data.name,
-          kind: "ai",
-          role: data.role,
-          persona: data.persona,
-        });
-        credentialModal(r?.credential);
+        await createAI(data);
         return;
       } else if (type === "seat") {
         const s = seats().find((x) => x.id === data.seat);
@@ -1157,6 +1341,10 @@ export function mountRoom(root, ctx) {
           notify("请选择目标 AI");
           return;
         }
+        if (!controlTargets().some((seat) => seat.id === data.seat)) {
+          notify(standbyReason);
+          return;
+        }
         await run("control.request", {
           seat: data.seat,
           channel,
@@ -1212,6 +1400,8 @@ export function mountRoom(root, ctx) {
     }
   };
   const onChange = async (e) => {
+    if (e.target.matches('[data-form="control"] [name="seat"]'))
+      q("[data-control-status]").textContent = "";
     if (e.target.matches('[data-form="module"] [name="kind"]')) {
       e.target.form.querySelector("[data-template-fields]").hidden =
         !isTemplate(e.target.value);
@@ -1266,10 +1456,20 @@ export function mountRoom(root, ctx) {
         lastEvents = "";
         closeModal();
       }
+      const pairButton = q("[data-pair-seat]");
+      if (
+        (onboarding && !pairingAllowed(onboarding)) ||
+        (credentialSeat && !canPairSeat(credentialSeat)) ||
+        (pairButton && !canPairSeat(pairButton.dataset.pairSeat))
+      ) {
+        closeModal();
+      }
+      updateAgentActions();
       render();
     },
     destroy() {
       destroyed = true;
+      clearOnboarding();
       if (replayTimer) clearInterval(replayTimer);
       audio.pause();
       audio.removeAttribute("src");

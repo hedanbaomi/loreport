@@ -1048,6 +1048,159 @@ label span {
   margin: 0;
 }
 
+.lobby-tables {
+  display: grid;
+  gap: 32px;
+  min-width: 0;
+}
+
+.lobby-agents {
+  padding: clamp(14px, 3vw, 24px);
+  background: var(--c-surface-soft);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-lg);
+}
+
+.lobby-agents .section-heading {
+  margin-bottom: 12px;
+}
+
+.lobby-agent-create,
+.lobby-agent-move {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lobby-agent-create label,
+.lobby-agent-move label {
+  min-width: 0;
+  flex: 1 1 140px;
+}
+
+.lobby-agent-create .primary {
+  width: auto;
+}
+
+.lobby-agent-create input,
+.lobby-agent-move select {
+  display: block;
+  margin-top: 5px;
+}
+
+.lobby-agent-move select {
+  width: 100%;
+  height: 40px;
+  padding: 0 8px;
+  color: var(--c-ink);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-md);
+  background: var(--c-surface-elevated);
+}
+
+.lobby-agent-row,
+.lobby-agent-legacy {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--c-hairline);
+}
+
+.lobby-agent-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.lobby-agent-head button {
+  white-space: nowrap;
+}
+
+.lobby-agent-controls {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 65%;
+}
+
+.lobby-agents h3,
+.lobby-agent-dialog h3 {
+  margin: 0;
+  color: var(--c-ink);
+  font-size: 16px;
+}
+
+.lobby-agents p,
+.lobby-agent-dialog p {
+  margin: 4px 0;
+  color: var(--c-muted);
+  font-size: 13px;
+}
+
+.lobby-agent-feedback:empty {
+  display: none;
+}
+
+.lobby-agents .lobby-agent-feedback,
+.lobby-agents .lobby-agent-empty,
+.lobby-agent-move,
+.lobby-agent-legacy .lobby-agent-head {
+  margin-top: 10px;
+}
+
+.lobby-agents button:not(.primary) {
+  min-height: 40px;
+  padding: 0 10px;
+  color: var(--c-ink);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-md);
+  background: var(--c-surface-elevated);
+  font-size: 13px;
+}
+
+.lobby-agents button:not(.primary):hover:not(:disabled) {
+  border-color: var(--c-primary);
+}
+
+.lobby-agent-dialog {
+  width: min(480px, calc(100% - 28px));
+  padding: clamp(16px, 4vw, 24px);
+  color: var(--c-body);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-lg);
+  background: var(--c-canvas);
+}
+
+.lobby-agent-dialog::backdrop {
+  background: rgb(24 23 21 / 65%);
+}
+
+.lobby-agent-dialog textarea {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  margin: 12px 0 8px;
+  resize: vertical;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-md);
+  background: var(--c-surface-elevated);
+  color: var(--c-ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.lobby-agent-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
 /* Right Action Column: Alternating Cream Feature Card + Dark Obsidian Join Card */
 .lobby-actions {
   display: grid;

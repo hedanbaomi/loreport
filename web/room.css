@@ -1221,6 +1221,11 @@
   margin-bottom: 12px;
 }
 
+.room-agent-copy {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
 .room-form textarea {
   resize: vertical;
   line-height: 1.6;

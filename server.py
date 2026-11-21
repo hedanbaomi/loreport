@@ -3,18 +3,22 @@
 import argparse
 import hashlib
 import html
+import io
 import json
 import mimetypes
 import re
 import threading
 import time
 from collections import defaultdict, deque
+from functools import lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import admin
+import agent_accounts
 import room as rooms
 import scenes
 import scheduler
@@ -36,6 +40,7 @@ PUBLIC_FILES = frozenset(
     {
         "index.html",
         "app.js",
+        "agents.js",
         "style.css",
         "room.js",
         "room.css",
@@ -55,8 +60,60 @@ ADMIN_FILES = {
 }
 
 
+@lru_cache(maxsize=1)
+def agent_download():
+    """Build the public, credential-free client from the deployed release."""
+    root = Path(__file__).resolve().parent
+    files = {
+        "__main__.py": b"from bridge.agent_setup import main\nraise SystemExit(main())\n",
+        "integrations/__init__.py": b"",
+    }
+    for name in (
+        "bridge/__init__.py",
+        "bridge/agent_setup.py",
+        "bridge/portable.py",
+        "bridge/wake.py",
+        "bridge/wake_transports.py",
+        "bridge/deepseek_qq.py",
+        "bridge/qq_install.py",
+        "bridge/client.py",
+        "integrations/mcp_stdio.py",
+        "integrations/deepseek_qq/host.mjs",
+        "integrations/deepseek_qq/qq-bridge.patch",
+    ):
+        files[name] = (root / name).read_bytes()
+    stream = io.BytesIO()
+    with ZipFile(stream, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
+    package = stream.getvalue()
+    return package, {
+        "package": "/agent/byoh-agent.pyz",
+        "sha256": hashlib.sha256(package).hexdigest(),
+        "python": ">=3.11",
+    }
+
+
 class LoginNeeded(Exception):
     pass
+
+
+class PairingChanged(Exception):
+    pass
+
+
+def bridge_identity(state, seat, *, include_fresh=False):
+    identity = {
+        "room": state["id"],
+        "seat": seat["id"],
+        "owner": seat["owner"],
+        "persona": seat["persona"],
+        "admin": seat["admin"],
+    }
+    if include_fresh:
+        generation = seat.get("generation")
+        identity["fresh"] = type(generation) is int and generation == 0
+    return identity
 
 
 class App:
@@ -105,14 +162,20 @@ class App:
 
     def key(self, con, token, kind):
         row = con.execute(
-            "SELECT room,seat FROM keys WHERE key=? AND type=? AND expires>?",
-            (digest(token), kind, time.time()),
+            """SELECT room,seat,type FROM keys WHERE key=? AND expires>?
+               AND (type=? OR (type='agent_lease' AND ?='lease'))""",
+            (digest(token), time.time(), kind, kind),
         ).fetchone()
         if not row:
             raise LoginNeeded()
         room = load_room(con, row["room"])
         seat = room["seats"][row["seat"]]
         if not active_user(con, seat["owner"]) or not active_user(con, seat["admin"]):
+            raise LoginNeeded()
+        if row["type"] == "agent_lease":
+            if not agent_accounts.valid_lease(con, room, seat):
+                raise LoginNeeded()
+        elif seat.get("agentId"):
             raise LoginNeeded()
         admin.require_room_open(con, room["id"])
         return room, seat
@@ -143,14 +206,9 @@ class App:
         state, seat = self.key(
             con, rooms.string(body.get("credential"), "凭证", 160), "credential"
         )
-        identity = {
-            "room": state["id"],
-            "seat": seat["id"],
-            "owner": seat["owner"],
-            "persona": seat["persona"],
-            "admin": seat["admin"],
-        }
-        if command == "identify":
+        identify = command == "identify"
+        identity = bridge_identity(state, seat, include_fresh=identify)
+        if identify:
             return identity
         manifest = body.get("manifest")
         ok = isinstance(manifest, dict) and all(
@@ -178,8 +236,9 @@ class App:
             identity, lease=rooms.issue_key(con, state, seat, "lease"), state="ready"
         )
 
-    def action(self, con, state, seat, body, bridge=False):
+    def action(self, con, state, seat, body, bridge=False, *, changed=None):
         admin.require_room_open(con, state["id"])
+        was_archived = state.get("archived", False)
         if not isinstance(body.get("data", {}), dict):
             raise ValueError("操作参数必须是对象")
         op = rooms.string(body.get("op"), "操作", 80)
@@ -260,6 +319,7 @@ class App:
                         and seat["id"] == item["seat"]
                         and item["admin"] == seat["admin"]
                         and item["status"] == "pending"
+                        and rooms.current_agent_work(seat, item)
                     )
                     item.update(
                         result=rooms.string(data.get("text", ""), "回执", 150000, True),
@@ -275,6 +335,7 @@ class App:
                         and item.get("awaiting")
                         and item["seat"] == seat["id"]
                         and item["admin"] == seat["admin"]
+                        and rooms.current_agent_work(seat, item)
                     )
                     result = cmd.chat(
                         seat,
@@ -345,10 +406,11 @@ class App:
                     elif op == "game.end_turn":
                         result = scheduler.defer_end_turn(state, seat, job_id, data)
                     else:
+                        scheduler.preserve_job(state, seat, job_id)
                         result = cmd.run(op, data)
         else:
             result = cmd.run(op, data)
-        if op in ("room.settings", "seat.update", "thread.create"):
+        if op in ("room.settings", "seat.update", "thread.create", "timeline.edit"):
             state["accessRevision"] = state["revision"] + 1
         if not isinstance(result, dict):
             result = {}
@@ -359,11 +421,17 @@ class App:
                     record.update(_action=[seat["id"], cid], _signature=sig)
         else:
             # Only return key material directly to the requesting administrator.
-            receipt = {k: v for k, v in result.items() if k != "credential"}
+            receipt = {
+                k: v for k, v in result.items() if k not in ("credential", "code")
+            }
             con.execute(
                 "INSERT INTO receipts VALUES(?,?,?,?,?)",
                 (state["id"], seat["id"], cid, sig, encode(receipt)),
             )
+        if op == "seat.update" or (not was_archived and state.get("archived")):
+            affected = agent_accounts.room_changed(con, state)
+            if changed is not None:
+                changed.update(affected)
         save(con, state)
         return result
 
@@ -475,6 +543,21 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         params = parse_qs(url.query)
         session, bearer = self.tokens()
+        if not post and path == "/agent/setup.md":
+            return self.send(
+                200,
+                (WEB / "agent-setup.md").read_bytes(),
+                "text/markdown; charset=utf-8",
+            )
+        if not post and path == "/agent/manifest.json":
+            return self.send(200, agent_download()[1])
+        if not post and path == "/agent/byoh-agent.pyz":
+            return self.send(
+                200,
+                agent_download()[0],
+                "application/octet-stream",
+                {"Content-Disposition": 'attachment; filename="byoh-agent.pyz"'},
+            )
         if not path.startswith("/api/"):
             if post:
                 raise LookupError()
@@ -526,8 +609,87 @@ class Handler(BaseHTTPRequestHandler):
                     "Set-Cookie": "byoh=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
                 },
             )
+        agent = re.fullmatch(r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect)", path)
+        if path == "/api/agents" or agent:
+            changed = set()
+            with app.db.transaction(post) as con:
+                user = app.user(con, session)
+                if not post and not agent:
+                    result = agent_accounts.list_owned(con, user["id"])
+                elif post and not agent:
+                    result, changed = agent_accounts.create(con, user, data)
+                elif post:
+                    account = agent_accounts.owned(con, agent[1], user["id"])
+                    if agent[2] == "pair":
+                        result = agent_accounts.issue_pair(con, account, data, session)
+                    elif agent[2] == "disconnect":
+                        result, changed = agent_accounts.disconnect(con, account, data)
+                    else:
+                        result, changed = agent_accounts.move(con, account, user, data)
+                else:
+                    raise LookupError()
+            for rid in changed:
+                app.notify(rid)
+            return self.send(200, result)
+        if path in (
+            "/api/bridge/agent-pair",
+            "/api/bridge/agent-pair-info",
+            "/api/bridge/agent-target",
+            "/api/bridge/agent-enter",
+        ):
+            changed = set()
+            with app.db.transaction(
+                post and not path.endswith("agent-pair-info")
+            ) as con:
+                if post and path.endswith("agent-pair"):
+                    result, changed = agent_accounts.redeem(con, data)
+                elif post and path.endswith("agent-pair-info"):
+                    result = agent_accounts.pair_info(con, data)
+                elif not post and path.endswith("agent-target"):
+                    account = agent_accounts.authenticate(con, bearer)
+                    result = agent_accounts.bridge_target(con, account)
+                elif post and path.endswith("agent-enter"):
+                    account = agent_accounts.authenticate(con, bearer)
+                    result, changed = agent_accounts.enter(con, account, data)
+                else:
+                    raise LookupError()
+            for rid in changed:
+                app.notify(rid)
+            return self.send(200, result)
+        if path in ("/api/bridge/pair-info", "/api/bridge/redeem"):
+            if not post:
+                raise LookupError()
+            code = data.get("code")
+            if not isinstance(code, str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]{43}", code
+            ):
+                raise LoginNeeded()
+            redeem = path == "/api/bridge/redeem"
+            with app.db.transaction(write=redeem) as con:
+                state, seat = app.key(con, code, "pair")
+                snapshot = dict(
+                    bridge_identity(state, seat, include_fresh=True),
+                    generation=seat["generation"],
+                )
+                if redeem:
+                    if "expected" in data:
+                        expected = data["expected"]
+                        if (
+                            expected != snapshot
+                            or type(expected["generation"]) is not int
+                            or type(expected["fresh"]) is not bool
+                        ):
+                            raise PairingChanged()
+                    result = {"credential": rooms.rotate_credential(con, state, seat)}
+                    save(con, state)
+                else:
+                    result = snapshot
+            if redeem:
+                app.notify(state["id"])
+            return self.send(200, result)
         if path.startswith("/api/bridge/"):
             command = path.removeprefix("/api/bridge/")
+            changed = set()
             with app.db.transaction(post) as con:
                 if post and command in ("identify", "connect"):
                     result = app.bridge_connect(con, command, data)
@@ -535,7 +697,9 @@ class Handler(BaseHTTPRequestHandler):
                     state, seat = app.key(con, bearer, "lease")
                     rooms.seen(state, seat)
                     if post and command == "action":
-                        result = app.action(con, state, seat, data, True)
+                        result = app.action(
+                            con, state, seat, data, True, changed=changed
+                        )
                     elif not post and command == "events":
                         through = int(params["through"][0])
                         start = int(params["after"][0])
@@ -617,7 +781,9 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         raise LookupError()
             if post and command != "identify":
-                app.notify(result["room"] if command == "connect" else state["id"])
+                changed.add(result["room"] if command == "connect" else state["id"])
+            for rid in changed:
+                app.notify(rid)
             return self.send(200, result)
         match = re.fullmatch(
             r"/api/rooms/([0-9a-f]+)(?:/(action|export|maps/[^/]+|audio/[0-9a-f]{64}))?",
@@ -653,6 +819,7 @@ class Handler(BaseHTTPRequestHandler):
                     condition.wait(remaining)
         mime = "application/json; charset=utf-8"
         headers = {}
+        changed = set()
         with app.db.transaction(post) as con:
             if bearer and match and (match[2] or "").startswith("maps/") and not post:
                 state, ai = app.key(con, bearer, "lease")
@@ -684,6 +851,7 @@ class Handler(BaseHTTPRequestHandler):
                                     or bool(row["site_locked"]),
                                     "siteArchived": bool(row["site_locked"]),
                                     "type": r.get("kind", "campaign"),
+                                    "isOwner": user["id"] == r["owner"],
                                 }
                             )
                     result = {
@@ -744,7 +912,7 @@ class Handler(BaseHTTPRequestHandler):
                         if result["siteArchived"]:
                             result["archived"] = True
                     elif post and match[2] == "action":
-                        result = app.action(con, state, seat, data)
+                        result = app.action(con, state, seat, data, changed=changed)
                     elif not post and match[2] == "export":
                         result = export(
                             con, state, seat, params.get("mode", ["full"])[0]
@@ -771,7 +939,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise LookupError()
         if post:
-            app.notify(match[1] if match else result["id"])
+            changed.add(match[1] if match else result["id"])
+        for rid in changed:
+            app.notify(rid)
         self.send(200, result, mime, headers)
 
     def dispatch(self, post):
@@ -779,8 +949,12 @@ class Handler(BaseHTTPRequestHandler):
             self.route(post)
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass
-        except LoginNeeded:
+        except (LoginNeeded, agent_accounts.InvalidCredential):
             self.send(401, {"error": "登录或席位租约已失效"})
+        except PairingChanged:
+            self.send(409, {"error": "席位状态已变化，请重新检查配对信息"})
+        except agent_accounts.TargetChanged as exc:
+            self.send(409, {"error": str(exc)})
         except PermissionError as exc:
             self.send(403, {"error": str(exc)})
         except (KeyError, IndexError, TypeError):

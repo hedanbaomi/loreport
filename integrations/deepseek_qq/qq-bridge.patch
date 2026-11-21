@@ -1,0 +1,178 @@
+--- a/src/bridge.js
++++ b/src/bridge.js
+@@ -19,6 +19,7 @@
+ import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
+ import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
+ import { SENSITIVE_RE } from './sensitive.js';
++import { createTableHost } from './byoh-host.mjs';
+ import { looksLikeUnfinished } from './v2-wait.js';
+ import { compactModelMessage, describeAge } from './qq-model-view.js';
+ import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
+@@ -2506,7 +2507,7 @@
+         provider: known?.provider ?? cfg.dsh?.provider
+       });
+       tokenLedger.ingestSnapshotRecords({ sessionId, records: snapshot.records });
+-      rebuildInFlightCollector(sessionId, snapshot.records);
++      if (!tableHost.isGameTurn(sessionId)) rebuildInFlightCollector(sessionId, snapshot.records);
+     } catch (error) {
+       log('token 账本：处理会话快照失败', error?.message ?? error);
+     }
+@@ -3321,6 +3322,11 @@
+         const hasToken = typeof agentToken === 'string' && agentToken !== '';
+         if (hasToken && !isLiveAgentToken(agentToken)) {
+           sendJson({ ok: false, error: '未授权：智能体调用携带的会话令牌无效' }, 403);
++          return;
++        }
++        const sourceKey = hasToken && [...socialV2.conversations].find(([, st]) => tokenEq(agentToken, st?.agentToken))?.[0];
++        if (sourceKey && !(await allowNativeQQAction(state.sessions[sourceKey]))) {
++          sendJson({ ok: false, error: '幕间回合只能回复原桌面。' }, 403);
+           return;
+         }
+         if (!hasToken) {
+@@ -11852,6 +11858,60 @@
+     return { collector, ended };
+   }
+ 
++  // Table inputs use the existing QQ session and its native queue. Only public
++  // seat data is supplied by the paired companion; neither side owns the other's outbox.
++  const tableStreams = new Set();
++  const tableHost = createTableHost({
++    stateDir: STATE_DIR,
++    resolveBinding(key) {
++      const sessionId = state.sessions[key];
++      if (!stateDirHardened || !sessionId || currentMode === 'closed-agent' || !isCurrentSession(key, sessionId)
++          || !['qq-chat', 'qq-chat-v2'].includes(modePreset(key, currentMode, cfg))
++          || shouldBlockSilentReply(key)
++          || (currentMode === 'reserved2' && (socialV2.paused || cfg.socialV2?.enabled === false))) return null;
++      const role = currentMode === 'reserved2' ? currentRoleHintV2() : currentRoleHint();
++      const memory = formatMemoryV2(socialV2.conversations.get(key));
++      return { sessionId, role: role || '', memory };
++    },
++    async prompt(sessionId, requestId, text) {
++      const key = reverse.get(sessionId);
++      if (!dshReady || !tableStreams.has(sessionId) || !key || !isCurrentSession(key, sessionId)
++          || currentMode === 'closed-agent') {
++        throw Object.assign(new Error('QQ session unavailable'), { code: 'BYOH_NOT_ADMITTED' });
++      }
++      const accepted = await api.sessions.prompt({
++        sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }]
++      });
++      if (!accepted.result.ok) throw new Error('Table prompt not accepted');
++    },
++    allowReply: (text) => !SENSITIVE_RE.test(text) && redactKnownTokensOnly(text) === text,
++    onError: (reason) => log('[幕间]', reason)
++  });
++
++  async function allowNativeQQAction(sessionId) {
++    if (!sessionId || !tableHost.tracksSession(sessionId)) return true;
++    // A QQ tool's HTTP request can overtake the event monitor. Check the open
++    // turn in DSH itself while it is waiting for this tool's result.
++    try {
++      const page = unwrap(await api.callUnary('session/page', {
++        address: { kind: 'session', sessionId }, maxMessages: 32,
++        turnWindow: { minMessages: 1, minTurns: 1 }
++      }, AbortSignal.timeout(3000)), 'session/page');
++      if (!Array.isArray(page.records)) return false;
++      let open = false, qq = false, game = false;
++      for (const row of page.records) {
++        const event = row.type === 'event' ? row.event : row;
++        if (event.type === 'turn/start') { open = true; qq = false; game = false; }
++        if (event.type === 'turn/end') open = false;
++        if (!open || event.type !== 'user/message' || event.data?.source?.kind !== 'user') continue;
++        const id = event.data.source.rpcId;
++        if (typeof id === 'string' && id && !id.startsWith('loreport-byoh:')) qq = true;
++        else game = true;
++      }
++      return open && qq && !game;
++    } catch { return false; }
++  }
++
+   async function pumpMux() {
+     // 事件流重连退避：DSH 侧流被立刻关闭时（例如版本不兼容，见 issue #34），
+     // 固定 3 秒重连会以每分钟 20 行的速度刷屏，真正有用的错误反而被淹没。
+@@ -11867,6 +11927,8 @@
+           // 会话开场快照：只喂 token 账本。它含**历史** turn/end，绝不能让它们走
+           // session/event 通道 —— 否则桥接会把早已结束的回合当成新回合去发 QQ 回复。
+           if (frame.type === 'session/snapshot') {
++            tableHost.restore(frame.sessionId, frame.snapshot?.records);
++            tableStreams.add(frame.sessionId);
+             recordSessionSnapshot(frame.sessionId, frame.snapshot);
+             continue;
+           }
+@@ -11875,6 +11937,19 @@
+             // 花掉的钱都是真的，都必须入账（归属由 resolveKey 决定）。
+             recordSessionUsage(frame.sessionId, frame.event);
+             const key = reverse.get(frame.sessionId);
++            if (tableHost.observe(frame.sessionId, frame.event)) {
++              if (frame.event.type === 'turn/end') {
++                const collector = collectors.get(frame.sessionId);
++                if (!collector || collector.has(frame.event.data.turn)) {
++                  collectors.delete(frame.sessionId);
++                  v2TurnStartAt.delete(frame.sessionId);
++                  turnLeaseNoted.delete(frame.sessionId);
++                  if (key && currentMode === 'reserved2' && isCurrentSession(key, frame.sessionId))
++                    replayPendingWakeReasonsV2(key);
++                }
++              }
++              continue;
++            }
+             if (!key) {
+               // 黑话学习会话：只收集 turn，不发送 QQ，并唤醒等待中的学习任务。
+               if (learnerSessions.has(frame.sessionId)) {
+@@ -12230,6 +12305,9 @@
+                 }
+               }
+             }
++          } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested')
++              && !(await allowNativeQQAction(frame.sessionId))) {
++            await cancelPendingEntry({ ...frame, kind: frame.type === 'question/requested' ? 'question' : 'approval' });
+           } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested') && learnerSessions.has(frame.sessionId)) {
+             // 黑话学习会话不应向用户提问/请求审批；自动跳过，避免阻塞学习任务。
+             try {
+@@ -12300,6 +12378,8 @@
+       } finally {
+         // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
+         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
++        tableHost.disconnected();
++        tableStreams.clear();
+         collectors.clear(); // 清除旧 turn collector，避免重连后残留导致重复累加
+         social.silentTurns.clear(); // 清除未消费的摘要静默名额，避免重连后吞掉正常回复
+         sendToolSucceededSessions.clear();
+@@ -12557,7 +12637,8 @@
+   startSnowlumaWatch();
+   startConsoleServer();
+ 
+-  await pumpMux();
++  tableHost.start();
++  try { await pumpMux(); } finally { tableHost.stop(); }
+ }
+ 
+ process.on('SIGINT', () => {
+--- a/scripts/audit-bridge-harness.mjs
++++ b/scripts/audit-bridge-harness.mjs
+@@ -22,6 +22,7 @@
+ import * as presetPrompt from '../src/preset-prompt.js';
+ import * as stateAcl from '../src/state-acl.mjs';
+ import { unwrap, createTurnCollector } from '../src/dsh-client.js';
++import { createTableHost } from '../src/byoh-host.mjs';
+ 
+ const root = fileURLToPath(new URL('..', import.meta.url));
+ export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {} } = {}) {
+@@ -149,7 +150,7 @@
+     buildWakePromptV2, buildWakeSnapshotV2, sendWakePromptV2, socialV2,
+     syncStickerLibrary, listStickersForV2, getStickerImageData,
+     refreshMode, modeAllowed, trackTurnEvent, replayPendingWakeReasonsV2,
+-    collectors, setupSleepTimerV2,
++    collectors, setupSleepTimerV2, tableHost, pumpMux,
+     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPromptV2,
+     initialPrompts, initialPromptMaxChars,
+     extractMediaFromSegments, segmentsToText, fetchOneBotImage, fetchMediaData, resolveMediaList,
+@@ -185,7 +186,7 @@
+     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
+     NodeApiClient: class { constructor() { return api; } },
+     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
+-    discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
++    discoverDshLaunchToken: () => '', unwrap, createTurnCollector, createTableHost,
+     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
+     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt,
+     // 桥接的出图出口会调归一化（体积/动图抽帧）：VM 里必须能拿到这几个函数。

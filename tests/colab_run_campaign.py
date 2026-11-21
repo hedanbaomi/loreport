@@ -23,6 +23,7 @@ def run():
         raise ValueError("BYOH_TABLE_MODE 仅支持 guided 或 open")
     names = {
         "admin.py",
+        "agent_accounts.py",
         "server.py",
         "room.py",
         "storage.py",
@@ -31,6 +32,11 @@ def run():
         "scheduler.py",
         "bridge/__init__.py",
         "bridge/client.py",
+        "bridge/agent_setup.py",
+        "bridge/portable.py",
+        "bridge/wake.py",
+        "bridge/wake_transports.py",
+        "web/agent-setup.md",
         "integrations/mcp_stdio.py",
         "tests/__init__.py",
         "tests/acceptance_external.py",

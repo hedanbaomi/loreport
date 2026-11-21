@@ -197,6 +197,8 @@ def acceptance(base, browser, screenshots=None):
     host.get_by_role("button", name="挂载 AI 席位").click()
     host.get_by_label("席位名称").fill("守钟人")
     host.get_by_role("button", name="创建 AI 席位").click()
+    expect(host.get_by_role("button", name="复制给 Agent")).to_be_visible()
+    host.get_by_role("button", name="查看接入凭证").click()
     credential = host.get_by_role("dialog", name="AI 接入凭证").locator("textarea")
     assert len(credential.input_value()) > 30
     host.get_by_role("button", name="完成", exact=True).click()
