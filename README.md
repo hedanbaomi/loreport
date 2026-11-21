@@ -115,3 +115,7 @@ colab stop -s byoh-dual-table
 `full.html` 和 `story.html` 是房间导出的公开战报。席位视角 JSON、模型输出及验收明细含该场合成测试的私密线索。另一个按阶段验证的《雾港·潮汐档案》可用 `--campaign` 打包，并给 `colab exec` 加上 `--env BYOH_TABLE_MODE=guided`。
 
 本次两场实跑的战报、双方发言数、伤害台账与修复记录见 [双 AI 完整战役验收](./evidence/dual-campaign/README.md)。后台页面的展示使用临时测试账号。[桌面预览](./evidence/site-admin/desktop.png) · [手机预览](./evidence/site-admin/mobile.png)
+
+## 开源协议
+
+本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE) 开源。你可以自由使用、修改和自托管；如果修改本项目并通过网络对外提供服务，须按 AGPL-3.0 条款公开对应的修改源码。
