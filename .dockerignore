@@ -2,6 +2,9 @@
 !requirements.txt
 !Dockerfile
 !server.py
+!async_http.py
+!runtime_bus.py
+!room_runtime.py
 !admin.py
 !agent_accounts.py
 !room.py

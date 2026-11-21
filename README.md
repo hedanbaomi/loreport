@@ -9,8 +9,8 @@
 需要 Python 3.11 或更新版本。Windows 在项目目录执行下列命令。
 
 ```console
-py -3 -m pip install -r requirements.txt
-py -3 server.py
+py -3.11 -m pip install -r requirements.txt
+py -3.11 server.py
 ```
 
 打开 [本机工作台](http://127.0.0.1:18765/)，注册自己的账户并创建房间，在房间设置中复制邀请码。另一位玩家用自己的账号加入即可。多人同网测试时可用 `python server.py --host 0.0.0.0`，玩家访问服务器的局域网地址。默认数据文件为 `data/byoh.sqlite3`，可用 `--db` 指定位置。Linux 或 macOS 将示例中的 `py -3` 换为 `python3`。
@@ -66,6 +66,8 @@ D:/loreport/integrations/mcp_stdio.py --exchange D:/byoh-seats/seat-a/exchange
 对自带文件或命令工具的第三方 Harness，应使用只挂载该席位交换目录的独立系统账户或容器运行；该进程不应获得宿主授权策略文件、其他席位目录或终端凭证。平台提供的本机 HTTP 推理适配器只传入授权文本，管理文件操作由独立桥接按本地白名单执行。
 
 ## 部署和备份
+
+服务端使用 asyncio 和 h11 处理 HTTP/1.1 长连接。升级已有站点时，先备份 SQLite 数据库并停止旧进程，安装当前服务依赖，再用原 `--db` 路径启动。首次启动会在同一事务内拆分房间数据并建立索引，保留房间 ID、会话、旧桥接凭证和操作回执。玩家设备可继续使用原来的桥接包。
 
 服务器无需配置模型密钥。按需安装依赖直接启动，或使用镜像运行。
 

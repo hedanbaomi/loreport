@@ -1,18 +1,17 @@
 """BYOH room server. Run 'python server.py' then open the printed address."""
 
 import argparse
+import asyncio
 import hashlib
 import html
 import io
 import json
 import mimetypes
 import re
-import threading
 import time
-from collections import defaultdict, deque
 from functools import lru_cache
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from os import PathLike
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -22,9 +21,12 @@ import agent_accounts
 import room as rooms
 import scenes
 import scheduler
+from async_http import MAX_REQUEST_BODY, WORKERS, AsyncHTTPServer, Response
+from runtime_bus import AppRuntime, PollTarget
 from storage import (
     Database,
     active_user,
+    after_commit,
     digest,
     encode,
     load_room,
@@ -58,6 +60,10 @@ ADMIN_FILES = {
     "/admin.js": "admin.js",
     "/admin.css": "admin.css",
 }
+ROOM_ROUTE = re.compile(
+    r"/api/rooms/([0-9a-f]+)(?:/(action|export|maps/[^/]+|audio/[0-9a-f]{64}))?"
+)
+ADMIN_ACCOUNT = re.compile(r"/api/admin/users/([0-9a-f]{24})(?:/(password|sessions))?")
 
 
 @lru_cache(maxsize=1)
@@ -117,41 +123,63 @@ def bridge_identity(state, seat, *, include_fresh=False):
 
 
 class App:
-    def __init__(self, db):
+    def __init__(self, db, runtime=None):
         self.db = db
-        self.room_signals = {}
-        self.signal_lock = threading.Lock()
-        self.login_guard = threading.Lock()
-        self.logins = defaultdict(deque)
+        self.runtime = AppRuntime() if runtime is None else runtime
+        self.db.bind_runtime(self.runtime.rooms)
+        self.db.add_room_listener(self.runtime.bus.room_changed)
 
     def throttle(self, ip):
-        now = time.monotonic()
-        with self.login_guard:
-            times = self.logins[ip]
-            while times and times[0] < now - 60:
-                times.popleft()
-            if len(times) >= 45:
-                raise ValueError("尝试过于频繁，请稍后再试")
-            times.append(now)
+        self.runtime.throttle(ip)
 
-    def signal(self, rid):
-        with self.signal_lock:
-            return self.room_signals.setdefault(rid, threading.Condition())
-
-    def notify(self, rid):
-        condition = self.signal(rid)
-        with condition:
-            condition.notify_all()
-
-    def user(self, con, token, required=True):
+    def session(self, con, token, required=True):
         row = con.execute(
-            """SELECT u.id,u.name,u.site_role FROM users u JOIN sessions s ON u.id=s.user
+            """SELECT u.id,u.name,u.site_role,s.expires FROM users u JOIN sessions s ON u.id=s.user
                WHERE s.key=? AND s.expires>? AND u.disabled=0 AND u.reset_required=0""",
             (digest(token), time.time()),
         ).fetchone()
         if not row and required:
             raise LoginNeeded()
+        return row
+
+    def user(self, con, token, required=True):
+        row = self.session(con, token, required)
         return public_user(row) if row else None
+
+    def poll_target(self, room, token):
+        with self.db.transaction() as con:
+            if room is None:
+                # The lease check applies the same owner, assignment and archive
+                # rules used to project bridge state.
+                state, seat = self.key(con, token, "lease")
+                key = con.execute(
+                    "SELECT expires FROM keys WHERE key=?", (digest(token),)
+                ).fetchone()
+                return PollTarget(
+                    state["id"],
+                    seat["id"],
+                    tuple(dict.fromkeys((seat["owner"], seat["admin"]))),
+                    digest(token),
+                    True,
+                    state["revision"],
+                    key["expires"],
+                )
+            session = self.session(con, token)
+            row = con.execute(
+                """SELECT m.seat,r.revision FROM members m JOIN rooms r ON r.id=m.room
+                   WHERE m.room=? AND m.user=?""",
+                (room, session["id"]),
+            ).fetchone()
+            rooms.allow(row, "尚未加入房间")
+            return PollTarget(
+                room,
+                row["seat"],
+                (session["id"],),
+                digest(token),
+                False,
+                row["revision"],
+                session["expires"],
+            )
 
     def seat(self, con, room, user):
         row = con.execute(
@@ -186,12 +214,12 @@ class App:
             original = job.get("event", {})
             if isinstance(original.get("id"), int):
                 row = con.execute(
-                    "SELECT body FROM events WHERE room=? AND id=?",
+                    "SELECT id,body FROM events WHERE room=? AND id=?",
                     (state["id"], original["id"]),
                 ).fetchone()
                 if row is None:
                     continue
-                event = json.loads(row["body"])
+                event = rooms.event_from_row(row)
                 if (
                     event["hidden"]
                     or not rooms.visible(state, seat, event)
@@ -230,7 +258,7 @@ class App:
         seat["generation"] += 1
         seat["status"] = "online" if ok else "handover"
         if ok:
-            rooms.seen(state, seat)
+            rooms.seen(con, state, seat)
         save(con, state)
         return dict(
             identity, lease=rooms.issue_key(con, state, seat, "lease"), state="ready"
@@ -253,7 +281,7 @@ class App:
             or op in ("control.request", "bridge.control_result")
             or (
                 op == "chat.send"
-                and str(data.get("channel", "")).startswith("terminal/")
+                and str(data.get("channel", "")).strip().startswith("terminal/")
             )
         )
         sig = digest(encode([op, data, body.get("job")]))
@@ -287,62 +315,67 @@ class App:
                         return {"accepted": True}
                 if op == "bridge.reply" and "eventId" in result:
                     row = con.execute(
-                        "SELECT body FROM events WHERE id=? AND room=?",
+                        "SELECT id,body FROM events WHERE id=? AND room=?",
                         (result["eventId"], state["id"]),
                     ).fetchone()
                     if row is None or not rooms.visible(
-                        state, seat, json.loads(row["body"])
+                        state, seat, rooms.event_from_row(row)
                     ):
                         return {"accepted": True}
                 return result
         else:
-            with rooms._lock:
-                prior = next(
-                    (
-                        v
-                        for v in rooms.private_records(state["id"]).values()
-                        if v.get("_action") == [seat["id"], cid]
-                    ),
-                    None,
-                )
-                if prior:
-                    if prior["_signature"] != sig:
-                        raise ValueError("同一操作 ID 的参数已改变")
-                    return {"id": prior["id"]}
+            prior = rooms.private_receipt(con, state["id"], seat["id"], cid)
+            if prior:
+                signature, result = prior
+                if signature != sig:
+                    raise ValueError("同一操作 ID 的参数已改变")
+                if seat["id"] not in rooms.private_audience(
+                    con, state, result.get("id")
+                ):
+                    return {"accepted": True}
+                return result
         cmd = rooms.Commands(con, state, seat)
         if bridge:
             if op == "bridge.control_result":
-                with rooms._lock:
-                    item = rooms.private_records(state["id"]).get(data.get("request"))
-                    rooms.allow(
-                        item
-                        and seat["id"] == item["seat"]
-                        and item["admin"] == seat["admin"]
-                        and item["status"] == "pending"
-                        and rooms.current_agent_work(seat, item)
-                    )
-                    item.update(
-                        result=rooms.string(data.get("text", ""), "回执", 150000, True),
-                        status="done",
-                    )
-                    result = {"id": item["id"]}
+                item = rooms.private_record(con, state["id"], data.get("request"))
+                rooms.allow(
+                    item
+                    and seat["id"] == item["seat"]
+                    and item["admin"] == seat["admin"]
+                    and item["status"] == "pending"
+                    and rooms.current_agent_work(seat, item)
+                )
+                rooms.update_private(
+                    con,
+                    state["id"],
+                    item["id"],
+                    _roomRevision=state["revision"] + 1,
+                    result=rooms.string(data.get("text", ""), "回执", 150000, True),
+                    status="done",
+                )
+                result = {"id": item["id"]}
             elif local_reply:
                 rooms.allow(not state["settings"]["frozen"])
-                with rooms._lock:
-                    item = rooms.private_records(state["id"]).get(data.get("job"))
-                    rooms.allow(
-                        item
-                        and item.get("awaiting")
-                        and item["seat"] == seat["id"]
-                        and item["admin"] == seat["admin"]
-                        and rooms.current_agent_work(seat, item)
-                    )
-                    result = cmd.chat(
-                        seat,
-                        item["channel"],
-                        rooms.string(data.get("text"), "终端回复", 16000),
-                    )
-                    item["awaiting"] = False
+                item = rooms.private_record(con, state["id"], data.get("job"))
+                rooms.allow(
+                    item
+                    and item.get("awaiting")
+                    and item["seat"] == seat["id"]
+                    and item["admin"] == seat["admin"]
+                    and rooms.current_agent_work(seat, item)
+                )
+                result = cmd.chat(
+                    seat,
+                    item["channel"],
+                    rooms.string(data.get("text"), "终端回复", 16000),
+                )
+                rooms.update_private(
+                    con,
+                    state["id"],
+                    item["id"],
+                    _roomRevision=state["revision"] + 1,
+                    awaiting=False,
+                )
             elif op == "bridge.status":
                 status = data.get("status")
                 if status not in ("online", "thinking", "idle", "offline"):
@@ -398,7 +431,9 @@ class App:
                             not seat.get("draft"), "草稿模式下请通过本次任务的回复发送"
                         )
                         rooms.allow(
-                            not str(data.get("channel", "")).startswith("terminal/")
+                            not str(data.get("channel", ""))
+                            .strip()
+                            .startswith("terminal/")
                         )
                     scheduler.check_intent(state, seat, op, data)
                     if seat.get("draft"):
@@ -415,10 +450,8 @@ class App:
         if not isinstance(result, dict):
             result = {}
         if volatile:
-            with rooms._lock:
-                record = rooms.private_records(state["id"]).get(result.get("id"))
-                if record:
-                    record.update(_action=[seat["id"], cid], _signature=sig)
+            rooms.save_private_receipt(con, state["id"], seat["id"], cid, sig, result)
+            audience = rooms.private_audience(con, state, result.get("id"))
         else:
             # Only return key material directly to the requesting administrator.
             receipt = {
@@ -432,7 +465,13 @@ class App:
             affected = agent_accounts.room_changed(con, state)
             if changed is not None:
                 changed.update(affected)
-        save(con, state)
+        save(con, state, notify=not volatile)
+        if volatile and audience:
+            room, revision = state["id"], state["revision"]
+            after_commit(
+                con,
+                lambda: self.runtime.bus.room_changed(room, revision, seats=audience),
+            )
         return result
 
 
@@ -458,17 +497,9 @@ def prose_only(text):
 
 def export(con, state, seat, mode):
     items = []
-    for event in rooms.events(con, state, seat):
+    for event in rooms.export_events(con, state, seat):
         channel = event["channel"]
-        if event["hidden"] or channel not in ("ic", "ooc", "system"):
-            continue
         if mode == "story" and channel != "ic":
-            continue
-        row = con.execute(
-            "SELECT json_extract(body,'$.audience') FROM events WHERE id=?",
-            (event["id"],),
-        ).fetchone()
-        if row[0] is not None:
             continue
         text = prose_only(event["text"]) if mode == "story" else event["text"]
         if not text:
@@ -489,29 +520,48 @@ def export(con, state, seat, mode):
     ).encode()
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "BYOH"
+def response(code, value, mime="application/json; charset=utf-8", headers=None):
+    if not isinstance(value, bytes):
+        value = encode(value).encode("utf-8")
+    return Response(
+        code,
+        [
+            ("Content-Type", mime),
+            ("Content-Length", str(len(value))),
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Referrer-Policy", "no-referrer"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+            ),
+            *(headers or {}).items(),
+        ],
+        value,
+    )
 
-    def log_message(self, *args):
-        pass
 
-    def send(self, code, value, mime="application/json; charset=utf-8", headers=None):
-        if not isinstance(value, bytes):
-            value = encode(value).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(value)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+async def wait_for_change(event, peer_closed, timeout):
+    wake = asyncio.create_task(event.wait())
+    try:
+        await asyncio.wait(
+            (wake, peer_closed), timeout=timeout, return_when=asyncio.FIRST_COMPLETED
         )
-        for key, val in (headers or {}).items():
-            self.send_header(key, val)
-        self.end_headers()
-        self.wfile.write(value)
+        return peer_closed.done() and peer_closed.result()
+    finally:
+        wake.cancel()
+        await asyncio.gather(wake, return_exceptions=True)
+
+
+class Handler:
+    send = staticmethod(response)
+
+    def __init__(self, server, request):
+        self.server = server
+        self.request = request
+        self.path = request.path
+        self.headers = request.headers
+        self.client_address = request.client_address
 
     def tokens(self):
         jar = SimpleCookie()
@@ -524,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("请求须使用 JSON")
         length = int(self.headers.get("Content-Length", "0"))
-        if not 2 <= length <= 9 * 1024 * 1024:
+        if not 2 <= length <= MAX_REQUEST_BODY:
             raise ValueError("请求大小无效")
         origin = self.headers.get("Origin")
         if origin and (
@@ -532,17 +582,38 @@ class Handler(BaseHTTPRequestHandler):
             or urlsplit(origin).scheme not in ("http", "https")
         ):
             raise PermissionError("来源不匹配")
-        data = json.loads(self.rfile.read(length))
+        data = json.loads(self.request.body)
         if not isinstance(data, dict):
             raise ValueError("请求必须是 JSON 对象")
         return data
 
-    def route(self, post):
+    async def poll(self, room, token, after, delay):
         app = self.server.app
-        url = urlsplit(self.path)
-        path = url.path
-        params = parse_qs(url.query)
-        session, bearer = self.tokens()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + delay
+        bus = app.runtime.bus
+        checkpoint = bus.checkpoint()
+        target = await self.server.work(app.poll_target, room, token)
+        if target.revision != after:
+            return False
+        if not delay:
+            return True
+        with bus.subscribe(target, checkpoint) as (event, recheck):
+            if recheck and not event.is_set():
+                latest = await self.server.work(app.poll_target, room, token)
+                if latest != target:
+                    return False
+            # Session or lease expiry can precede the ordinary poll deadline.
+            remaining = min(deadline - loop.time(), target.expires - time.time())
+            if remaining > 0 and not event.is_set():
+                with self.request.watch_peer() as peer_closed:
+                    if await wait_for_change(event, peer_closed, remaining):
+                        return None
+                # A TCP half-close still allows the peer to read a fresh response.
+        return False
+
+    def route(self, post, path, params, session, bearer):
+        app = self.server.app
         if not post and path == "/agent/setup.md":
             return self.send(
                 200,
@@ -582,9 +653,28 @@ class Handler(BaseHTTPRequestHandler):
             with app.db.transaction(write=post) as con:
                 actor = app.user(con, session)
                 admin.require_admin(actor)
-                result, changed = admin.handle(con, actor, path, post, params, data)
-            for rid in changed:
-                app.notify(rid)
+                account = ADMIN_ACCOUNT.fullmatch(path) if post else None
+                before = None
+                if account and account[2] is None:
+                    before = con.execute(
+                        "SELECT site_role,disabled FROM users WHERE id=?", (account[1],)
+                    ).fetchone()
+                result, _ = admin.handle(con, actor, path, post, params, data)
+                if account:
+                    include_bridge = account[2] == "password" or bool(
+                        before and not before["disabled"] and result["disabled"]
+                    )
+                    revoke_user = include_bridge or bool(
+                        (before and before["site_role"] != result["siteRole"])
+                        or (account[2] == "sessions" and result["revoked"])
+                    )
+                    if revoke_user:
+                        after_commit(
+                            con,
+                            lambda: app.runtime.bus.user_changed(
+                                account[1], include_bridge=include_bridge
+                            ),
+                        )
             return self.send(200, result)
         if post and path == "/api/password-reset":
             app.throttle(self.client_address[0])
@@ -601,7 +691,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"user": user}, headers={"Set-Cookie": cookie})
         if post and path == "/api/logout":
             with app.db.transaction(True) as con:
-                con.execute("DELETE FROM sessions WHERE key=?", (digest(session),))
+                key = digest(session)
+                if con.execute("DELETE FROM sessions WHERE key=?", (key,)).rowcount:
+                    after_commit(con, lambda: app.runtime.bus.credential_changed(key))
             return self.send(
                 200,
                 {},
@@ -611,25 +703,22 @@ class Handler(BaseHTTPRequestHandler):
             )
         agent = re.fullmatch(r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect)", path)
         if path == "/api/agents" or agent:
-            changed = set()
             with app.db.transaction(post) as con:
                 user = app.user(con, session)
                 if not post and not agent:
                     result = agent_accounts.list_owned(con, user["id"])
                 elif post and not agent:
-                    result, changed = agent_accounts.create(con, user, data)
+                    result, _ = agent_accounts.create(con, user, data)
                 elif post:
                     account = agent_accounts.owned(con, agent[1], user["id"])
                     if agent[2] == "pair":
                         result = agent_accounts.issue_pair(con, account, data, session)
                     elif agent[2] == "disconnect":
-                        result, changed = agent_accounts.disconnect(con, account, data)
+                        result, _ = agent_accounts.disconnect(con, account, data)
                     else:
-                        result, changed = agent_accounts.move(con, account, user, data)
+                        result, _ = agent_accounts.move(con, account, user, data)
                 else:
                     raise LookupError()
-            for rid in changed:
-                app.notify(rid)
             return self.send(200, result)
         if path in (
             "/api/bridge/agent-pair",
@@ -637,12 +726,11 @@ class Handler(BaseHTTPRequestHandler):
             "/api/bridge/agent-target",
             "/api/bridge/agent-enter",
         ):
-            changed = set()
             with app.db.transaction(
                 post and not path.endswith("agent-pair-info")
             ) as con:
                 if post and path.endswith("agent-pair"):
-                    result, changed = agent_accounts.redeem(con, data)
+                    result, _ = agent_accounts.redeem(con, data)
                 elif post and path.endswith("agent-pair-info"):
                     result = agent_accounts.pair_info(con, data)
                 elif not post and path.endswith("agent-target"):
@@ -650,11 +738,9 @@ class Handler(BaseHTTPRequestHandler):
                     result = agent_accounts.bridge_target(con, account)
                 elif post and path.endswith("agent-enter"):
                     account = agent_accounts.authenticate(con, bearer)
-                    result, changed = agent_accounts.enter(con, account, data)
+                    result, _ = agent_accounts.enter(con, account, data)
                 else:
                     raise LookupError()
-            for rid in changed:
-                app.notify(rid)
             return self.send(200, result)
         if path in ("/api/bridge/pair-info", "/api/bridge/redeem"):
             if not post:
@@ -684,22 +770,17 @@ class Handler(BaseHTTPRequestHandler):
                     save(con, state)
                 else:
                     result = snapshot
-            if redeem:
-                app.notify(state["id"])
             return self.send(200, result)
         if path.startswith("/api/bridge/"):
             command = path.removeprefix("/api/bridge/")
-            changed = set()
             with app.db.transaction(post) as con:
                 if post and command in ("identify", "connect"):
                     result = app.bridge_connect(con, command, data)
                 else:
                     state, seat = app.key(con, bearer, "lease")
-                    rooms.seen(state, seat)
+                    rooms.seen(con, state, seat)
                     if post and command == "action":
-                        result = app.action(
-                            con, state, seat, data, True, changed=changed
-                        )
+                        result = app.action(con, state, seat, data, True)
                     elif not post and command == "events":
                         through = int(params["through"][0])
                         start = int(params["after"][0])
@@ -780,46 +861,10 @@ class Handler(BaseHTTPRequestHandler):
                         }
                     else:
                         raise LookupError()
-            if post and command != "identify":
-                changed.add(result["room"] if command == "connect" else state["id"])
-            for rid in changed:
-                app.notify(rid)
             return self.send(200, result)
-        match = re.fullmatch(
-            r"/api/rooms/([0-9a-f]+)(?:/(action|export|maps/[^/]+|audio/[0-9a-f]{64}))?",
-            path,
-        )
-        if match and match[2] is None and not post and "after" in params:
-            after = int(params["after"][0])
-            deadline = time.monotonic() + min(
-                20, max(0, float(params.get("wait", ["0"])[0]))
-            )
-            with app.db.transaction() as con:
-                user = app.user(con, session)
-                membership = con.execute(
-                    "SELECT 1 FROM members WHERE room=? AND user=?",
-                    (match[1], user["id"]),
-                ).fetchone()
-                rooms.allow(membership, "尚未加入房间")
-            condition = app.signal(match[1])
-            with condition:
-                while True:
-                    with app.db.transaction() as con:
-                        revision = con.execute(
-                            "SELECT revision FROM rooms WHERE id=?", (match[1],)
-                        ).fetchone()[0]
-                    if revision != after:
-                        break
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        if float(params.get("wait", ["0"])[0]) > 0:
-                            # Refresh transient and offline indicators even in a quiet room.
-                            break
-                        return self.send(200, {"unchanged": True})
-                    condition.wait(remaining)
+        match = ROOM_ROUTE.fullmatch(path)
         mime = "application/json; charset=utf-8"
         headers = {}
-        changed = set()
         with app.db.transaction(post) as con:
             if bearer and match and (match[2] or "").startswith("maps/") and not post:
                 state, ai = app.key(con, bearer, "lease")
@@ -833,25 +878,26 @@ class Handler(BaseHTTPRequestHandler):
                     listed = []
                     if user:
                         for row in con.execute(
-                            """SELECT r.*,m.seat,sa.room IS NOT NULL AS site_locked
+                            """SELECT r.id,r.name,r.owner,r.kind,r.seat_count,r.updated,
+                                      r.archived,s.role,sa.room IS NOT NULL AS site_locked
                                FROM rooms r JOIN members m ON r.id=m.room
+                               JOIN room_seats s ON s.room=m.room AND s.seat=m.seat
                                LEFT JOIN site_archives sa ON sa.room=r.id
                                WHERE m.user=? ORDER BY r.updated DESC""",
                             (user["id"],),
                         ):
-                            r = json.loads(row["body"])
                             listed.append(
                                 {
-                                    "id": r["id"],
-                                    "name": r["name"],
-                                    "role": r["seats"][row["seat"]]["role"],
-                                    "seats": len(r["seats"]),
+                                    "id": row["id"],
+                                    "name": row["name"],
+                                    "role": row["role"],
+                                    "seats": row["seat_count"],
                                     "updated": row["updated"] * 1000,
-                                    "archived": r.get("archived", False)
+                                    "archived": bool(row["archived"])
                                     or bool(row["site_locked"]),
                                     "siteArchived": bool(row["site_locked"]),
-                                    "type": r.get("kind", "campaign"),
-                                    "isOwner": user["id"] == r["owner"],
+                                    "type": row["kind"],
+                                    "isOwner": user["id"] == row["owner"],
                                 }
                             )
                     result = {
@@ -896,7 +942,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif match:
                     state = load_room(con, match[1])
                     seat = app.seat(con, state, user)
-                    rooms.seen(state, seat)
+                    rooms.seen(con, state, seat)
                     if not post and match[2] is None:
                         after = int(params.get("after", ["-1"])[0])
                         delta = (
@@ -912,7 +958,7 @@ class Handler(BaseHTTPRequestHandler):
                         if result["siteArchived"]:
                             result["archived"] = True
                     elif post and match[2] == "action":
-                        result = app.action(con, state, seat, data, changed=changed)
+                        result = app.action(con, state, seat, data)
                     elif not post and match[2] == "export":
                         result = export(
                             con, state, seat, params.get("mode", ["full"])[0]
@@ -938,55 +984,80 @@ class Handler(BaseHTTPRequestHandler):
                         raise LookupError()
                 else:
                     raise LookupError()
-        if post:
-            changed.add(match[1] if match else result["id"])
-        for rid in changed:
-            app.notify(rid)
-        self.send(200, result, mime, headers)
+        return self.send(200, result, mime, headers)
 
-    def dispatch(self, post):
+    async def dispatch(self):
         try:
-            self.route(post)
-        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
-            pass
+            method = self.request.method
+            if method not in ("GET", "POST"):
+                return self.send(501, {"error": "HTTP 方法不受支持"})
+            post = method == "POST"
+            url = urlsplit(self.path)
+            path, params = url.path, parse_qs(url.query)
+            session, bearer = self.tokens()
+            if not post:
+                match = ROOM_ROUTE.fullmatch(path)
+                if match and match[2] is None and "after" in params:
+                    after = int(params["after"][0])
+                    delay = min(20, max(0, float(params.get("wait", ["0"])[0])))
+                    unchanged = await self.poll(match[1], session, after, delay)
+                    if unchanged is None:
+                        return None
+                    if unchanged:
+                        return self.send(200, {"unchanged": True})
+                if path == "/api/bridge/state" and {"since", "wait"} <= params.keys():
+                    since = int(params["since"][0])
+                    delay = min(20, max(0, float(params["wait"][0])))
+                    if delay:
+                        waiting = await self.poll(None, bearer, since, delay)
+                        if waiting is None:
+                            return None
+            return await self.server.work(
+                self.route, post, path, params, session, bearer
+            )
         except (LoginNeeded, agent_accounts.InvalidCredential):
-            self.send(401, {"error": "登录或席位租约已失效"})
+            return self.send(401, {"error": "登录或席位租约已失效"})
         except PairingChanged:
-            self.send(409, {"error": "席位状态已变化，请重新检查配对信息"})
+            return self.send(409, {"error": "席位状态已变化，请重新检查配对信息"})
         except agent_accounts.TargetChanged as exc:
-            self.send(409, {"error": str(exc)})
+            return self.send(409, {"error": str(exc)})
         except PermissionError as exc:
-            self.send(403, {"error": str(exc)})
+            return self.send(403, {"error": str(exc)})
         except (KeyError, IndexError, TypeError):
-            self.send(400, {"error": "缺少参数或格式不正确"})
+            return self.send(400, {"error": "缺少参数或格式不正确"})
         except LookupError as exc:
-            self.send(404, {"error": str(exc) or "未找到"})
+            return self.send(404, {"error": str(exc) or "未找到"})
         except (ValueError, OverflowError) as exc:
-            self.send(400, {"error": str(exc)[:240]})
+            return self.send(400, {"error": str(exc)[:240]})
         except Exception as exc:
             import traceback
 
             traceback.print_exception(
                 type(exc), type(exc)("server error"), exc.__traceback__
             )
-            self.send(500, {"error": "服务端处理失败"})
-
-    def do_GET(self):
-        self.dispatch(False)
-
-    def do_POST(self):
-        self.dispatch(True)
+            return self.send(500, {"error": "服务端处理失败"})
 
 
-class RoomHTTPServer(ThreadingHTTPServer):
-    request_queue_size = 128
+async def dispatch(server, request):
+    return await Handler(server, request).dispatch()
 
 
-def make_server(host, port, database, secure_cookie=False):
-    server = RoomHTTPServer((host, port), Handler)
-    server.app = App(Database(database))
-    server.secure_cookie = secure_cookie
-    return server
+def make_server(host, port, database, secure_cookie=False, *, runtime=None):
+    """Create a server that closes its database on normal shutdown."""
+    owns_db = isinstance(database, (str, PathLike))
+    db = Database(database, pool_size=WORKERS) if owns_db else database
+    try:
+        return AsyncHTTPServer(
+            (host, port),
+            App(db, runtime),
+            dispatch,
+            response,
+            secure_cookie=secure_cookie,
+        )
+    except BaseException:
+        if owns_db:
+            db.close()
+        raise
 
 
 if __name__ == "__main__":

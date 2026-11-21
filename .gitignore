@@ -26,5 +26,7 @@ playwright-report/
 /byoh-*.zip
 /tests/*_output.ipynb
 /evidence/**/*.json
+!/evidence/backend-load/before-*-run*.json
+!/evidence/backend-load/after-*-run*.json
 /evidence/**/*.html
 /evidence/**/*.png

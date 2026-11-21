@@ -1,11 +1,10 @@
 """Room membership, per-seat projections and command dispatch."""
 
-import copy
 import base64
+import copy
 import hashlib
 import json
 import secrets
-import threading
 import time
 import unicodedata
 from collections import defaultdict
@@ -13,7 +12,18 @@ from collections import defaultdict
 import game
 import scenes
 import scheduler
-from storage import active_user, digest, encode, save, uid
+from storage import (
+    active_user,
+    cached_campaign_projection,
+    combat_state,
+    digest,
+    encode,
+    insert_room,
+    load_room,
+    npc_aliases,
+    save,
+    uid,
+)
 
 
 ROLES = {"pl", "kp", "assistant", "observer"}
@@ -30,9 +40,6 @@ PERMISSIONS = {
     "drafts",
     "npc",
 }
-_private = defaultdict(dict)
-_lock = threading.RLock()
-_last_seen = {}
 
 
 def string(value, label, limit=160, empty=False):
@@ -121,10 +128,7 @@ def create(con, user, data):
             "rule": string(data.get("rule") or "通用", "规则", 48),
         },
     }
-    con.execute(
-        "INSERT INTO rooms VALUES(?,?,?,?,?)",
-        (rid, invite, 1, int(time.time()), encode(room)),
-    )
+    insert_room(con, room, invite)
     con.execute("INSERT INTO members VALUES(?,?,?)", (rid, user["id"], seat["id"]))
     return {"id": rid}
 
@@ -133,10 +137,9 @@ LOUNGE = "0" * 24
 
 
 def join_lounge(con, user):
-    row = con.execute("SELECT body FROM rooms WHERE id=?", (LOUNGE,)).fetchone()
-    if row:
-        room = json.loads(row[0])
-    else:
+    try:
+        room = load_room(con, LOUNGE)
+    except LookupError:
         room = {
             "id": LOUNGE,
             "kind": "lounge",
@@ -157,10 +160,7 @@ def join_lounge(con, user):
                 "cardApproval": True,
             },
         }
-        con.execute(
-            "INSERT INTO rooms VALUES(?,?,?,?,?)",
-            (LOUNGE, room["invite"], 1, int(time.time()), encode(room)),
-        )
+        insert_room(con, room, room["invite"])
     if not con.execute(
         "SELECT 1 FROM members WHERE user=? AND room=?", (user["id"], LOUNGE)
     ).fetchone():
@@ -224,6 +224,8 @@ def named_seats(room, channel, text, mentions):
     ids = set()
     if isinstance(mentions, (list, tuple)):
         ids.update(seat_id for seat_id in mentions if isinstance(seat_id, str))
+    if "@" not in text and "＠" not in text:
+        return ids
     names = defaultdict(list)
     for seat in room["seats"].values():
         names[seat["name"]].append(seat)
@@ -278,19 +280,29 @@ def public_event(event):
     return result
 
 
+def event_from_row(row):
+    # Older rows duplicated this ID in the JSON body.
+    event = json.loads(row["body"])
+    event["id"] = row["id"]
+    return event
+
+
 def event_stream(con, room, seat, since=None, through=None, start_id=0):
-    sql = "SELECT id,body FROM events WHERE room=? AND id>?"
-    # A revision also changes for edits to old events, so catch-up can replace a stale entry.
-    parameters = [room["id"], start_id]
-    if since is not None:
-        sql += " AND json_extract(body,'$.revision')>?"
-        parameters.append(since)
-    if through is not None:
-        sql += " AND json_extract(body,'$.revision')<=?"
-        parameters.append(through)
-    for row in con.execute(sql + " ORDER BY id", parameters):
-        event = json.loads(row["body"])
+    for row in con.event_rows(room["id"], since, through, start_id):
+        event = event_from_row(row)
         if visible(room, seat, event):
+            yield public_event(event)
+
+
+def export_events(con, room, seat):
+    for row in con.event_rows(room["id"]):
+        event = event_from_row(row)
+        if (
+            not event["hidden"]
+            and event.get("audience") is None
+            and event["channel"] in ("ic", "ooc", "system")
+            and visible(room, seat, event)
+        ):
             yield public_event(event)
 
 
@@ -310,32 +322,62 @@ def event_page(con, room, seat, since, through, start_id):
     return batch, None
 
 
-def private_records(rid):
-    now = time.time()
-    bucket = _private[rid]
-    for key in [k for k, v in bucket.items() if v["expires"] <= now]:
-        del bucket[key]
-    return bucket
+def private_records(con, rid):
+    runtime = getattr(con, "runtime", None)
+    return runtime.records(rid) if runtime else {}
 
 
-def private_view(room, seat):
+def private_record(con, rid, record_id):
+    runtime = getattr(con, "runtime", None)
+    return runtime.record(rid, record_id) if runtime else None
+
+
+def update_private(con, rid, record_id, **changes):
+    con.runtime.update_record(rid, record_id, **changes)
+
+
+def private_receipt(con, rid, sid, client_id):
+    return con.runtime.receipt(rid, sid, client_id)
+
+
+def save_private_receipt(con, rid, sid, client_id, signature, result):
+    con.runtime.save_receipt(rid, sid, client_id, signature, result)
+
+
+def _can_view_private(room, seat, record):
+    ai = room["seats"].get(record["seat"])
+    return bool(
+        ai
+        and record["admin"] == ai["admin"]
+        and channel_access(room, seat, "terminal/" + ai["id"])
+        and (human(seat) or current_agent_work(ai, record))
+    )
+
+
+def private_audience(con, room, record_id):
+    record = private_record(con, room["id"], record_id)
+    if not record:
+        return set()
+    return {
+        seat["id"]
+        for seat in room["seats"].values()
+        if _can_view_private(room, seat, record)
+    }
+
+
+def private_view(con, room, seat):
     result = []
-    with _lock:
-        for record in private_records(room["id"]).values():
-            if not channel_access(room, seat, "terminal/" + record["seat"]):
-                continue
-            ai = target(room, record["seat"])
-            if record["admin"] != ai["admin"]:
-                continue
-            matches = current_agent_work(ai, record)
-            if not matches and not human(seat):
-                continue
-            item = {k: v for k, v in record.items() if not k.startswith("_")}
-            if not matches:
-                item["awaiting"] = False
-                if item["status"] == "pending":
-                    item["status"] = "cancelled"
-            result.append(item)
+    for record in private_records(con, room["id"]).values():
+        if record["_roomRevision"] > room["revision"] or not _can_view_private(
+            room, seat, record
+        ):
+            continue
+        item = {k: v for k, v in record.items() if not k.startswith("_")}
+        if not current_agent_work(room["seats"][record["seat"]], record):
+            item["awaiting"] = False
+            if item["status"] == "pending":
+                item["status"] = "cancelled"
+        result.append(item)
     return result
 
 
@@ -343,24 +385,26 @@ def current_agent_work(seat, record):
     return not seat.get("agentId") or record.get("_agentEpoch") == seat["agentEpoch"]
 
 
-def seen(room, seat):
-    with _lock:
-        _last_seen[(room["id"], seat["id"])] = time.monotonic()
+def seen(con, room, seat):
+    runtime = getattr(con, "runtime", None)
+    if runtime and not human(seat):
+        runtime.seen(room["id"], seat["id"])
 
 
-def recently_seen(room_id, seat_id):
-    with _lock:
-        return time.monotonic() - _last_seen.get((room_id, seat_id), -1000) <= 45
+def recently_seen(con, room_id, seat_id):
+    runtime = getattr(con, "runtime", None)
+    return bool(runtime and runtime.recently_seen(room_id, seat_id))
 
 
 def project(con, room, seat, since=None, with_events=True):
     seatlist = []
+    activities = None
     for member in room["seats"].values():
         item = dict(member)
         if (
             item["kind"] == "ai"
             and item["status"] not in ("handover", "waiting", "standby")
-            and not recently_seen(room["id"], item["id"])
+            and not recently_seen(con, room["id"], item["id"])
         ):
             item["status"] = "offline"
         elif item["kind"] == "ai" and item["status"] not in (
@@ -368,7 +412,9 @@ def project(con, room, seat, since=None, with_events=True):
             "handover",
             "standby",
         ):
-            item["status"] = scheduler.seat_activity(room, item["id"]) or item["status"]
+            if activities is None:
+                activities = scheduler.seat_activities(room)
+            item["status"] = activities.get(item["id"], item["status"])
         seatlist.append(item)
     return {
         "id": room["id"],
@@ -391,18 +437,14 @@ def project(con, room, seat, since=None, with_events=True):
             if channel_access(room, seat, "dm/" + t["id"])
         ],
         "drafts": scheduler.project(room, seat),
-        "controls": private_view(room, seat),
+        "controls": private_view(con, room, seat),
         "modules": list(room["modules"].values()) if can(seat, "modules") else [],
-        "npcAliases": [
-            entry["name"]
-            for entry in room["modules"].values()
-            if entry["kind"] in ("npc", "monster")
-        ]
-        if can(seat, "npc") or can(seat, "combat")
-        else [],
+        "npcAliases": npc_aliases(room) if can(seat, "npc") or can(seat, "combat") else [],
         "audio": room["audio"],
-        "game": game.project(room, seat),
-        "scenes": scenes.project(room, seat),
+        **cached_campaign_projection(
+            con, room, seat,
+            lambda: {"game": game.project(room, seat), "scenes": scenes.project(room, seat)},
+        ),
     }
 
 
@@ -437,6 +479,8 @@ class Commands:
         self.con, self.room, self.seat = con, room, seat
 
     def record(self, seat, channel, text, audience=None, identity=None, portrayal=None):
+        if channel.strip().startswith("terminal/"):
+            raise ValueError("终端消息不进入公共记录")
         event = {
             "channel": channel,
             "text": text,
@@ -455,12 +499,10 @@ class Commands:
         if hasattr(audience, "acl"):
             event["acl"] = audience.acl
         row = self.con.execute(
-            "INSERT INTO events(room,body) VALUES(?,?)", (self.room["id"], "{}")
-        )
-        event["id"] = row.lastrowid
-        self.con.execute(
-            "UPDATE events SET body=? WHERE id=?", (encode(event), event["id"])
-        )
+            "INSERT INTO events(room,revision,body) VALUES(?,?,?) RETURNING id",
+            (self.room["id"], event["revision"], encode(event)),
+        ).fetchone()
+        event["id"] = row["id"]
         return event
 
     def emit(self, text, audience=None):
@@ -480,14 +522,14 @@ class Commands:
                 "operation": "message",
                 "text": text,
                 "status": "message",
-                "expires": time.time() + 3600,
+                "expires": self.con.runtime.expires(3600),
                 "_agentEpoch": ai.get("agentEpoch"),
+                "_roomRevision": room["revision"] + 1,
             }
             item["speaker"] = seat["id"]
             item["name"] = seat["name"]
             item["awaiting"] = human(seat) and not room["settings"]["frozen"]
-            with _lock:
-                private_records(room["id"])[item["id"]] = item
+            self.con.runtime.add_record(room["id"], item)
             return {"id": item["id"]}
         audience = (
             None
@@ -502,36 +544,19 @@ class Commands:
             raise ValueError("请到场外频道继续交流")
         scheduler.check_chat(room, seat, channel, text)
         if channel == "ic" and portrayal is None:
-            g = game.project(room, seat)
-            proxy = g.get("proxy") or {}
-            unit = next(
-                (
-                    u
-                    for u in g["initiative"]
-                    if u["id"] == proxy.get("unit")
-                    and proxy.get("seat") == seat["id"]
-                    and not u.get("hidden")
-                ),
-                None,
-            )
-            card = next(
-                (
-                    c
-                    for c in g["cards"]
-                    if c.get("seat") == seat["id"] and not c.get("npc")
-                ),
-                None,
-            )
+            game_state = combat_state(room)
+            proxy = game_state.get("proxySpeaker")
+            if proxy and proxy["seat"] != seat["id"]:
+                proxy = None
+            host = can(seat, "combat")
             identity = identity or (
-                unit["name"]
-                if unit
+                proxy["name"]
+                if proxy
                 else "主持 · " + seat["name"]
-                if can(seat, "combat")
-                else (card or seat)["name"]
+                if host
+                else game_state.get("characterNames", {}).get(seat["id"], seat["name"])
             )
-            portrayal = (
-                "npc" if unit else "host" if can(seat, "combat") else "character"
-            )
+            portrayal = "npc" if proxy else "host" if host else "character"
         event = self.record(seat, channel, text, audience, identity, portrayal)
         named = named_seats(room, channel, text, mentions)
         eligible = {}
@@ -550,7 +575,7 @@ class Commands:
                 eligible[sid] = "direct"
             elif (
                 candidate.get("wake") == "free"
-                and room.get("game", {}).get("mode") != "combat"
+                and combat_state(room).get("mode") != "combat"
             ):
                 eligible[sid] = "free"
         scheduler.on_event(room, event, eligible)
@@ -670,31 +695,18 @@ class Commands:
             text = string(d.get("text"), "消息", 16000)
             identity = None
             portrayal = None
-            if ch == "ic":
-                projected = game.project(room, s)
-                alias = d.get("as")
-                if alias:
-                    options = (
-                        [
-                            m["name"]
-                            for m in room["modules"].values()
-                            if m["kind"] in ("npc", "monster")
-                        ]
-                        if can(s, "npc") or can(s, "combat")
-                        else []
-                    )
-                    if projected["mode"] == "combat":
-                        proxy = projected.get("proxy") or {}
-                        options = [
-                            u["name"]
-                            for u in projected["initiative"]
-                            if proxy.get("seat") == s["id"]
-                            and u["id"] == proxy.get("unit")
-                            and not u.get("hidden")
-                        ]
-                    allow(alias in options, "无权以该单位发言")
-                    identity = alias
-                    portrayal = "npc"
+            if ch == "ic" and (alias := d.get("as")):
+                game_state = combat_state(room)
+                options = []
+                if game_state.get("mode") == "combat":
+                    proxy = game_state.get("proxySpeaker")
+                    if proxy and proxy["seat"] == s["id"]:
+                        options = [proxy["name"]]
+                elif can(s, "npc") or can(s, "combat"):
+                    options = npc_aliases(room)
+                allow(alias in options, "无权以该单位发言")
+                identity = alias
+                portrayal = "npc"
             return {
                 "id": self.chat(
                     s, ch, text, d.get("mentions", []), identity, portrayal
@@ -724,12 +736,12 @@ class Commands:
         if op == "timeline.edit":
             allow(can(s, "chat"))
             row = con.execute(
-                "SELECT body FROM events WHERE id=? AND room=?",
+                "SELECT id,body FROM events WHERE id=? AND room=?",
                 (d.get("event"), room["id"]),
             ).fetchone()
             if not row:
                 raise LookupError("消息不存在")
-            event = json.loads(row[0])
+            event = event_from_row(row)
             allow(visible(room, s, event))
             con.execute(
                 "INSERT INTO corrections VALUES(?,?,?)",
@@ -752,7 +764,8 @@ class Commands:
                 )
             event.update(version=event["version"] + 1, revision=room["revision"] + 1)
             con.execute(
-                "UPDATE events SET body=? WHERE id=?", (encode(event), event["id"])
+                "UPDATE events SET revision=?,body=? WHERE id=?",
+                (event["revision"], encode(event), event["id"]),
             )
             scheduler.timeline_changed(room, event)
             return {}
@@ -786,9 +799,15 @@ class Commands:
                 room["settings"][key] = val
             if d.get("frozen"):
                 scheduler.freeze(room)
-                with _lock:
-                    for entry in private_records(room["id"]).values():
-                        entry["awaiting"] = False
+                for entry in private_records(con, room["id"]).values():
+                    if entry.get("awaiting") is not False:
+                        update_private(
+                            con,
+                            room["id"],
+                            entry["id"],
+                            awaiting=False,
+                            _roomRevision=room["revision"] + 1,
+                        )
             return {}
         if op in ("seat.add", "seat.update", "seat.key", "seat.pair"):
             return self.membership(op, d)
@@ -863,7 +882,7 @@ class Commands:
                     raise ValueError("音频过大或为空")
                 key = hashlib.sha256(body).hexdigest()
                 con.execute(
-                    "INSERT OR IGNORE INTO audio_assets VALUES(?,?,?,?)",
+                    "INSERT INTO audio_assets VALUES(?,?,?,?) ON CONFLICT(room,key) DO NOTHING",
                     (room["id"], key, header[5:-7], body),
                 )
                 track = f"/api/rooms/{room['id']}/audio/{key}"
@@ -926,11 +945,11 @@ class Commands:
                 "content": content,
                 "revision": d.get("revision", destination),
                 "status": "pending",
-                "expires": time.time() + 300,
+                "expires": con.runtime.expires(300),
                 "_agentEpoch": ai.get("agentEpoch"),
+                "_roomRevision": room["revision"] + 1,
             }
-            with _lock:
-                private_records(room["id"])[obj["id"]] = obj
+            con.runtime.add_record(room["id"], obj)
             return {"id": obj["id"]}
         raise ValueError("未知操作")
 

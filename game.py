@@ -51,6 +51,38 @@ def _state(room):
     )
 
 
+def hot_summary(state):
+    """Keep turn guards and chat identity independent of the full game payload."""
+    current = state.get("current")
+    proxy = state.get("proxy")
+    current_unit = proxy_speaker = None
+    for unit in state.get("initiative", []):
+        if unit["id"] == current and current_unit is None:
+            current_unit = {
+                "seat": unit.get("seat"),
+                "controller": unit.get("controller"),
+                "active": unit.get("active", True),
+                "hidden": unit.get("hidden", False),
+            }
+        if proxy and unit["id"] == proxy.get("unit") and not unit.get("hidden"):
+            proxy_speaker = {"seat": proxy.get("seat"), "name": unit["name"]}
+    character_names = {}
+    for card in state.get("cards", {}).values():
+        if not card.get("npc") and card.get("seat") is not None:
+            character_names.setdefault(card["seat"], card["name"])
+    return {
+        "mode": state.get("mode"),
+        "round": state.get("round"),
+        "current": current,
+        "ended": state.get("ended", False),
+        "reaction": copy.deepcopy(state.get("reaction")),
+        "collecting": state.get("collecting"),
+        "currentUnit": current_unit,
+        "proxySpeaker": proxy_speaker,
+        "characterNames": character_names,
+    }
+
+
 def _gm(seat, permission=None):
     return seat.get("role") == "kp" or (
         seat.get("role") == "assistant"
@@ -521,10 +553,11 @@ def _linked_units(game, card):
 
 
 def _hidden_card(game, card):
+    if not card.get("npc"):
+        return False
     units = _linked_units(game, card)
-    return card.get("npc") and (
-        any(u["hidden"] for u in units)
-        or (not card.get("public", False) and not any(not u["hidden"] for u in units))
+    return any(u["hidden"] for u in units) or (
+        not card.get("public", False) and not any(not u["hidden"] for u in units)
     )
 
 

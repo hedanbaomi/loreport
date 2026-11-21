@@ -22,6 +22,10 @@ def run():
     if mode not in modules:
         raise ValueError("BYOH_TABLE_MODE 仅支持 guided 或 open")
     names = {
+        "requirements.txt",
+        "async_http.py",
+        "runtime_bus.py",
+        "room_runtime.py",
         "admin.py",
         "agent_accounts.py",
         "server.py",
@@ -36,6 +40,10 @@ def run():
         "bridge/portable.py",
         "bridge/wake.py",
         "bridge/wake_transports.py",
+        "bridge/deepseek_qq.py",
+        "bridge/qq_install.py",
+        "integrations/deepseek_qq/host.mjs",
+        "integrations/deepseek_qq/qq-bridge.patch",
         "web/agent-setup.md",
         "integrations/mcp_stdio.py",
         "tests/__init__.py",
@@ -63,6 +71,10 @@ def run():
         output.mkdir()
         env = dict(
             os.environ, HF_HUB_DISABLE_IMPLICIT_TOKEN="1", PYTHONIOENCODING="utf-8"
+        )
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-r", "requirements.txt"],
+            cwd=source, env=env, check=True,
         )
         run = subprocess.run(
             [sys.executable, "-u", "-m", modules[mode], "--out", str(output)],

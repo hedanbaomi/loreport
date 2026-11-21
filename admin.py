@@ -27,9 +27,7 @@ from storage import (
 
 PAGE_SIZE = 25
 RESET_SECONDS = 30 * 60
-ROOM_ARCHIVED = (
-    "(sa.room IS NOT NULL OR COALESCE(json_extract(r.body,'$.archived'),0)=1)"
-)
+ROOM_ARCHIVED = "(sa.room IS NOT NULL OR r.archived=1)"
 
 
 def require_admin(user):
@@ -79,10 +77,8 @@ def _revoke_access(con, user_id):
     rows = con.execute(
         """
         DELETE FROM keys
-        WHERE EXISTS (
-            SELECT 1 FROM rooms r, json_each(r.body,'$.seats') s
-            WHERE r.id=keys.room AND s.key=keys.seat
-              AND (json_extract(s.value,'$.owner')=? OR json_extract(s.value,'$.admin')=?)
+        WHERE (room,seat) IN (
+            SELECT room,seat FROM room_seats WHERE owner=? OR admin=?
         )
         RETURNING room
         """,
@@ -174,7 +170,7 @@ def _claim_issuance(con, actor, request_id, operation, subject):
         raise ValueError("操作 ID 无效")
     signature = digest(encode((operation, subject)))
     created = con.execute(
-        "INSERT OR IGNORE INTO admin_issuances VALUES(?,?,?)",
+        "INSERT INTO admin_issuances VALUES(?,?,?) ON CONFLICT(actor_id,request_id) DO NOTHING",
         (actor["id"], request_id, signature),
     ).rowcount
     if created:
@@ -299,7 +295,7 @@ def _users(con, params):
         "FROM users WHERE (" + statuses[status] + ") AND (?='all' OR site_role=?) "
         "AND (name LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\')",
         (role, role, query, query),
-        "name COLLATE NOCASE,id",
+        "name,id",
         _user_item,
     )
 
@@ -307,14 +303,12 @@ def _users(con, params):
 _ROOM_SOURCE = """
     FROM rooms r
     LEFT JOIN site_archives sa ON sa.room=r.id
-    LEFT JOIN users u ON u.id=json_extract(r.body,'$.owner')
+    LEFT JOIN users u ON u.id=r.owner
 """
 _ROOM_FIELDS = (
     """
-    r.id, json_extract(r.body,'$.name') AS name,
-    COALESCE(json_extract(r.body,'$.kind'),'campaign') AS type,
-    COALESCE(u.name,'') AS ownerName,
-    (SELECT COUNT(*) FROM json_each(r.body,'$.seats')) AS seats,
+    r.id, r.name, r.kind AS type, COALESCE(u.name,'') AS ownerName,
+    r.seat_count AS seats,
     sa.room IS NOT NULL AS siteArchived,
     """
     + ROOM_ARCHIVED
@@ -349,7 +343,7 @@ def _rooms(con, params):
         + " WHERE "
         + status_filters[status]
         + """ AND (
-            json_extract(r.body,'$.name') LIKE ? ESCAPE '\\'
+            r.name LIKE ? ESCAPE '\\'
             OR r.id LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\'
         )""",
         (query, query, query),

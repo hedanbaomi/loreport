@@ -93,7 +93,7 @@ def public_agent(con, account):
     state, seat = _assignment(con, account)
     online = False
     if seat and seat["status"] not in ("standby", "offline"):
-        online = rooms.recently_seen(state["id"], seat["id"]) and bool(
+        online = rooms.recently_seen(con, state["id"], seat["id"]) and bool(
             con.execute(
                 "SELECT 1 FROM keys WHERE room=? AND seat=? AND type='agent_lease' AND expires>?",
                 (state["id"], seat["id"], time.time()),
@@ -126,16 +126,13 @@ def list_owned(con, owner):
         "legacy": [
             dict(row)
             for row in con.execute(
-                """SELECT r.id AS room,s.key AS seat,json_extract(s.value,'$.name') AS name,
-                          json_extract(r.body,'$.name') AS roomName
-                   FROM members m JOIN rooms r ON r.id=m.room,
-                        json_each(r.body,'$.seats') s
-                   WHERE m.user=? AND json_extract(s.value,'$.kind')='ai'
-                     AND json_extract(s.value,'$.owner')=m.user
-                     AND json_extract(s.value,'$.admin')=m.user
-                     AND NOT EXISTS (SELECT 1 FROM agent_seats a WHERE a.room=r.id AND a.seat=s.key)
+                """SELECT r.id AS room,s.seat,s.name,r.name AS roomName
+                   FROM room_seats s JOIN rooms r ON r.id=s.room
+                   JOIN members m ON m.room=s.room AND m.user=s.owner
+                   WHERE s.owner=? AND s.kind='ai' AND s.admin=s.owner
+                     AND NOT EXISTS (SELECT 1 FROM agent_seats a WHERE a.room=r.id AND a.seat=s.seat)
                      AND NOT EXISTS (SELECT 1 FROM site_archives sa WHERE sa.room=r.id)
-                   ORDER BY roomName,name,s.key""",
+                   ORDER BY roomName,s.name,s.seat""",
                 (owner,),
             )
         ],
@@ -497,7 +494,7 @@ def enter(con, account, data):
     seat["generation"] = seat.get("generation", 0) + 1
     seat["status"] = "online"
     lease = rooms.issue_key(con, state, seat, "agent_lease")
-    rooms.seen(state, seat)
+    rooms.seen(con, state, seat)
     save(con, state)
     return dict(binding, agentId=account["id"], lease=lease, state="ready"), {
         state["id"]

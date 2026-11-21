@@ -6,6 +6,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 FILES = (
+    "requirements.txt",
+    "async_http.py",
+    "runtime_bus.py",
+    "room_runtime.py",
     "admin.py",
     "agent_accounts.py",
     "server.py",
@@ -20,6 +24,10 @@ FILES = (
     "bridge/portable.py",
     "bridge/wake.py",
     "bridge/wake_transports.py",
+    "bridge/deepseek_qq.py",
+    "bridge/qq_install.py",
+    "integrations/deepseek_qq/host.mjs",
+    "integrations/deepseek_qq/qq-bridge.patch",
     "web/agent-setup.md",
     "integrations/mcp_stdio.py",
     "tests/acceptance_external.py",

@@ -6,6 +6,8 @@ import re
 import time
 import uuid
 
+from storage import combat_state
+
 
 JOB_TTL = 600
 MAX_INTENTS = 20
@@ -30,42 +32,31 @@ def _campaign_closed(room):
     return room.get("archived") or room.get("kind") == "lounge"
 
 
-def _turn_seat(room):
-    game = room.get("game", {})
+def _turn_seat(game):
     if game.get("mode") != "combat":
         return None
     if reaction := game.get("reaction"):
         return reaction["seat"]
-    unit = _current_unit(game)
+    unit = game.get("currentUnit") or {}
     if not game.get("ended") and unit.get("active", True):
         return unit.get("controller") or unit.get("seat")
     return None
 
 
-def _current_unit(game):
-    return next(
-        (
-            unit
-            for unit in game.get("initiative", [])
-            if unit["id"] == game.get("current")
-        ),
-        {},
-    )
-
-
-def _out_of_turn(room, seat):
+def _out_of_turn(game, seat):
     return (
         seat.get("kind") == "ai"
         and seat.get("role") == "pl"
-        and room.get("game", {}).get("mode") == "combat"
-        and _turn_seat(room) != seat["id"]
+        and game.get("mode") == "combat"
+        and _turn_seat(game) != seat["id"]
     )
 
 
 def check_chat(room, seat, channel, text):
     if (
         channel == "ic"
-        and _out_of_turn(room, seat)
+        and seat.get("kind") == "ai"
+        and _out_of_turn(combat_state(room), seat)
         and not _ASIDE.fullmatch(text.strip())
     ):
         raise PermissionError("请等主持人点名或轮到你行动")
@@ -74,12 +65,11 @@ def check_chat(room, seat, channel, text):
 def check_intent(room, seat, op, data):
     if _campaign_closed(room) and _campaign_intent(op):
         raise PermissionError("当前只开放场外交流和档案查阅")
-    if not _out_of_turn(room, seat):
+    game = combat_state(room)
+    if not _out_of_turn(game, seat):
         return
     initiative = (
-        op == "game.roll"
-        and data.get("initiative") is True
-        and room["game"].get("collecting")
+        op == "game.roll" and data.get("initiative") is True and game.get("collecting")
     )
     if (
         op in ("game.roll", "game.contest", "game.end_turn", "scene.move")
@@ -89,7 +79,7 @@ def check_intent(room, seat, op, data):
 
 
 def _turn(room):
-    game = room.get("game", {})
+    game = combat_state(room)
     if game.get("mode") != "combat":
         return None
     return [
@@ -134,7 +124,7 @@ def _valid(room, work, seat):
     if work["channel"] != "ic" or seat.get("role") != "pl":
         return True
     turn = _turn(room)
-    return not _out_of_turn(room, seat) and work.get("turn", turn) == turn
+    return not _out_of_turn(combat_state(room), seat) and work.get("turn", turn) == turn
 
 
 def _clean(room):
@@ -210,6 +200,13 @@ def seat_activity(room, seat_id):
     if any(job["seat"] == seat_id for job in state["jobs"].values()):
         return "thinking"
     return None
+
+
+def seat_activities(room):
+    state = _clean(room)
+    activities = {job["seat"]: "thinking" for job in state["jobs"].values()}
+    activities.update({draft["seat"]: "draft" for draft in state["drafts"].values()})
+    return activities
 
 
 def busy(room, seat_id):
@@ -380,7 +377,7 @@ def wake_turn(room, actor, seat_id, event):
 
     if (
         not rooms.can(actor, "combat")
-        or _turn_seat(room) != seat_id
+        or _turn_seat(combat_state(room)) != seat_id
         or event.get("channel") != "ic"
         or event.get("seat") != actor["id"]
     ):
@@ -391,8 +388,8 @@ def wake_turn(room, actor, seat_id, event):
 def wake_referee(room, actor, seat_id, event):
     import room as rooms
 
-    game = room.get("game", {})
-    unit = _current_unit(game)
+    game = combat_state(room)
+    unit = game.get("currentUnit")
     referee = room["seats"].get(seat_id)
     if (
         game.get("mode") != "combat"
@@ -453,13 +450,15 @@ def jobs(room, seat_id):
     seat = room["seats"].get(seat_id)
     if not seat or _closed(room) or not accepts_jobs(seat):
         return []
+    game = combat_state(room)
+    current_unit = game.get("currentUnit") or {}
     public_player_turn = (
         seat.get("role") == "pl"
         and seat.get("status") in ("online", "idle", "thinking")
         and seat.get("wake") != "manual"
         and not _campaign_closed(room)
-        and _turn_seat(room) == seat_id
-        and not _current_unit(room["game"]).get("hidden")
+        and _turn_seat(game) == seat_id
+        and not current_unit.get("hidden")
     )
     return [
         {
@@ -519,8 +518,8 @@ def defer_end_turn(room, seat, job_id, data):
 
     _, job = _job(room, seat, job_id)
     check_intent(room, seat, "game.end_turn", data)
-    game = room.get("game", {})
-    unit = _current_unit(game)
+    game = combat_state(room)
+    unit = game.get("currentUnit")
     if game.get("mode") != "combat" or not unit or game.get("ended"):
         raise ValueError("当前没有可结束的行动")
     if seat.get("role") == "observer" or (

@@ -161,5 +161,14 @@ if __name__ == "__main__":
     p.add_argument("--minutes", type=float, default=1)
     p.add_argument("--rooms", type=int, default=10)
     p.add_argument("--seats", type=int, default=6)
+    p.add_argument(
+        "--mixed", action="store_true", help="run the isolated mixed workload"
+    )
+    p.add_argument("--seconds", type=int, default=20, help="mixed workload duration")
     args = p.parse_args()
-    run(args.minutes, args.rooms, args.seats)
+    if args.mixed:
+        from room_load_mixed import run_mixed
+
+        run_mixed(args.seconds, args.rooms, args.seats)
+    else:
+        run(args.minutes, args.rooms, args.seats)

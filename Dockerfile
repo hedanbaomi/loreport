@@ -2,7 +2,7 @@ FROM python:3.13-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 byoh && mkdir /app/data && chown byoh /app/data
-COPY server.py admin.py agent_accounts.py room.py storage.py scheduler.py game.py scenes.py ./
+COPY server.py async_http.py runtime_bus.py room_runtime.py admin.py agent_accounts.py room.py storage.py scheduler.py game.py scenes.py ./
 COPY web ./web
 COPY bridge/__init__.py bridge/client.py bridge/agent_setup.py bridge/portable.py bridge/wake.py bridge/wake_transports.py bridge/deepseek_qq.py bridge/qq_install.py ./bridge/
 COPY integrations/mcp_stdio.py ./integrations/

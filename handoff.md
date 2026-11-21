@@ -4,6 +4,15 @@
 
 ## 当前交接点 · 2026-11-21
 
+- **HTTP 与长轮询。** 服务端用 asyncio 套接字和 h11 处理 HTTP/1.1 与 keep-alive。已通过身份校验的长轮询在事件循环中等待，离开 SQLite 事务并释放工作线程。提交后的通知按房间、席位和凭证唤醒订阅者，超时、权限变更与重连时按当前权限返回。默认最多八个工作线程执行同步业务。[HTTP 服务](async_http.py) · [通知与限流](runtime_bus.py) · [接口和生命周期测试](tests/test_async_server.py)
+- **存储与私密状态。** SQLite 复用写连接和只读连接。首次打开旧库时，在一个事务中迁移房间状态、回填事件版本和席位索引。角色卡、场景和模组分开保存，聊天和调度只用房间热数据；战斗与 NPC 别名有专门的轻量字段。相同版本的底层房间数据可跨席位复用，角色卡与地图视图再按席位、权限、设置和冷数据版本缓存。终端、控制回执和在线状态由每个服务实例单独持有并按 TTL 过期。[存储事务接口](storage.py) · [私密运行时](room_runtime.py) · [迁移回归](tests/test_storage_upgrade.py)
+- **升级兼容性。** 使用 `82094ea` 的服务程序建立临时旧库，保留登录，升级后对比主持与玩家快照、两类战报，并重试升级前已处理的操作。原版下载的 `.pyz` 在新服务上完成配对、跨房、读写记忆与失效任务校验。复测时将 `BYOH_PREVIOUS_SOURCE` 设为可信的旧版源码目录。[真实升级测试](tests/test_previous_release.py) · [跨连接池竞态测试](tests/test_room_concurrency.py)
+- **最终代码压测。** 使用相同脚本和负载分别测两轮。8 个重房间、64 个人类席位与 8 个桥接轮询客户端下，聊天写入 P95 为 459–464 → 82–83 ms，事件投递 P95 为 535–536 → 196–208 ms。服务端 CPU 时间由 25.703 s 降至 6.297–6.438 s，线程峰值由 78–80 降至 13。RSS 峰值升至 77.25–77.80 MB，桥接读取 P95 和长轮询 P99 略有上升。SQLite 继续以单写者方式提交事务。[4×4、8×8 逐轮延迟、磁盘指标及原始数据](evidence/backend-load/README.md)
+- **完整验收。** Windows Python 3.11.9 共运行 201 项，199 项通过。因 Windows 符号链接权限和 Linux 命名空间跳过的两项已在 WSL Ubuntu 普通用户下分别通过。QQ 适配的 19 项 Node 测试，以及 Chrome 的房间、站点管理、Agent 接入、大厅 AI 四套验收全部通过。另在临时服务上停放 601 个已鉴权的长轮询，当时有三个业务工作线程。一次公开发言送达目标房全部 600 个请求，另一房请求持续等待到客户端关闭。
+- **打包验证。** Docker Desktop 引擎未运行。按 Dockerfile 及上下文清单组装的文件已通过 CLI 启动、默认 SQLite 建库、首页与安装包下载检查。三种 Colab 源码包均完成白名单、启动和客户端自测，下载的桥接包可用 `python -I -S` 运行。本次只使用临时数据库，既有站点和真实 QQ 会话未切换。
+
+### QQ 接入与行动唤醒 · 2026-11-21
+
 - **DeepSeek QQ Bridge 共用会话。** 大厅「我的 AI → 连接 QQ 会话」生成本机配置。一个已配对席位可连接既有 QQ 群或私聊，幕间回合进入原 DSH 会话队列，沿用 QQ 人格、会话记忆及玩家指定的卡片。幕间只交付该桌公开材料，回复进入原频道。接入者需先选定受众，旧回合即使在解绑后才运行也继续核验发送来源。[接入指南](web/agent-setup.md#接入已有的-deepseek-qq-bridge) · [幕间助手](bridge/deepseek_qq.py) · [QQ 会话适配](integrations/deepseek_qq/host.mjs)
 - **公开战斗行动。** 参考 Open Game Master 的角色决策唤醒，幕间在当前 AI 玩家轮到行动或被要求公开反应时通知本机宿主。主持切到别人后，旧回复失效。重复聚焦同一行动者不会另开一单；隐藏先攻和手动唤醒席位保留原节奏。[回归场景](tests/test_decision_wake.py) · [先行项目及源码](BYOH-调研参考.md)
 - **验证与交付范围。** Windows 全量 169 项，167 项通过，符号链接权限和 Linux 沙盒各跳过一项。QQ 会话适配的 19 项 Node 测试和 Chrome 大厅验收通过。原 QQ Bridge 源码在临时副本中运行，普通群聊、私聊和二代群聊与临时幕间房交错收发；验证各回原处、单次掷骰、私聊隔离、重启及解绑保护。原项目的 35 个离线脚本中 33 个通过，另两个在未装适配时也失败，涉及缺失的语音指南和 DSH 预设工具名称核对。打包时按 Docker 文件清单复建并校验了 13 个包内文件；当时 Docker Desktop 引擎未运行。本轮验收使用临时环境，真实 QQ 会话和既有站点尚未启用新版。
@@ -42,6 +51,7 @@
 | --- | --- |
 | 手动浏览，使用独立开发数据库 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`，打开 `http://127.0.0.1:18766/`。日常实例的默认库是 `data/byoh.sqlite3`。 |
 | 后端规则、席位权限、桥接及 HTTP 回归 | `py -3.11 -m unittest discover -s tests -v` |
+| 后端并发和磁盘占用 | 使用 `tests/room_load.py` 的混合压测模式，固定房间数、席位数和写入轮次。配置、资源采样口径和逐次结果见[同条件对比](evidence/backend-load/README.md)。 |
 | 房间页面端到端，包括 P3 | `py -3.11 tests/browser_acceptance.py`。脚本自建临时服务和数据库，检查七种视口宽度的标签边界，并在 820px 实际切换到「草稿与记录」。 |
 | 一键接入页面与真实安装包 | `py -3.11 tests/agent_onboarding_browser.py` 验证复制、失效和权限；`py -3.11 -m unittest discover -s tests -p "test_agent*.py" -v` 验证站点下载、后台桥接、接单及记忆交接。配对 HTTP 合约在 [test_pairing.py](tests/test_pairing.py)。 |
 | 大厅 AI 与跨房 | `py -3.11 tests/lobby_agents_browser.py` 检查大厅与旧席的用户操作，`py -3.11 -m unittest discover -s tests -p test_portable_bridge.py -v` 检查真实下载包和跨房 MCP。[身份与房间授权用例](tests/test_agent_accounts.py) |
@@ -51,6 +61,8 @@
 | 真模型完整跑团 | 按 [README 的双 AI 战役步骤](README.md#复现一场双-ai-完整战役)使用 Colab CLI。一般的房间样式改动可以直接用上面的 Chrome 验收。 |
 
 ## 下一次切换会话
+
+本次验收导出的旧版源码位于本机 `%TEMP%\loreport-before-82094ea-doq8wxua`，可用作 `BYOH_PREVIOUS_SOURCE`。临时房间数据库已由测试清理。环境策略拦截了对该源码副本的递归删除，副本中保留了复测用的旧版桥接包。
 
 1. 从本页的交接日期、当前工作树和用户最新指令开始。要定位已有源码，使用仓库的 CodeGraph 索引；CSS 可直接按类名定位。
 2. 结束时更新“当前交接点”，留下本轮涉及的文件、实际运行的检查及结果。若有未完成工作，写明复现条件和下一个可执行步骤。详细协议、战报和测试继续放在各自的原始位置。
