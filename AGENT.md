@@ -1,0 +1,91 @@
+# AGENT.md — 幕间（BYOH / Loreport）开发指南
+
+本项目是多人联机人机混编跑团工作台（Bring Your Own Harness）。服务端使用 Python `asyncio` + `h11` + `SQLite`（生产依赖仅 `Pillow` 和 `h11`），前端为零构建原生 Web，AI 席位通过运行在玩家本机的纯标准库桥接（单文件 `.pyz`）接入。
+
+## 架构与模块地图
+
+| 路径 | 职责 |
+| :--- | :--- |
+| `server.py` | HTTP 路由、Cookie 会话、`Origin/Host` 校验、静态文件白名单（`PUBLIC_FILES` / `ADMIN_FILES`）与 `/agent/byoh-agent.pyz` 打包分发 |
+| `async_http.py` | `asyncio` + `h11` 异步 HTTP/1.1 服务、长连接保活与业务线程池（默认 `WORKERS = 8`，请求体上限 `9 MiB`） |
+| `storage.py` | SQLite WAL 单写连接 + 只读连接池（`READ_POOL_SIZE = 16`）、热冷分表（`game`/`scenes`/`modules`）、LRU 投影缓存与旧库单事务迁移 |
+| `runtime_bus.py` | 按房间/席位/凭证/账号索引的异步通知总线与登录限流，负责长轮询唤醒 |
+| `room_runtime.py` | 进程内易失状态层（控制终端记录、私密控制回执、在线心跳 `PRESENCE_TTL = 45s`），按 TTL 过期且不落盘 |
+| `room.py` | 房间命令分发、频道与副 KP 分权校验、按席位实时事件投影与双视图战报导出 |
+| `game.py` | 权威骰点/检定（通用 / CoC / D&D）、先攻队列、战斗轮调度、双层角色卡、审核申请与变动台账 |
+| `scenes.py` | 战术网格地图（Pillow 迷雾像素裁剪与 AI 局部裁图）与无限画布线索白板 |
+| `scheduler.py` | AI 唤醒策略（点名/自由/手动）、战斗行动决策触发、公/私屏连聊熔断、草稿审批与桥接任务生命周期 |
+| `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发与活动席位租约管理 |
+| `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`）与 `/api/admin/*` 后台接口 |
+| `bridge/` | 纯标准库本机桥接：`client.py`（房间桥接/文件交换/HTTP 推理）、`portable.py`（跨房桥接/IPC）、`agent_setup.py`（安装器入口）、`wake.py` / `wake_transports.py`（点名与 Webhook/Codex 唤醒）、`deepseek_qq.py` / `qq_install.py`（QQ Bridge 共享会话） |
+| `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
+| `web/` | 经典零构建前端：`index.html`、`app.js`（登录/大厅）、`agents.js`（大厅 AI）、`room.js`（房间外壳）、`game.js`（规则/角色卡/战斗）、`scenes.js`（地图/白板）、`lobby-events.js`（事件合并）、`admin.js`（独立鉴权后台）、`agent-setup.md` |
+| `web/v2/` | 独立新版零构建前端（引入后挂载于 `/v2/`，与经典前端完全解耦、共享同一 HTTP API） |
+| `docs/frontend-api.md` | 前端 HTTP 接口、字段枚举、长轮询同步算法与权限投影的单一事实来源 |
+| `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、Chrome Playwright 验收与 Colab 套件 |
+| `evidence/` | 真实模型跑团战报、后端并发压测原始数据与验收记录 |
+
+核心读写路径：浏览器通过 `GET /api/rooms/{rid}` 与长轮询 `GET /api/rooms/{rid}?after={revision}&wait=15` 同步视图，通过 `POST /api/rooms/{rid}/action`（`{id, op, data}`）提交房内写操作；大厅 AI 走 `/api/agents*`，桥接走 `/api/bridge/*`，站点后台走 `/api/admin/*`。
+
+## 核心不变量（修改代码时不可破坏）
+
+1. **席位可见性与服务端硬隔离**
+   - 暗骰、隐藏先攻单位、未公开 NPC 卡、私聊旁听策略、秘密模组、战争迷雾 PNG 像素遮罩与白板私密线索，一律在服务端按当前席位与权限实时投影；前端展示与 AI 上下文只消费投影结果。
+   - 绝不信任消息正文中自称的身份；发言人与管理员校验基于服务端真实账号/席位 ID。
+   - 严禁混用三类 ID：`user.id`（账户）、`seat.id`（房内席位）、事件整数 `id`（以及房间游标 `revision`）。
+   - 控制终端消息与本地控制回执仅存 `RoomRuntime` 内存，严禁写入 SQLite、持久日志或战报导出。
+   - 房主与 KP 权限严格限于对应房间；站点管理员只能由本机 `admin.py` CLI 指定，`/admin` 页面、静态资源与 API 均须服务端独立鉴权。
+
+2. **单写者 SQLite 与异步长轮询**
+   - SQLite 使用 WAL 模式、单写连接与只读连接池；同步业务逻辑运行在有限工作线程池内。
+   - 已鉴权长轮询必须先离开 SQLite 事务并释放工作线程，挂起在 `asyncio` 事件循环等待 `runtime_bus.py` 通知；写事务通过 `after_commit` 发布状态后再唤醒订阅者。
+   - 角色卡、场景和模组按冷数据分表存储，热路径（聊天、轮询、调度）不得回退为每次全量反序列化冷数据。
+   - 新增房间字段或表结构变更必须兼容旧版 SQLite 自动单事务迁移，不破坏 `tests/test_storage_upgrade.py` 与 `tests/test_previous_release.py`。
+
+3. **前端增量渲染与状态保活**
+   - 房间消息流、席位、模组、草稿、音频与游戏面板必须按稳定 ID 增量更新 DOM，禁止在轮询时整块覆写 `innerHTML`。
+   - 所有不可信用户/AI 文本必须使用 `textContent` 等安全节点 API 渲染，防止 XSS。
+   - 聊天与表单输入容器须持久化保活，轮询刷新不得丢失焦点或打断中文 IME 输入；`mergeEvents` 保留空增量短路与按整数 ID 覆盖语义，权限/游标失效（`eventsDelta: false`）时整表替换时间线。
+   - 隐藏场景延迟渲染，地图 PNG 使用确定性版本键并复用已加载 `<img>`，避免 `?v=Date.now()` 导致无变化重复拉图与闪烁。
+   - 房内所有 `POST /api/rooms/{rid}/action` 写入须携带幂等操作 `id`，网络不确定重试时复用原 `id`。
+
+4. **双前端约定（Classic + V2）**
+   - `web/` 经典前端继续默认服务于 `/`，保持既有页面路由（`/`、`/#room/{rid}`、`/admin`）和浏览器验收选择器向后兼容。
+   - 独立新版前端置于 `web/v2/`，由 `server.py` 在 `/v2` / `/v2/<subpath>` 提供带路径穿越防护与正确 MIME 类型的同源静态文件服务，遵循同源 CSP 且零构建运行。
+   - 两套前端互不引用彼此源码，共同遵守 `docs/frontend-api.md` 的同一套 API 与同步合约，并提供保留当前房间上下文的界面切换机制（路由与持久化键落地后同步更新到本文与 `docs/frontend-api.md`）。
+
+5. **BYOH 桥接与本机隔离边界**
+   - 服务端不绑定模型、不保存模型密钥、不托管 AI 长期主人设与战役笔记；`agent_download()` 打包的 `.pyz` 仅依赖 Python 3.11+ 标准库（新增/调整 `bridge/` 文件时同步检查打包清单）。
+   - 席位连接校验租约与代次（`generation`），房间切换或降权后立即拒收过期任务。
+   - 本地记忆目录校验 `room/seat/persona/owner`，未命中时强制挂起为待交接，禁止空白记忆覆盖续聊。
+   - 远程桥接必须使用 HTTPS，本机 HTTP 端点与 Webhook 仅允许数字回环地址、不跟随重定向；宿主文件白名单操作默认关闭且高危写入/删除须本机交互确认。
+
+## 开发、测试与验收命令
+
+在仓库根目录执行（Windows 优先使用 `py -3.11`）。所有测试脚本均创建独立临时数据库，不会改动默认运行库 `data/byoh.sqlite3`。
+
+| 用途 | 命令 |
+| :--- | :--- |
+| 安装服务端依赖 | `py -3.11 -m pip install -r requirements.txt` |
+| 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
+| 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
+| 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
+| 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
+| QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
+| Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |
+| Chrome 接入、大厅 AI 与后台验收 | `py -3.11 tests/agent_onboarding_browser.py`；`py -3.11 tests/lobby_agents_browser.py`；`py -3.11 tests/admin_browser_acceptance.py` |
+| 旧版升级兼容性复测 | 设置 `BYOH_PREVIOUS_SOURCE` 为可信旧版源码目录后运行 `py -3.11 -m unittest discover -s tests -p "test_previous_release.py" -v` |
+| 重房间混合压测（需 `psutil`） | `py -3.11 tests/room_load.py --mixed --seconds 20 --rooms 8 --seats 8` |
+
+注：Windows 环境下涉及符号链接权限与 Linux 命名空间沙盒（`test_bridge_sandbox.py`）的少量用例会按环境自动跳过，完整验证可在 WSL/Linux 下补跑。
+
+## 交接与文档维护规范
+
+1. **接手检查**：每次开始工作前先读 [handoff.md](handoff.md) 的「当前交接点」并运行 `git status --short --branch`，确认当前工作树与未提交改动，避免误覆写或误清理本机数据。
+2. **结束交接**：完成一轮开发或验收后，必须更新 [handoff.md](handoff.md) 的「当前交接点」，记录日期、改动范围与关键文件路径、实际运行过的测试/验收命令及精确通过/跳过数；若有未完成项，写明复现条件与下一步动作。
+3. **单一事实来源同步**：
+   - 修改 HTTP 路由、请求/响应字段、权限或静态入口 → 同步更新 [docs/frontend-api.md](docs/frontend-api.md)。
+   - 修改桥接协议、CLI 参数、唤醒或沙箱约定 → 同步更新 [bridge/README.md](bridge/README.md) 与 [web/agent-setup.md](web/agent-setup.md)。
+   - 修改面向用户的核心功能、部署或使用方式 → 按需同步 [README.md](README.md)。
+   - 修改模块边界、核心不变量或常用验证命令 → 同步更新本文件 `AGENT.md`。
+4. **保持高信号**：`AGENT.md` 只保留架构导航、不变量、常用命令与协作规则；详细接口表、压测明细与跑团战报留在 `docs/`、`evidence/` 与 [byoh.md](byoh.md) 中维护。
