@@ -1,6 +1,14 @@
 import { api, requestJson } from "/v2/js/api.js";
 import { el, uid, toast, closeModal } from "/v2/js/dom.js";
-import { ROLE_LABELS, getRulesetMeta } from "/v2/js/contract.js";
+import {
+  ROLE_LABELS,
+  buildUiUrl,
+  getRulesetMeta,
+  handleUiQueryOverride,
+  parseRoomIdFromLocation,
+  setUiVersionPref,
+  switchToUI,
+} from "/v2/js/contract.js";
 import { mountLobbyAgents } from "/agents.js";
 import { openRoom } from "./room.js";
 
@@ -15,6 +23,28 @@ document.querySelector(".skip-link").addEventListener("click", (event) => {
 });
 const classicLink = document.querySelector("#classic-link");
 const studioLink = document.querySelector("#studio-link");
+const v3Link = document.querySelector("#v3-link");
+for (const link of [classicLink, studioLink, v3Link]) {
+  link?.addEventListener("click", (event) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const target = link.dataset.uiVersion;
+    if (target === "v3") {
+      setUiVersionPref("v3");
+      return;
+    }
+    switchToUI(target);
+  });
+}
 const accounts =
   typeof BroadcastChannel === "function"
     ? new BroadcastChannel("loreport-account")
@@ -377,10 +407,10 @@ async function route() {
   root.replaceChildren(
     el("p", { class: "loading", role: "status" }, "正在打开跑团桌…"),
   );
-  const roomId = /^#room\/([a-f0-9]+)$/.exec(location.hash)?.[1];
-  const hash = roomId ? "#room/" + roomId : "";
-  classicLink.href = "/?ui=classic" + hash;
-  studioLink.href = "/v2/" + hash;
+  const roomId = parseRoomIdFromLocation();
+  if (classicLink) classicLink.href = buildUiUrl("classic", roomId);
+  if (studioLink) studioLink.href = buildUiUrl("v2", roomId);
+  if (v3Link) v3Link.href = buildUiUrl("v3", roomId);
   try {
     const session = await api.getMe();
     if (!current()) return;
@@ -406,19 +436,21 @@ async function route() {
   }
 }
 
-window.addEventListener("hashchange", route);
-window.addEventListener("pagehide", () => {
-  ++epoch;
-  dispose?.();
-  dispose = null;
-  closeModal();
-  root.replaceChildren();
-  document.querySelector("#toast-layer").replaceChildren();
-});
-window.addEventListener("pageshow", (e) => {
-  if (e.persisted) void route();
-});
-accounts?.addEventListener("message", (event) => {
-  if (event.data === "change") void route();
-});
-void route();
+if (!handleUiQueryOverride("v3")) {
+  window.addEventListener("hashchange", route);
+  window.addEventListener("pagehide", () => {
+    ++epoch;
+    dispose?.();
+    dispose = null;
+    closeModal();
+    root.replaceChildren();
+    document.querySelector("#toast-layer").replaceChildren();
+  });
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) void route();
+  });
+  accounts?.addEventListener("message", (event) => {
+    if (event.data === "change") void route();
+  });
+  void route();
+}

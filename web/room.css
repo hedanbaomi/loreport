@@ -135,14 +135,44 @@
   color: #8f432c;
 }
 
-.room-switch-v2 {
-  border-color: color-mix(in srgb, var(--room-accent) 42%, var(--room-line)) !important;
-  color: var(--room-accent-active) !important;
+.room-ui-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--room-line);
+  border-radius: 9999px;
+  background: var(--room-card);
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
-.room-switch-v2:hover {
-  background: var(--c-primary-soft, rgba(204, 120, 92, 0.12)) !important;
-  border-color: var(--room-accent) !important;
+.room-ui-switcher-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border-radius: 9999px;
+  color: var(--room-muted);
+  font-family: var(--room-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.room-ui-switcher-item:hover {
+  color: var(--room-ink);
+  background: rgba(20, 20, 19, 0.05);
+}
+
+.room-ui-switcher-item.active,
+.room-ui-switcher-item[aria-current="page"] {
+  background: var(--c-surface-elevated, #ffffff);
+  color: var(--room-accent-active);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
 }
 
 .room-eyebrow {
@@ -1668,6 +1698,11 @@
   .room-header-actions .room-icon-button {
     padding: 6px 8px !important;
     font-size: 11px !important;
+  }
+
+  .room-ui-switcher-item {
+    padding: 3px 6px;
+    font-size: 11px;
   }
 }
 

@@ -576,8 +576,16 @@ label span {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 48px clamp(24px, 6vw, 88px) 32px;
+  padding: 24px clamp(24px, 6vw, 88px) 32px;
   background: var(--c-canvas);
+}
+
+.auth-topbar {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-bottom: 16px;
 }
 
 .auth-inner {
@@ -765,29 +773,42 @@ label span {
   background: var(--c-surface-dark-elevated);
 }
 
-.ui-switch-button {
+.ui-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
+  gap: 2px;
+  padding: 3px;
   border: 1px solid var(--c-hairline);
-  border-radius: var(--r-md);
-  background: var(--c-surface-elevated);
-  color: var(--c-ink);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.ui-switch-button:hover {
+  border-radius: var(--r-pill);
   background: var(--c-surface-card);
-  border-color: var(--c-primary);
-  color: var(--c-primary-active);
+  flex-shrink: 0;
 }
 
-.ui-switch-short {
-  display: none;
+.ui-switcher-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  color: var(--c-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.ui-switcher-item:hover {
+  color: var(--c-ink);
+  background: rgba(20, 20, 19, 0.05);
+}
+
+.ui-switcher-item.active,
+.ui-switcher-item[aria-current="page"] {
+  background: var(--c-surface-elevated);
+  color: var(--c-primary-active);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
 }
 
 .header-account .text-button {
@@ -1432,7 +1453,7 @@ label span {
   }
 
   .auth-panel {
-    padding: 36px 24px 32px;
+    padding: 20px 24px 32px;
   }
 
   .lobby-content {
@@ -1504,17 +1525,13 @@ label span {
     display: none;
   }
 
-  .ui-switch-button {
-    padding: 4px 8px;
+  .ui-switcher {
+    padding: 2px;
+  }
+
+  .ui-switcher-item {
+    padding: 3px 7px;
     font-size: 11px;
-  }
-
-  .ui-switch-full {
-    display: none;
-  }
-
-  .ui-switch-short {
-    display: inline;
   }
 
   .lobby-admin-link {

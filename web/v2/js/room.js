@@ -6,6 +6,7 @@ import { RoomPoller, api } from "./api.js";
 import {
   ROLE_LABELS,
   applyTheme,
+  createUiSwitcher,
   getRulesetMeta,
   getStoredTheme,
   getTabsForRuleset,
@@ -13,7 +14,6 @@ import {
   isSeatOnline,
   isSeatThinking,
   normalizeRuleset,
-  switchToClassicUI,
 } from "./contract.js";
 import { createCombatPanel } from "./combat-panel.js";
 import { createDicePanel } from "./dice-panel.js";
@@ -79,12 +79,7 @@ export function mountRoomView(root, { roomId, user, onLeave, onAuthInvalid }) {
     },
   }, theme === "dark" ? "☀" : "☾");
 
-  const switchClassicBtn = el("button", {
-    type: "button",
-    class: "ui-switch-btn",
-    "data-testid": "ui-switch-classic",
-    onClick: () => switchToClassicUI(roomId),
-  }, "⇄ 切回经典界面");
+  const uiSwitcher = createUiSwitcher("v2", { roomId });
 
   function setMobileDrawer(next) {
     mobileDrawer = mobileDrawer === next ? null : next;
@@ -121,7 +116,7 @@ export function mountRoomView(root, { roomId, user, onLeave, onAuthInvalid }) {
         onClick: () => setMobileDrawer("right"),
       }, "工具栏"),
       themeBtn,
-      switchClassicBtn
+      uiSwitcher
     )
   );
 

@@ -37,6 +37,11 @@ def acceptance(base, browser, screenshots=None):
         for tab in (page, mobile):
             tab.goto(base + "v3/")
             expect(tab.get_by_role("button", name="登录入席")).to_be_visible()
+            expect(tab.locator(".masthead").get_by_test_id("ui-switcher")).to_be_visible()
+            expect(tab.get_by_test_id("ui-switch-v3")).to_have_attribute("aria-current", "page")
+            expect(tab.get_by_test_id("ui-switch-classic")).to_be_visible()
+            expect(tab.get_by_test_id("ui-switch-v2")).to_be_visible()
+            expect(tab.locator("#desk a[href^='/v3']")).to_have_count(0)
             tab.locator(".island-art").evaluate("img => img.decode()")
             tab.evaluate("document.fonts.ready")
             tab.get_by_role("button", name="查看系缆栈桥").click()
@@ -73,6 +78,9 @@ def acceptance(base, browser, screenshots=None):
         room_hash = page.evaluate("location.hash")
         assert page.locator("#studio-link").get_attribute("href").endswith(room_hash)
         assert page.locator("#classic-link").get_attribute("href").endswith(room_hash)
+        assert page.locator("#v3-link").get_attribute("href").endswith(room_hash)
+        expect(page.get_by_test_id("ui-switch-v3")).to_have_attribute("aria-current", "page")
+        expect(page.locator("#desk a[href^='/v3']")).to_have_count(0)
 
         register(mobile, "记录员")
         mobile.get_by_role("button", name="凭邀请入席").click()
@@ -125,8 +133,28 @@ def acceptance(base, browser, screenshots=None):
         page.get_by_test_id("composer-send").click()
         expect(page.get_by_test_id("main-timeline")).to_contain_text("私聊记录")
         assert page.get_by_label("当前频道").input_value().startswith("dm/")
+        for width in (320, 820, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"V3 room overflow at {width}px"
+        # Exercise top-bar 3-way switcher V3 -> V2 -> Classic -> V3 preserving room hash
+        page.get_by_test_id("ui-switch-v2").click()
+        page.wait_for_function("() => location.pathname === '/v2/'")
+        expect(page.get_by_test_id("room-shell")).to_be_visible()
+        assert page.evaluate("location.hash") == room_hash
+        expect(page.get_by_test_id("ui-switch-v2")).to_have_attribute("aria-current", "page")
+        page.get_by_test_id("ui-switch-classic").click()
+        page.wait_for_function("() => location.pathname === '/'")
+        expect(page.locator("[data-room-name]")).to_have_text("潮汐档案")
+        assert page.evaluate("location.hash") == room_hash
+        expect(page.get_by_test_id("ui-switch-classic")).to_have_attribute("aria-current", "page")
+        page.get_by_test_id("ui-switch-v3").click()
+        page.wait_for_function("() => location.pathname === '/v3/'")
+        expect(page.get_by_role("heading", name="潮汐档案")).to_be_visible()
+        assert page.evaluate("location.hash") == room_hash
+        expect(page.get_by_test_id("ui-switch-v3")).to_have_attribute("aria-current", "page")
         page.get_by_role("link", name="← 战役目录").click()
         expect(page.get_by_role("link", name="潮汐档案", exact=False)).to_be_visible()
+        expect(page.locator("#desk a[href^='/v3']")).to_have_count(0)
         page.get_by_label("筛选战役状态").select_option("archived")
         expect(page.get_by_text("此筛选下没有战役。")).to_be_visible()
         page.get_by_label("筛选战役状态").select_option("active")

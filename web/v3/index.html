@@ -22,7 +22,11 @@
   <header class="masthead nav">
     <a class="skip-link" href="#desk">跳至主内容</a>
     <a class="imprint" href="/v3/" aria-label="幕间跑团桌首页"><img src="/loreport-icon.svg" width="32" height="32" alt=""><span lang="en">Loreport</span></a>
-    <nav aria-label="界面切换"><a id="classic-link" href="/?ui=classic">经典版</a><a id="studio-link" href="/v2/">Studio V2</a></nav>
+    <nav class="ui-switcher" aria-label="界面切换" data-testid="ui-switcher">
+      <a id="classic-link" class="ui-switcher-item" href="/?ui=classic" data-ui-version="classic" data-testid="ui-switch-classic" title="经典界面">经典版</a>
+      <a id="studio-link" class="ui-switcher-item" href="/v2/" data-ui-version="v2" data-testid="ui-switch-v2" title="Studio V2 工坊">V2</a>
+      <a id="v3-link" class="ui-switcher-item active" href="/v3/" data-ui-version="v3" data-testid="ui-switch-v3" aria-current="page" title="幕间跑团桌 V3">V3</a>
+    </nav>
   </header>
   <main id="desk" tabindex="-1"><p role="status">正在打开跑团桌…</p></main>
   <div id="toast-layer" class="toast-layer" aria-live="polite"></div>

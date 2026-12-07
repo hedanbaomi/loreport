@@ -4,7 +4,9 @@
 
 ## 当前交接点 · 2026-12-07
 
-本轮在 `503c94e` 基础上交付面向人类账号与受指派辅助 Agent 的纯 Python 3.11 标准库 CLI。工作树新增 `loreport_cli/`、[CLI 手册](docs/cli.md) 和[端到端回归](tests/test_cli.py)，并更新 README 和 AGENT.md 的入口。本轮服务端、前端、数据库模式和 AI 桥接协议的改动数均为 0。
+- **顶栏三端版本切换统一。** 在 `a949c25` 之上将经典版（`/`）、Studio V2（`/v2/`）与 V3（`/v3/`）的认证页、大厅顶栏与房间顶栏统一为紧凑三向切换器（`[data-testid="ui-switcher"]`，支持 `classic`/`v2`/`v3`、`aria-current="page"`、`loreport_ui_version` 与 `?ui=classic|v2|v3`，切房保留 `#room/<rid>`；空白浏览器默认仍进经典版），移除认证页与大厅底部的 `/v3/` 链接，并同步更新[接口手册](docs/frontend-api.md)。`node --check` 7/7 通过，8 套 Chrome Playwright 端到端验收（`browser_acceptance.py`、`frontend_render_acceptance.py`、`v2_browser_acceptance.py`、`v2_review_acceptance.py`、`v3_browser_acceptance.py`、`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`admin_browser_acceptance.py`）8/8 通过（320–1440px 零横向溢出）。
+
+此前 `a949c25`（基于 `503c94e`）交付面向人类账号与受指派辅助 Agent 的纯 Python 3.11 标准库 CLI，新增 `loreport_cli/`、[CLI 手册](docs/cli.md) 和[端到端回归](tests/test_cli.py)，并更新 README 和 AGENT.md 的入口（该提交中服务端、前端、数据库模式和 AI 桥接协议改动数均为 0）。
 
 - **操作入口。** `python -m loreport_cli ops --json` 列出 85 条命令和 58 个房内动作。测试逐项比对房间、游戏和场景分发代码。快捷命令和通用 `action` 共享幂等 ID 与敏感写入确认。认证、房间、席位、AI、草稿、战斗、角色卡、模组、地图、音频及私密终端均使用人类 HTTP 接口。
 - **凭证与数据范围。** 会话按 profile、服务器 origin 与账号隔离，拒绝明文远程地址和重定向。服务端吊销会话后下次请求返回退出码 3。私密终端按请求 ID、席位、发起者和操作匹配回执。凭证与导出范围经过独立只读复核。

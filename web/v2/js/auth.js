@@ -3,7 +3,7 @@
  */
 
 import { api } from "./api.js";
-import { applyTheme, getStoredTheme, switchToClassicUI } from "./contract.js";
+import { applyTheme, createUiSwitcher, getStoredTheme } from "./contract.js";
 import { clear, el, toast } from "./dom.js";
 
 export function mountAuthView(root, { settings, onAuthenticated }) {
@@ -26,12 +26,7 @@ export function mountAuthView(root, { settings, onAuthenticated }) {
     },
   }, theme === "dark" ? "☀ 日间羊皮" : "☾ 夜幕工坊");
 
-  const switchClassicBtn = el("button", {
-    type: "button",
-    class: "ui-switch-btn",
-    "data-testid": "ui-switch-classic",
-    onClick: () => switchToClassicUI(null),
-  }, "⇄ 切回经典界面");
+  const uiSwitcher = createUiSwitcher("v2");
 
   const topbar = el(
     "header",
@@ -47,7 +42,7 @@ export function mountAuthView(root, { settings, onAuthenticated }) {
         el("span", { class: "brand-tag" }, "Studio V2")
       )
     ),
-    el("div", { class: "topbar-right" }, themeBtn, switchClassicBtn)
+    el("div", { class: "topbar-right" }, themeBtn, uiSwitcher)
   );
 
   const errorBox = el("div", { class: "banner-alert error", hidden: true });
@@ -193,8 +188,7 @@ export function mountAuthView(root, { settings, onAuthenticated }) {
   });
 
   const tabsRow = el("div", { class: "auth-tabs" }, tabLogin, canRegister ? tabRegister : null, tabReset);
-  const authCard = el("section", { class: "auth-card" }, tabsRow, errorBox, formBody,
-    el("a", {href:"/v3/" + window.location.hash}, "打开幕间跑团桌 ↗"));
+  const authCard = el("section", { class: "auth-card" }, tabsRow, errorBox, formBody);
   renderFormFields();
 
   const editorial = el(

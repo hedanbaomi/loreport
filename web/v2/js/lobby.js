@@ -8,10 +8,10 @@ import {
   ROLE_LABELS,
   applyTheme,
   buildCreateRoomPayload,
+  createUiSwitcher,
   getRulesetMeta,
   getStoredTheme,
   normalizeRuleset,
-  switchToClassicUI,
 } from "./contract.js";
 import {
   buildSetupInstructions,
@@ -46,12 +46,7 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
     },
   }, theme === "dark" ? "☀ 日间" : "☾ 夜幕");
 
-  const switchClassicBtn = el("button", {
-    type: "button",
-    class: "ui-switch-btn",
-    "data-testid": "ui-switch-classic",
-    onClick: () => switchToClassicUI(null),
-  }, "⇄ 切回经典界面");
+  const uiSwitcher = createUiSwitcher("v2");
 
   const navCampaignsBtn = el("button", {
     type: "button",
@@ -117,7 +112,7 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
       "div",
       { class: "topbar-right" },
       themeBtn,
-      switchClassicBtn,
+      uiSwitcher,
       el(
         "div",
         { class: "user-chip" },
@@ -746,7 +741,6 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
     } else {
       renderCampaignsTab();
     }
-    mainContainer.append(el("a", {href:"/v3/"}, "打开幕间跑团桌 ↗"));
   }
 
   renderMain();

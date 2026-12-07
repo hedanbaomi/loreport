@@ -77,12 +77,26 @@ def run_acceptance(base_url: str) -> None:
             # 1. Verify /v2 redirect -> /v2/ and Auth view loads cleanly
             page.goto(f"{base_url}/v2", wait_until="networkidle")
             assert page.url.rstrip("/").endswith("/v2"), f"Unexpected URL: {page.url}"
+            assert page.locator(".topbar").get_by_test_id("ui-switcher").is_visible()
+            assert page.get_by_test_id("ui-switch-v2").get_attribute("aria-current") == "page"
+            assert page.get_by_test_id("ui-switch-classic").is_visible()
+            assert page.get_by_test_id("ui-switch-v3").is_visible()
+            assert page.locator(".auth-card a[href^='/v3']").count() == 0
+            for width in (320, 820, 1440):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), f"V2 auth overflow at {width}px"
             page.get_by_test_id("auth-tab-register").click()
             page.get_by_test_id("auth-name").fill("v2_kp")
             page.get_by_test_id("auth-password").fill("Pass123456!")
             page.get_by_test_id("auth-submit").click()
             page.get_by_test_id("lobby-username").wait_for(timeout=10000)
             assert page.get_by_test_id("lobby-username").text_content() == "v2_kp"
+            assert page.locator(".topbar").get_by_test_id("ui-switcher").is_visible()
+            assert page.get_by_test_id("ui-switch-v2").get_attribute("aria-current") == "page"
+            assert page.locator(".lobby-main a[href^='/v3']").count() == 0
+            for width in (320, 820, 1440):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), f"V2 lobby overflow at {width}px"
 
             # Verify reload keeps session
             page.reload(wait_until="networkidle")
@@ -312,17 +326,49 @@ def run_acceptance(base_url: str) -> None:
             page.get_by_test_id("composer-mode-ic").click()
             assert composer.input_value() == "未发送的场内草稿，轮询不可清空"
 
-            # 7. Seamless V2 -> Classic Frontend Switcher preserving room hash & localStorage
+            # 7. Seamless 3-way Top-Bar Switcher (V2 <-> V3 <-> Classic) preserving room hash & localStorage
+            assert page.locator(".topbar").get_by_test_id("ui-switcher").is_visible()
+            assert page.get_by_test_id("ui-switch-v2").get_attribute("aria-current") == "page"
+            for width in (320, 820, 1440):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth"), f"V2 room overflow at {width}px"
+
+            # V2 -> V3
+            page.get_by_test_id("ui-switch-v3").click()
+            page.wait_for_function("() => window.location.pathname === '/v3/'", timeout=10000)
+            page.get_by_test_id("main-timeline").wait_for(timeout=10000)
+            assert page.evaluate("() => window.location.hash") == coc_room_hash
+            assert page.evaluate("() => window.localStorage.getItem('loreport_ui_version')") == "v3"
+            assert page.get_by_test_id("ui-switch-v3").get_attribute("aria-current") == "page"
+            assert "阿卡姆雾夜" in (page.locator("#desk").text_content() or "")
+
+            # V3 -> Classic
             page.get_by_test_id("ui-switch-classic").click()
-            page.wait_for_function(
-                "() => window.location.pathname === '/'",
-                timeout=10000,
-            )
+            page.wait_for_function("() => window.location.pathname === '/'", timeout=10000)
+            page.locator("[data-room-name]").wait_for(timeout=10000)
             assert page.evaluate("() => window.location.hash") == coc_room_hash
             assert page.evaluate("() => window.localStorage.getItem('loreport_ui_version')") == "classic"
+            assert page.get_by_test_id("ui-switch-classic").get_attribute("aria-current") == "page"
+            assert (page.locator("[data-room-name]").text_content() or "").strip() == "阿卡姆雾夜"
 
-            # Verify ?ui=v2 persists v2 and opens the room in V2
-            page.goto(f"{base_url}/v2/?ui=v2{coc_room_hash}", wait_until="domcontentloaded")
+            # Classic -> V2
+            page.get_by_test_id("ui-switch-v2").click()
+            page.wait_for_function("() => window.location.pathname === '/v2/'", timeout=10000)
+            page.get_by_test_id("room-shell").wait_for(timeout=10000)
+            assert page.evaluate("() => window.location.hash") == coc_room_hash
+            assert page.evaluate("() => window.localStorage.getItem('loreport_ui_version')") == "v2"
+            assert page.get_by_test_id("ui-switch-v2").get_attribute("aria-current") == "page"
+
+            # Verify ?ui=v3 on /v2/ redirects to /v3/#room/<rid>
+            page.goto(f"{base_url}/v2/?ui=v3{coc_room_hash}", wait_until="domcontentloaded")
+            page.wait_for_function("() => window.location.pathname === '/v3/'", timeout=10000)
+            page.get_by_test_id("main-timeline").wait_for(timeout=10000)
+            assert page.evaluate("() => window.location.hash") == coc_room_hash
+            assert page.evaluate("() => window.localStorage.getItem('loreport_ui_version')") == "v3"
+
+            # Verify ?ui=v2 on /v3/ redirects back to /v2/#room/<rid>
+            page.goto(f"{base_url}/v3/?ui=v2{coc_room_hash}", wait_until="domcontentloaded")
+            page.wait_for_function("() => window.location.pathname === '/v2/'", timeout=10000)
             page.get_by_test_id("room-shell").wait_for(timeout=10000)
             assert page.evaluate("() => window.localStorage.getItem('loreport_ui_version')") == "v2"
             assert page.evaluate("() => window.location.hash") == coc_room_hash
@@ -330,6 +376,7 @@ def run_acceptance(base_url: str) -> None:
             # Verify ?ui=classic on /v2/ redirects back to /#room/<rid>
             page.goto(f"{base_url}/v2/?ui=classic{coc_room_hash}", wait_until="domcontentloaded")
             page.wait_for_function("() => window.location.pathname === '/'", timeout=10000)
+            page.locator("[data-room-name]").wait_for(timeout=10000)
             assert page.evaluate("() => window.location.hash") == coc_room_hash
             assert page.evaluate("() => window.localStorage.getItem('loreport_ui_version')") == "classic"
 

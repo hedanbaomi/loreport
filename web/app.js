@@ -46,23 +46,68 @@ const RULESET_META = {
 
 function readUiPref() {
   try {
-    return localStorage.getItem(UI_VERSION_KEY);
+    const value = String(localStorage.getItem(UI_VERSION_KEY) || "")
+      .trim()
+      .toLowerCase();
+    return value === "classic" || value === "v2" || value === "v3"
+      ? value
+      : null;
   } catch {
     return null;
   }
 }
 
 function writeUiPref(version) {
+  const normalized =
+    version === "v2" || version === "v3" ? version : "classic";
   try {
-    localStorage.setItem(UI_VERSION_KEY, version);
+    localStorage.setItem(UI_VERSION_KEY, normalized);
   } catch {
     /* Storage may be unavailable in restricted contexts. */
   }
 }
 
-function switchToV2() {
-  writeUiPref("v2");
-  location.assign(`/v2/${location.hash}`);
+function buildUiUrl(target, roomId = null) {
+  const hash = roomId
+    ? `#room/${encodeURIComponent(roomId)}`
+    : location.hash || "";
+  if (target === "v2") return `/v2/${hash}`;
+  if (target === "v3") return `/v3/${hash}`;
+  return `/?ui=classic${hash}`;
+}
+
+function switchUi(target, roomId = null) {
+  const normalized = target === "v2" || target === "v3" ? target : "classic";
+  writeUiPref(normalized);
+  if (normalized === "classic") return;
+  location.assign(buildUiUrl(normalized, roomId));
+}
+
+function switchToV2(roomId = null) {
+  switchUi("v2", roomId);
+}
+
+function renderUiSwitcherHtml() {
+  return `<nav class="ui-switcher" aria-label="界面切换" data-testid="ui-switcher"><a class="ui-switcher-item active" href="${escapeHTML(buildUiUrl("classic"))}" data-ui-version="classic" data-testid="ui-switch-classic" aria-current="page" title="经典界面">经典版</a><a class="ui-switcher-item" href="${escapeHTML(buildUiUrl("v2"))}" data-ui-version="v2" data-testid="ui-switch-v2" title="Studio V2 工坊">V2</a><a class="ui-switcher-item" href="${escapeHTML(buildUiUrl("v3"))}" data-ui-version="v3" data-testid="ui-switch-v3" title="幕间跑团桌 V3">V3</a></nav>`;
+}
+
+function bindUiSwitcher(rootEl) {
+  rootEl?.querySelectorAll("[data-ui-version]").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      switchUi(link.dataset.uiVersion);
+    });
+  });
 }
 
 function checkUiRedirect() {
@@ -80,9 +125,14 @@ function checkUiRedirect() {
     );
     return false;
   }
-  if (override === "v2" || readUiPref() === "v2") {
-    writeUiPref("v2");
-    location.replace(`/v2/${location.hash}`);
+  if (override === "v2" || override === "v3") {
+    writeUiPref(override);
+    location.replace(buildUiUrl(override));
+    return true;
+  }
+  const pref = readUiPref();
+  if (pref === "v2" || pref === "v3") {
+    location.replace(buildUiUrl(pref));
     return true;
   }
   return false;
@@ -279,12 +329,13 @@ function renderAuth(mode = "login") {
       <div class="cover-foot"><span>你的线上跑团与协作叙事空间</span><span aria-hidden="true">✳</span></div>
     </section>
     <section class="auth-panel">
+      <div class="auth-topbar">${renderUiSwitcherHtml()}</div>
       <div class="auth-inner"><div class="auth-heading"><p class="section-note">欢迎来到${name}</p><h2>${resetting ? "重置密码" : registering ? "创建账号" : "回到故事里"}</h2><p>${resetting ? "输入站点管理员私下交给你的重置凭证，然后设置新密码。" : registering ? "取一个名字，准备好你的第一场冒险。" : "登录后继续你的冒险，或开启一场新故事。"}</p></div>
       <div class="auth-tabs" role="tablist" aria-label="账号操作"><button type="button" role="tab" aria-selected="${mode === "login"}" data-mode="login">登录</button>${registrationsOpen ? `<button type="button" role="tab" aria-selected="${registering}" data-mode="register">注册</button>` : ""}${resetting ? '<button type="button" role="tab" aria-selected="true" data-mode="reset">重置密码</button>' : ""}</div>
       <form id="auth-form">${resetting ? '<label>重置凭证<input name="token" type="password" autocomplete="off" required maxlength="200" placeholder="粘贴一次性凭证"></label>' : '<label>名字<input name="name" autocomplete="username" required maxlength="80" placeholder="你的名字"></label>'}<label>${resetting ? "新密码" : "密码"}<input name="password" type="password" autocomplete="${mode === "login" ? "current-password" : "new-password"}" ${resetting ? 'minlength="8" maxlength="256"' : ""} required placeholder="${resetting ? "8 至 256 个字符" : "输入密码"}"></label><p class="form-error" role="alert"></p><button class="primary" type="submit">${resetting ? "保存新密码" : registering ? "创建账号" : "登录"} <span aria-hidden="true">↗</span></button></form>
       <p class="auth-switch">${resetting || registering ? '<button type="button" data-mode="login">返回登录</button>' : `${registrationsOpen ? '还没有账号？ <button type="button" data-mode="register">创建一个</button>' : "本站已暂停注册。"} <button class="reset-link" type="button" data-mode="reset">使用重置凭证</button>`}</p></div>
-      <p class="auth-bottom"><a href="/v3/">打开幕间跑团桌 ↗</a></p>
     </section></main>`;
+  bindUiSwitcher(app);
   app
     .querySelectorAll("[data-mode]")
     .forEach((button) =>
@@ -351,19 +402,19 @@ function renderLobby() {
     session.user.isAdmin === true
       ? '<a class="lobby-admin-link" href="/admin">站点管理 <span aria-hidden="true">↗</span></a>'
       : "";
-  app.innerHTML = `<div class="lobby-shell"><header class="lobby-header"><a class="lobby-wordmark" href="#" aria-label="站点首页">${brandMark}<span class="lobby-site-name">${name} <small>BYOH</small></span></a><div class="header-account"><span class="account-name">${escapeHTML(session.user.name)}</span><button id="switch-v2" class="ui-switch-button" type="button" data-action="switch-v2" aria-label="体验新版界面"><span class="ui-switch-full">体验新版界面</span><span class="ui-switch-short" aria-hidden="true">新版</span><span aria-hidden="true">↗</span></button>${adminLink}<button id="logout" class="text-button">退出登录</button></div></header>
+  app.innerHTML = `<div class="lobby-shell"><header class="lobby-header"><a class="lobby-wordmark" href="#" aria-label="站点首页">${brandMark}<span class="lobby-site-name">${name} <small>BYOH</small></span></a><div class="header-account"><span class="account-name">${escapeHTML(session.user.name)}</span>${renderUiSwitcherHtml()}${adminLink}<button id="logout" class="text-button">退出登录</button></div></header>
     <main class="lobby-main"><section class="lobby-intro"><div><p class="section-note">你的故事，从这里继续</p><h1>欢迎回来，${escapeHTML(session.user.name)}。</h1><p>召集同伴，打开一张桌子。接下来的故事，由你们来写。</p><button id="lounge" class="lounge-entry" type="button">去团友闲聊 <span aria-hidden="true">↗</span></button></div><div class="intro-stamp" aria-hidden="true"><div class="intro-stamp-mark">✳</div><span>${name}</span><small>STORIES BEGIN HERE<br>HUMAN + AI TABLETOP</small></div></section>
     <div class="lobby-content"><div class="lobby-tables"><section class="lobby-agents" aria-labelledby="lobby-agents-title"></section><section class="rooms-section"><div class="section-heading"><div><p class="section-note">STORY TABLES</p><h2>我的房间 <span>${rooms.length}</span></h2></div><button class="refresh-button" id="refresh">刷新列表 <span aria-hidden="true">↻</span></button></div>
       <div class="room-list">${rooms.length ? rooms.map((item) => `<button class="room-row" data-room="${escapeHTML(item.id)}"><span class="room-symbol" aria-hidden="true">✳</span><span class="room-detail"><span class="room-title-line"><strong>${escapeHTML(item.name || "未命名房间")}</strong>${rulesetBadgeHtml(item)}</span><small>${escapeHTML(roomKind(item))} · ${escapeHTML(roleLabel(item.role))} · ${escapeHTML(seatsLabel(item.seats))}</small></span><span class="room-date">${escapeHTML(dateLabel(item.updated))}</span><span class="room-arrow" aria-hidden="true">↗</span></button>`).join("") : `<div class="empty-rooms"><span aria-hidden="true">✳</span><h3>这里还没有故事</h3><p>创建一个房间，或用邀请信息加入同伴。</p></div>`}</div>
     </section></div><aside class="lobby-actions"><section class="action-block"><p class="section-note">开启一场故事</p><h2>创建房间</h2><p>开团前先确认规则，桌面功能会按所选规则精简。</p><form id="create-form"><label>房间名称<input name="name" required maxlength="80" placeholder="例如：雾中的旅人"></label><label>规则系统<select name="ruleset" required><option value="coc">CoC（克苏鲁的呼唤）</option><option value="dnd">D&amp;D（龙与地下城）</option><option value="custom" selected>自定义（完整功能）</option></select></label><p class="ruleset-preview" data-ruleset-hint>${escapeHTML(RULESET_META.custom.hint)}</p><label>规则名称 <span>选填</span><input name="rule" maxlength="48" placeholder="${escapeHTML(RULESET_META.custom.placeholder)}"></label><button class="primary" type="submit">创建房间 <span aria-hidden="true">↗</span></button></form></section>
-      <section class="join-block"><h2>收到邀请了？</h2><p>输入邀请信息，加入同伴的房间。</p><form id="join-form"><label class="sr-only" for="invite">邀请信息</label><input id="invite" name="invite" required placeholder="输入邀请信息"><button type="submit">加入房间 <span aria-hidden="true">↗</span></button></form></section></aside></div></main><footer class="lobby-footer"><span>${name} · BYOH</span><a href="/v3/">幕间跑团桌 ↗</a></footer></div>`;
+      <section class="join-block"><h2>收到邀请了？</h2><p>输入邀请信息，加入同伴的房间。</p><form id="join-form"><label class="sr-only" for="invite">邀请信息</label><input id="invite" name="invite" required placeholder="输入邀请信息"><button type="submit">加入房间 <span aria-hidden="true">↗</span></button></form></section></aside></div></main><footer class="lobby-footer"><span>${name} · BYOH</span></footer></div>`;
   mountAgents();
   function mountAgents() {
     destroyLobbyAgents = mountLobbyAgents(app.querySelector(".lobby-agents"), {
       api, actionId, rooms, esc: escapeHTML, notify,
     });
   }
-  app.querySelector("#switch-v2")?.addEventListener("click", switchToV2);
+  bindUiSwitcher(app);
   const createRulesetSelect = app.querySelector('#create-form [name="ruleset"]');
   const createRuleInput = app.querySelector('#create-form [name="rule"]');
   const createRulesetHint = app.querySelector("[data-ruleset-hint]");
@@ -499,7 +550,8 @@ async function enterRoom(id) {
       leave: () => {
         location.hash = "";
       },
-      switchToV2,
+      switchUi: (target) => switchUi(target, id),
+      switchToV2: () => switchUi("v2", id),
       assetUrl: (path) => path,
     });
     // The cache belongs to this mount only. A full projection is authoritative,
