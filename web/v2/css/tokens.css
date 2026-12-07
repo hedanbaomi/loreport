@@ -1,0 +1,183 @@
+/* ==========================================================================
+   Loreport V2 — Nocturnal Atelier & Warm Parchment Design Tokens
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Atmospheric obsidian-slate surfaces */
+  --bg-canvas: #0d1016;
+  --bg-canvas-glow: radial-gradient(ellipse 80% 50% at 15% -10%, rgba(217, 166, 92, 0.08), transparent 60%),
+                    radial-gradient(ellipse 70% 45% at 85% 0%, rgba(78, 168, 138, 0.06), transparent 55%);
+  --bg-surface: #141822;
+  --bg-surface-elevated: #1a202d;
+  --bg-surface-card: #1e2534;
+  --bg-surface-hover: #252d3f;
+  --bg-surface-active: #2a3448;
+  --bg-input: #10141d;
+  --bg-overlay: rgba(7, 9, 14, 0.72);
+
+  /* Warm ivory hairlines */
+  --border-subtle: rgba(232, 214, 184, 0.09);
+  --border-default: rgba(232, 214, 184, 0.15);
+  --border-strong: rgba(232, 214, 184, 0.26);
+  --border-focus: rgba(217, 166, 92, 0.62);
+
+  /* Reading-first typography inks */
+  --ink-primary: #efe9dc;
+  --ink-secondary: #b4ab9c;
+  --ink-muted: #7f786c;
+  --ink-inverse: #14110c;
+
+  /* Signature Brass / Amber brand accent */
+  --accent: #d9a65c;
+  --accent-strong: #e8bc79;
+  --accent-soft: rgba(217, 166, 92, 0.15);
+  --accent-border: rgba(217, 166, 92, 0.38);
+
+  /* Ruleset accents */
+  --rule-coc: #4eb596;
+  --rule-coc-soft: rgba(78, 181, 150, 0.15);
+  --rule-coc-border: rgba(78, 181, 150, 0.38);
+
+  --rule-dnd: #de6b58;
+  --rule-dnd-soft: rgba(222, 107, 88, 0.16);
+  --rule-dnd-border: rgba(222, 107, 88, 0.38);
+
+  --rule-custom: #9a8ee6;
+  --rule-custom-soft: rgba(154, 142, 230, 0.16);
+  --rule-custom-border: rgba(154, 142, 230, 0.38);
+
+  /* Semantic channel & status tones */
+  --channel-ic: #d9a65c;
+  --channel-ooc: #6cb4d9;
+  --channel-ooc-soft: rgba(108, 180, 217, 0.14);
+  --channel-dm: #c28ad6;
+  --channel-dm-soft: rgba(194, 138, 214, 0.15);
+  --channel-terminal: #6cd6a0;
+  --channel-system: #9fa8bd;
+
+  --status-ok: #5bc286;
+  --status-ok-soft: rgba(91, 194, 134, 0.16);
+  --status-warn: #e6b155;
+  --status-warn-soft: rgba(230, 177, 85, 0.16);
+  --status-danger: #e26767;
+  --status-danger-soft: rgba(226, 103, 103, 0.16);
+
+  /* Active room ruleset accent (overridden via data-ruleset) */
+  --room-accent: var(--accent);
+  --room-accent-soft: var(--accent-soft);
+  --room-accent-border: var(--accent-border);
+
+  /* Scrollbars */
+  --scroll-track: rgba(255, 255, 255, 0.03);
+  --scroll-thumb: rgba(217, 196, 165, 0.24);
+  --scroll-thumb-hover: rgba(217, 166, 92, 0.56);
+
+  /* Elevation shadows */
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.26);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.54);
+  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--accent-border);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #f3ede0;
+  --bg-canvas-glow: radial-gradient(ellipse 80% 50% at 15% -10%, rgba(180, 118, 42, 0.08), transparent 60%),
+                    radial-gradient(ellipse 70% 45% at 85% 0%, rgba(45, 132, 106, 0.06), transparent 55%);
+  --bg-surface: #fbf7ee;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-card: #f6efe2;
+  --bg-surface-hover: #ece3d2;
+  --bg-surface-active: #e4d8c2;
+  --bg-input: #ffffff;
+  --bg-overlay: rgba(29, 23, 16, 0.45);
+
+  --border-subtle: rgba(74, 58, 36, 0.10);
+  --border-default: rgba(74, 58, 36, 0.18);
+  --border-strong: rgba(74, 58, 36, 0.30);
+  --border-focus: rgba(169, 107, 35, 0.65);
+
+  --ink-primary: #241e16;
+  --ink-secondary: #5c5243;
+  --ink-muted: #847867;
+  --ink-inverse: #fdfaf3;
+
+  --accent: #a86b24;
+  --accent-strong: #8d5718;
+  --accent-soft: rgba(168, 107, 36, 0.12);
+  --accent-border: rgba(168, 107, 36, 0.35);
+
+  --rule-coc: #1f8266;
+  --rule-coc-soft: rgba(31, 130, 102, 0.12);
+  --rule-coc-border: rgba(31, 130, 102, 0.34);
+
+  --rule-dnd: #b84232;
+  --rule-dnd-soft: rgba(184, 66, 50, 0.12);
+  --rule-dnd-border: rgba(184, 66, 50, 0.34);
+
+  --rule-custom: #6455b8;
+  --rule-custom-soft: rgba(100, 85, 184, 0.12);
+  --rule-custom-border: rgba(100, 85, 184, 0.34);
+
+  --channel-ic: #a86b24;
+  --channel-ooc: #29749c;
+  --channel-ooc-soft: rgba(41, 116, 156, 0.12);
+  --channel-dm: #8747a1;
+  --channel-dm-soft: rgba(135, 71, 161, 0.12);
+  --channel-terminal: #238354;
+  --channel-system: #616a7d;
+
+  --status-ok: #25874f;
+  --status-ok-soft: rgba(37, 135, 79, 0.12);
+  --status-warn: #b37717;
+  --status-warn-soft: rgba(179, 119, 23, 0.13);
+  --status-danger: #c03d3d;
+  --status-danger-soft: rgba(192, 61, 61, 0.12);
+
+  --scroll-track: rgba(74, 58, 36, 0.05);
+  --scroll-thumb: rgba(92, 74, 48, 0.28);
+  --scroll-thumb-hover: rgba(168, 107, 36, 0.56);
+
+  --shadow-sm: 0 2px 6px rgba(45, 34, 18, 0.08);
+  --shadow-md: 0 8px 24px rgba(45, 34, 18, 0.12);
+  --shadow-lg: 0 18px 48px rgba(45, 34, 18, 0.20);
+  --shadow-float: 0 8px 24px rgba(45, 34, 18, 0.18), 0 0 0 1px var(--accent-border);
+}
+
+[data-ruleset="coc"] {
+  --room-accent: var(--rule-coc);
+  --room-accent-soft: var(--rule-coc-soft);
+  --room-accent-border: var(--rule-coc-border);
+}
+
+[data-ruleset="dnd"] {
+  --room-accent: var(--rule-dnd);
+  --room-accent-soft: var(--rule-dnd-soft);
+  --room-accent-border: var(--rule-dnd-border);
+}
+
+[data-ruleset="custom"] {
+  --room-accent: var(--rule-custom);
+  --room-accent-soft: var(--rule-custom-soft);
+  --room-accent-border: var(--rule-custom-border);
+}
+
+:root {
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", "Georgia", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --topbar-height: 54px;
+  --transition-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --transition-med: 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
