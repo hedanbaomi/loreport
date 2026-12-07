@@ -11,6 +11,7 @@
 | `storage.py` | SQLite WAL 单写连接 + 只读连接池（`READ_POOL_SIZE = 16`）、热冷分表（`game`/`scenes`/`modules`）、LRU 投影缓存与旧库单事务迁移 |
 | `runtime_bus.py` | 按房间/席位/凭证/账号索引的异步通知总线与登录限流，负责长轮询唤醒 |
 | `room_runtime.py` | 进程内易失状态层（控制终端记录、私密控制回执、在线心跳 `PRESENCE_TTL = 45s`），按 TTL 过期且不落盘 |
+| `loreport_cli/` | 人类 Cookie 会话的标准库客户端。入口 `python -m loreport_cli`，房内写入与确认统一走 `Context.action`，读取本席投影生成记录和战报。 |
 | `room.py` | 房间命令分发、规则类型规范化（`ruleset`: `coc`/`dnd`/`custom`）、频道与副 KP 分权校验、按席位实时事件投影与双视图战报导出 |
 | `game.py` | 权威骰点/检定（通用 / CoC / D&D）、先攻队列、战斗轮调度、双层角色卡、审核申请与变动台账 |
 | `scenes.py` | 战术网格地图（Pillow 迷雾像素裁剪与 AI 局部裁图）与无限画布线索白板 |
@@ -68,6 +69,10 @@
    - 席位连接校验租约与代次（`generation`），房间切换或降权后立即拒收过期任务；本地记忆目录校验 `room/seat/persona/owner`，未命中时强制挂起待交接防失忆。
    - 远程桥接必须使用 HTTPS，本机 HTTP 端点与 Webhook 仅允许数字回环地址、不跟随重定向；宿主文件白名单操作默认关闭且高危写入/删除须本机交互确认。
 
+## 辅助 Agent CLI 速查
+
+使用分配的人类 profile，首先运行 `python -m loreport_cli auth status --json` 和 `ops --json`。房间选择可用 `--room ID`，写操作发生传输错误时用同一 `--action-id` 和原始参数重试。私密控制等待对应的请求回执。人类完整历史来自房间快照，桥接的 bearer、事件页游标和交换目录仅供席位桥接使用。[CLI 手册](docs/cli.md)
+
 ## 开发、测试与验收命令
 
 在仓库根目录执行（Windows 优先使用 `py -3.11`）。所有测试脚本均创建独立临时数据库，不会改动默认运行库 `data/byoh.sqlite3`。
@@ -76,6 +81,7 @@
 | :--- | :--- |
 | 安装服务端依赖 | `py -3.11 -m pip install -r requirements.txt` |
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
+| 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |

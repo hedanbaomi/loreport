@@ -15,6 +15,7 @@
 
 - [核心功能一览](#核心功能一览)
 - [快速开始](#快速开始)
+- [命令行跑团与战报](#命令行跑团与战报)
 - [跑团使用手册](#跑团使用手册)
 - [连接自己的 Harness](#连接自己的-harness)
 - [站点管理](#站点管理)
@@ -84,6 +85,19 @@ python3 server.py --host 0.0.0.0 --port 18765
 ```
 
 ---
+
+## 命令行跑团与战报
+
+人类用户和受指派的辅助 Agent 可从仓库目录运行 Python 3.11 标准库客户端。用当前账号登录，选择默认战役后即可发言、掷骰、管理席位或导出本席可见的记录。
+
+```console
+py -3.11 -m loreport_cli auth login --user 守钟人
+py -3.11 -m loreport_cli room list
+py -3.11 -m loreport_cli use 雾港
+py -3.11 -m loreport_cli log export --mode story --format md --out 雾港.md
+```
+
+远端登录时加 `--server https://你的站点`。辅助 Agent 可使用独立 `--profile`、`--json`、`ops` 和 `--action-id`。命令、数据范围和重试方法见[人类与辅助 Agent 的 CLI 手册](docs/cli.md)。
 
 ## 跑团使用手册
 

@@ -4,6 +4,18 @@
 
 ## 当前交接点 · 2026-12-07
 
+本轮在 `503c94e` 基础上交付面向人类账号与受指派辅助 Agent 的纯 Python 3.11 标准库 CLI。工作树新增 `loreport_cli/`、[CLI 手册](docs/cli.md) 和[端到端回归](tests/test_cli.py)，并更新 README 和 AGENT.md 的入口。本轮服务端、前端、数据库模式和 AI 桥接协议的改动数均为 0。
+
+- **操作入口。** `python -m loreport_cli ops --json` 列出 85 条命令和 58 个房内动作。测试逐项比对房间、游戏和场景分发代码。快捷命令和通用 `action` 共享幂等 ID 与敏感写入确认。认证、房间、席位、AI、草稿、战斗、角色卡、模组、地图、音频及私密终端均使用人类 HTTP 接口。
+- **凭证与数据范围。** 会话按 profile、服务器 origin 与账号隔离，拒绝明文远程地址和重定向。服务端吊销会话后下次请求返回退出码 3。私密终端按请求 ID、席位、发起者和操作匹配回执。凭证与导出范围经过独立只读复核。
+- **记录整理。** 人类快照一次返回全部授权持久事件。监听用 `after` 传房间版本。支持 HTML、MD、TXT、JSON 和 JSONL。默认 HTML 直接取服务端公开战报，剧情模式清除平衡括号内的场外话。完整结构化记录可包含本席有权读取的私聊。按频道、席位、事件 ID 或时间筛选后可原子写出并统计。
+- **实际协议差异。** 草稿模式按 AI 席位设置。指定非默认频道唤醒时，CLI 在该频道显式点名。大厅 AI 的 `unassign` 调回公共闲聊，撤销设备授权另用 `disconnect`。
+- **审查收口。** 按独立审查意见修复 1 项 P1、6 项 P2 及若干边界项：CoC 房显式非 `1d100` 骰式自动走 `generic`，`--system coc` 或 `--bonus`/`--penalty` 搭配非百分骰返回退出码 2；`room watch --channel` 支持逗号/重复多频道及私聊名解析；无变更参数的 `scene settings` 保持只读不抬升版本；`sheet st` 移除不可达位置房间参数改用 `--room`；`module delete` 允许纯 `--data` 载荷；`ai wake --channel dm/<名称>` 规范化为线程 ID；`ROOM_DOCUMENT` 启用 256 MiB 响应上限；同步修复 `--json -- --help` 透传、大厅 `room show` 规则标签、`memory` 路径穿越拦截、`agent create`/`pair` 重试提示及 `control --wait` 末段轮询防空转。
+
+**实测。** Windows 上 `py -3.11 -B -m unittest discover -s tests -p "test_cli.py" -v` 72/72 通过（含新增 11 项审查收口回归）；全量 `py -3.11 -B -m unittest discover -s tests -v` 运行 292 项，286 项通过、6 项按条件跳过、0 失败。验收使用回环服务、独立账号、临时数据库和私有凭证目录，覆盖 520 条场内事件（超过 512 KiB）、原生/通用命令确认、标准库子进程入口、被撤销会话、文件原子写出、响应上限和模拟桥接回执。本次跳过的 6 项为 Windows 符号链接权限、Linux bubblewrap、3 项需 `BYOH_TEST_QQ_BRIDGE` 的原生 QQ Bridge 用例及未设 `BYOH_PREVIOUS_SOURCE` 的旧库升级项（此前已设 `BYOH_PREVIOUS_SOURCE` 验证旧库升级，并在 WSL 普通用户下通过符号链接、bubblewrap 及 CLI 凭证/确认回归）。Node 适配器 `node --test integrations/deepseek_qq/host.test.mjs` 19/19 通过；`git diff --check` 通过。
+
+### 同日较早交接 · 前端重做与审查修复
+
 工作树基于 `8c793b0`。本轮按原审查清单修复 3 项 P1、9 项 P2，并完成终审收口（场景激活恢复跟随、V3 `.field` 焦点环、动效降级与提示分级、空白 D&D 修正容错、V3 音频 URL 校验、私聊重试态清理及文档卫生同步），随全部新增前端及验收脚本一并纳入版本控制。
 
 - 三项 P1 已先复现再修复。V2 私聊权限撤回后清除该频道草稿与发送重试状态，恢复公共频道自己的草稿。退出请求失败时保留当前账号并允许重试。选取地图棋子只改变选中项，在可写地面按下并松开才提交移动。
