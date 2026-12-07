@@ -23,10 +23,10 @@
 - 正常成功是 HTTP 200，JSON 直接是下文所列对象。异常为 HTTP 状态码和 `{"error":"可展示的消息"}`。400 涵盖输入、规则校验和部分身份表单错误，401 表示需重新认证，403 表示权限或来源校验失败，404 表示路径或资源不可用，500 表示服务端异常。先判断 `response.ok` 再解包。地图、音轨和导出成功返回文件，失败时仍可能是 JSON。
 - **三类 ID 不可混用。** `user.id` 标识登录账户，`room.owner`、`seat.owner`、`seat.admin` 均引用账户 ID。`seat.id` 标识房内席位，供私聊成员、点名、角色绑定使用。事件的 `id` 为整数，房间的 `revision` 为版本游标，二者分别用于合并和轮询。房间、账户、席位、卡片等实体 ID 按不透明字符串处理。
 - 站点角色 `admin | member` 控制后台。房间角色 `kp | assistant | pl | observer` 分别为主 KP、副 KP、玩家、旁观者；`kind: human | ai` 描述操作者。同一账号在不同房间可有不同角色。主 KP 具备房内功能授权，副 KP 按 `me.permissions` 分项授权，可取 `chat, combat, cards, map, scenes, modules, ledger, secrets, drafts, npc`。席位管理员是该 AI 席位的 `admin` 指定的人类账户。控制项应结合具体操作及当前投影判断，服务端始终重新校验。
-- **页面路由、双前端静态分发与切换约定。** 经典前端默认服务于 `/`（大厅 `/`、房间 `/#room/{rid}`），管理后台服务于 `/admin` 或 `/admin/`；Python 按 `PUBLIC_FILES`、`ADMIN_FILES` 白名单提供资源，后台入口、`/admin.js` 和 `/admin.css` 均受会话检查。独立新版前端（`web/v2/`）由服务端提供以下静态路由：
-  - `GET /v2` → `302` 重定向至 `/v2/`（保留原查询串）。
-  - `GET /v2/` → 返回 `web/v2/index.html`（`text/html; charset=utf-8`）。
-  - `GET /v2/<subpath>` → 返回 `web/v2/` 下白名单后缀文件（`.html, .css, .js, .mjs, .json, .svg, .png, .jpg, .jpeg, .webp, .ico, .woff, .woff2`），强制路径穿越与隐藏文件拦截，并以显式 MIME 返回（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 `X-Content-Type-Options: nosniff`）。
+- **页面路由、三前端静态分发与切换约定。** 经典前端默认服务于 `/`（大厅 `/`、房间 `/#room/{rid}`），管理后台服务于 `/admin` 或 `/admin/`；Python 按 `PUBLIC_FILES`、`ADMIN_FILES` 白名单提供资源，后台入口、`/admin.js` 和 `/admin.css` 均受会话检查。Studio V2（`web/v2/`）与幕间跑团桌（`web/v3/`）由服务端通过共享静态分发器提供以下路由：
+  - `GET /v2` → `302` 重定向至 `/v2/`（保留原查询串）；`GET /v2/` → 返回 `web/v2/index.html`（`text/html; charset=utf-8`）。
+  - `GET /v3` → `302` 重定向至 `/v3/`（保留原查询串）；`GET /v3/` → 返回 `web/v3/index.html`（`text/html; charset=utf-8`）。`/v3/#agents` 打开我的 AI，`/v3/#room/{rid}` 打开指定战役；幕间跑团桌中的经典版与 Studio V2 链接均携带当前房间。
+  - `GET /v2/<subpath>` 与 `GET /v3/<subpath>` → 分别返回 `web/v2/`、`web/v3/` 下白名单后缀文件（`.html, .css, .js, .mjs, .json, .svg, .png, .jpg, .jpeg, .webp, .ico, .woff, .woff2`），强制路径穿越与隐藏文件拦截，并以显式 MIME 返回（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 `X-Content-Type-Options: nosniff`）。
   - 服务端 CSP 为 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:`，所有脚本、样式与字体须同源自托管，不得引用外部 CDN。
   - **Classic ↔ V2 切换约定**：持久化使用 `localStorage` 键 `loreport_ui_version`（取值 `"classic"` | `"v2"`），查询串支持 `?ui=classic` 或 `?ui=v2` 覆盖并同步写入 `localStorage`；房间上下文统一通过 `#room/${encodeURIComponent(rid)}` 传递。经典切 V2 时写入 `"v2"` 并跳转 `/v2/${location.hash}`；V2 切经典时写入 `"classic"` 并跳转 `/${location.hash}`。访问 `/`（非 `/admin`）时：若带 `?ui=classic` 则落盘并留在经典版；若带 `?ui=v2` 或 `loreport_ui_version === "v2"` 则跳往 `/v2/${location.hash}`；空 `localStorage` 的首次访问默认停留在经典版。访问 `/v2/` 时仅在显式携带 `?ui=classic` 时跳回 `/${location.hash}`。
 
@@ -152,7 +152,7 @@ function applyRoomView(previous, view) {
 | `room.settings` 字段 | 类型及取值 |
 | --- | --- |
 | `listen`、`teamHP` | 私聊监听 `off / read / intervene`；队友生命展示 `fuzzy / exact` |
-| `publicLimit`、`privateLimit` | 公频与私聊的 AI 连续响应上限，各为 0–100 的整数 |
+| `publicLimit`、`privateLimit` | 公频与私聊的 AI 连续响应上限，各为 0–100 的整数。一条场外消息点名多个 AI 时，立即派发和排队合计受公频额度限制。在途场内回合保留原有发言资格。 |
 | `frozen`、`cardApproval`、`map_move_approval` | 布尔值，分别控制 AI 冻结、角色卡审批、地图移动审批。使用服务端实际键名 |
 | `ruleset`、`rule`、`dndDC` | `ruleset` 为 `"coc"` / `"dnd"` / `"custom"`（支持同建房别名）；`rule` 为规则展示名称 1–48 字符；`dndDC` 为默认 D&D 难度 1–40 的整数 |
 
@@ -226,7 +226,7 @@ function applyRoomView(previous, view) {
 | `system`, `expression` | `generic`（默认）、`coc`、`dnd`。`expression` 默认 `1d20`，可传可见宏名称。通用骰式去空白、忽略大小写，支持 `NdM` 和整数加减，例如 `2d6+3`，120 字、20 项、合计 100 颗骰、每颗 2–10,000 面。 |
 | `label`, `target`, `card`, `attribute` | `label` 保留前 120 字。`target` 可空，通用 / D&D 总点达到目标为成功。`card` 默认操作者席位 ID，传 `attribute` 时须有卡主或 `cards` 权限，且属性名须命中 `core`。通用与 CoC 读到卡上数值后以该数值覆盖 `target`。无有效目标时 `result:null`。 |
 | `bonus` | CoC 专用，`-2..2`，默认 `0`。服务端生成百分骰，正数从候选取低、负数取高，`00` 为 100。有目标时返回 `大失败`、`失败`、`成功`、`困难成功`、`极难成功`、`大成功`。 |
-| `advantage`, `modifier`, `attributeMode` | D&D 有卡属性，或 `advantage` 为 `advantage` / `disadvantage` 时走服务端 d20 检定。`normal`（默认）投一颗，优势取高、劣势取低。无属性使用 `modifier`（默认 `0`）；有属性使用 `attributeMode:"score"`（默认，向下取整 `(属性−10)/2`）或 `"modifier"`（直接使用卡值）。这个分支的空目标从 `settings.dndDC` 取。普通且无属性时按 `expression` 掷骰。 |
+| `advantage`, `modifier`, `attributeMode` | D&D 绑定卡属性、使用优势或劣势，或为普通 `1d20` / `d20` 检定传入 `modifier` 时，均走服务端 d20 检定。`normal`（默认）投一颗，优势取高、劣势取低。无属性使用 `modifier`（默认 `0`）；有属性使用 `attributeMode:"score"`（默认，向下取整 `(属性−10)/2`）或 `"modifier"`（直接使用卡值）。这个分支的空目标从 `settings.dndDC` 取。显式复合骰式与宏按自身表达式结算，普通模式下不会再叠加手动修正。 |
 | `visibility`, `audience` | 省略或 `public` 且无 `audience` 时公开。`self_gm` 默认开启暗骰，`audience?:string[]` 指定额外知情席位；普通席位也会被自动加入自己的暗骰。任意有效 `audience` 数组（包括 `[]`）会走暗骰路径，公开表单应省略该字段。`kp_only` 仅主主持可用，范围为主主持，覆盖传入的 `audience`。隐藏卡骰点必须用暗骰，`gm` 宏只准对主持团队暗骰。 |
 | `initiative` | 严格布尔值 `true` 且正在收集时，把总点录入首个 `unit.seat` 等于操作者的单位；暗骰仅可录入隐藏单位。 |
 

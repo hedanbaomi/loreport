@@ -193,7 +193,8 @@ export function mountAuthView(root, { settings, onAuthenticated }) {
   });
 
   const tabsRow = el("div", { class: "auth-tabs" }, tabLogin, canRegister ? tabRegister : null, tabReset);
-  const authCard = el("section", { class: "auth-card" }, tabsRow, errorBox, formBody);
+  const authCard = el("section", { class: "auth-card" }, tabsRow, errorBox, formBody,
+    el("a", {href:"/v3/" + window.location.hash}, "打开幕间跑团桌 ↗"));
   renderFormFields();
 
   const editorial = el(

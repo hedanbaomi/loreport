@@ -133,11 +133,14 @@ export function createIdleChatDock({ act, onOpenFullOoc }) {
     sending = true;
     sendBtn.disabled = true;
     if (!pendingActionId) pendingActionId = uid("idle");
+    const sentId = pendingActionId;
 
     try {
-      await act("chat.send", { channel: "ooc", text }, pendingActionId);
-      pendingActionId = null;
-      input.value = "";
+      await act("chat.send", { channel: "ooc", text }, sentId);
+      if (pendingActionId === sentId) {
+        pendingActionId = null;
+        input.value = "";
+      }
       isNearBottom = true;
     } catch (err) {
       if (err.status >= 400 && err.status < 500) pendingActionId = null;
@@ -145,7 +148,7 @@ export function createIdleChatDock({ act, onOpenFullOoc }) {
     } finally {
       sending = false;
       sendBtn.disabled = Boolean(currentView?.siteArchived);
-      input.focus();
+      if (document.activeElement === sendBtn) input.focus();
     }
   }
 

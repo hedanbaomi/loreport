@@ -410,6 +410,78 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             scheduler.check_intent(self.room, self.alpha, "game.roll", {})
 
+    def test_one_human_ooc_message_dispatches_at_most_public_limit_idle_mentions(self):
+        self.room["settings"]["publicLimit"] = 1
+        scheduler.on_event(
+            self.room,
+            self.event(channel="ooc", text="@Alpha @Beta 场外问一句"),
+            {self.alpha["id"]: "mention", self.beta["id"]: "mention"},
+        )
+        dispatched = [
+            seat["id"]
+            for seat in (self.alpha, self.beta)
+            if scheduler.jobs(self.room, seat["id"])
+        ]
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(self.room["scheduler"]["chains"]["public"]["count"], 1)
+        self.assertEqual(self.room["scheduler"].get("mentions", {}), {})
+        self.submit(
+            self.alpha if dispatched[0] == self.alpha["id"] else self.beta,
+            scheduler.jobs(self.room, dispatched[0])[0]["id"],
+            "场外答复",
+        )
+        self.assertEqual(len(self.sent), 1)
+
+    def test_ooc_mention_burst_keeps_ic_reservation_and_busy_mentions_queue(self):
+        gamma = room.make_seat("third", "Gamma", "pl", "ai")
+        self.seats[gamma["id"]] = gamma
+        self.room["settings"]["publicLimit"] = 1
+        scheduler.on_event(
+            self.room, self.event(channel="ic", text="主持推进"), {gamma["id"]: "free"}
+        )
+        (ic_job,) = scheduler.jobs(self.room, gamma["id"])
+        epoch = self.room["scheduler"]["chains"]["public"]["epoch"]
+
+        scheduler.on_event(
+            self.room,
+            self.event(channel="ooc", text="@Alpha @Beta 场外问一句"),
+            {self.alpha["id"]: "mention", self.beta["id"]: "mention"},
+        )
+        # The in-flight IC slot is neither reset nor released by the OOC burst.
+        self.assertEqual(self.room["scheduler"]["chains"]["public"]["epoch"], epoch)
+        self.assertGreaterEqual(self.room["scheduler"]["chains"]["public"]["count"], 1)
+        self.assertEqual(scheduler.jobs(self.room, gamma["id"])[0]["id"], ic_job["id"])
+        # Same-message cap: one human message still wakes a single idle AI.
+        self.assertEqual(
+            sum(
+                1
+                for seat in (self.alpha, self.beta)
+                if scheduler.jobs(self.room, seat["id"])
+            ),
+            1,
+        )
+        # The reserved IC job still finishes without hitting the exhausted chain.
+        self.submit(gamma, ic_job["id"], "gamma ic")
+        self.assertEqual(self.sent, [(gamma["id"], "ic", "gamma ic")])
+
+        # A mention of a busy seat queues behind its IC work, then runs after it.
+        scheduler.on_event(
+            self.room, self.event(channel="ic", text="继续"), {gamma["id"]: "free"}
+        )
+        busy = scheduler.jobs(self.room, gamma["id"])[0]
+        queued = self.event(channel="ooc", text="@Gamma 场外补一句")
+        scheduler.on_event(self.room, queued, {gamma["id"]: "mention"})
+        self.assertEqual(scheduler.jobs(self.room, gamma["id"])[0]["id"], busy["id"])
+        self.assertIn(gamma["id"], self.room["scheduler"]["mentions"])
+        self.submit(gamma, busy["id"], "gamma second ic")
+        (ooc_job,) = scheduler.jobs(self.room, gamma["id"])
+        self.assertEqual(ooc_job["channel"], "ooc")
+        self.submit(gamma, ooc_job["id"], "gamma ooc")
+        self.assertEqual(
+            self.sent[-2:],
+            [(gamma["id"], "ic", "gamma second ic"), (gamma["id"], "ooc", "gamma ooc")],
+        )
+
     def test_ooc_chat_preserves_active_ic_jobs_and_epoch_for_multi_agent_rooms(self):
         self.room["settings"]["publicLimit"] = 2
         scheduler.on_event(

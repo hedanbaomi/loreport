@@ -24,7 +24,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
   let searchOpen = false;
   let isComposing = false;
   let sending = false;
-  let pendingActionId = null;
+  const pendingByChannel = new Map();
   let selectedMentions = []; // seatIds
   const draftByChannel = new Map(); // channel -> unsent textarea text
   let isNearBottom = true;
@@ -226,7 +226,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
   composerTextarea.addEventListener("compositionend", () => { isComposing = false; });
   composerTextarea.addEventListener("input", () => {
     // New text invalidates any prior failed action retry id
-    pendingActionId = null;
+    pendingByChannel.delete(activeChannel);
     draftByChannel.set(activeChannel, composerTextarea.value);
     autoResizeTextarea();
   });
@@ -677,7 +677,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
       }
     }
 
-    composerTextarea.disabled = !writable || sending;
+    composerTextarea.disabled = !writable;
     sendBtn.disabled = !writable || sending;
     if (!writable) {
       composerTextarea.placeholder = reason;
@@ -801,9 +801,8 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
 
     sending = true;
     sendBtn.disabled = true;
-    if (!pendingActionId) pendingActionId = uid("chat");
-
-    const data = { channel: activeChannel, text };
+    const channel = activeChannel;
+    const data = { channel, text };
     if (activeChannel === "ic" && !npcAliasSelect.hidden && npcAliasSelect.value) {
       data.as = npcAliasSelect.value;
     }
@@ -811,25 +810,35 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
       data.mentions = [...selectedMentions];
     }
 
+    const signature = JSON.stringify(data);
+    let attempt = pendingByChannel.get(channel);
+    if (attempt?.signature !== signature) {
+      attempt = { signature, id: uid("chat") };
+      pendingByChannel.set(channel, attempt);
+    }
     try {
-      await act("chat.send", data, pendingActionId);
-      pendingActionId = null;
-      composerTextarea.value = "";
-      draftByChannel.delete(activeChannel);
-      autoResizeTextarea();
-      selectedMentions = [];
-      mentionSelect.value = "";
-      renderMentionChips();
-      scrollToBottom(true);
+      await act("chat.send", data, attempt.id);
+      if (pendingByChannel.get(channel) === attempt) {
+        pendingByChannel.delete(channel);
+        draftByChannel.delete(channel);
+        if (activeChannel === channel) {
+          composerTextarea.value = "";
+          autoResizeTextarea();
+          selectedMentions = [];
+          mentionSelect.value = "";
+          renderMentionChips();
+          scrollToBottom(true);
+        }
+      }
     } catch (err) {
-      if (err.status >= 400 && err.status < 500) {
-        pendingActionId = null;
+      if (err.status >= 400 && err.status < 500 && pendingByChannel.get(channel) === attempt) {
+        pendingByChannel.delete(channel);
       }
       toast(err.message || "发送失败", "error");
     } finally {
       sending = false;
       updateComposerChrome(currentView);
-      composerTextarea.focus();
+      if (activeChannel === channel && document.activeElement === sendBtn) composerTextarea.focus();
     }
   }
 
@@ -837,7 +846,6 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
     if (activeChannel === nextChannel) return;
     draftByChannel.set(activeChannel, composerTextarea.value);
     activeChannel = nextChannel;
-    pendingActionId = null;
     selectedMentions = [];
     mentionSelect.value = "";
     renderMentionChips();
@@ -869,15 +877,14 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
       if (isFirstLoad && view.kind === "lounge" && activeChannel === "ic") {
         activeChannel = "ooc";
       }
-      // If active DM thread disappeared after permission change, fall back cleanly
-      if (activeChannel.startsWith("dm/")) {
-        const tid = activeChannel.slice(3);
-        const stillExists = (view.threads || []).some((t) => t.id === tid);
-        if (!stillExists) {
-          activeChannel = view.kind === "lounge" ? "ooc" : "ic";
-          for (const { node } of renderedEvents.values()) node.remove();
-          renderedEvents.clear();
-        }
+      const allowedDMs = new Set((view.threads || []).map(thread => "dm/" + thread.id));
+      if (activeChannel.startsWith("dm/") && !allowedDMs.has(activeChannel)) {
+        setChannel(view.kind === "lounge" ? "ooc" : "ic");
+      }
+      for (const channel of new Set([...draftByChannel.keys(), ...pendingByChannel.keys()])) {
+        if (!channel.startsWith("dm/") || allowedDMs.has(channel)) continue;
+        draftByChannel.delete(channel);
+        pendingByChannel.delete(channel);
       }
 
       updateStageHeader(view);

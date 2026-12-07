@@ -952,13 +952,7 @@ def heartbeat_keepalive(server, cursor=None, *, interval=None, timeout=None):
         thread.join(timeout=max(1.0, float(req_timeout) + 1.0))
 
 
-def _valid_structured_response(parsed):
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str):
-        return False
-    if not set(parsed) <= MODEL_RESPONSE_KEYS:
-        return False
-    if not (set(parsed) & STRUCTURED_RESPONSE_KEYS):
-        return False
+def _valid_optional_fields(parsed):
     if (
         "aside" in parsed
         and parsed["aside"] is not None
@@ -979,6 +973,19 @@ def _valid_structured_response(parsed):
         if not isinstance(memory, dict) or not set(memory) <= {"campaign", "persona"}:
             return False
     return True
+
+
+def _model_reply(parsed, *, embedded=False):
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str):
+        return None
+    # Within narrative prose only the documented envelope distinguishes a
+    # model response from a quoted example. Standalone replies may be text-only.
+    if embedded and (
+        not parsed.keys() <= MODEL_RESPONSE_KEYS
+        or not parsed.keys() & STRUCTURED_RESPONSE_KEYS
+    ):
+        return None
+    return parsed if _valid_optional_fields(parsed) else {"text": parsed["text"]}
 
 
 def _strip_outer_fence(text):
@@ -1024,9 +1031,8 @@ def _extract_fenced_structured_json(text):
         suffix = text[end + close.end() :]
         if _ANY_FENCE_RE.search(prefix) or _ANY_FENCE_RE.search(suffix):
             return None
-        if _valid_structured_response(parsed):
-            return parsed
-        return None
+        # Malformed optional fields still leave usable prose inside the fence.
+        return _model_reply(parsed, embedded=True)
     return None
 
 
@@ -1039,16 +1045,18 @@ def parse_model_response(text):
             parsed = json.loads(candidate)
         except ValueError:
             parsed = None
-        if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
-            return parsed
+        reply = _model_reply(parsed)
+        if reply is not None:
+            return reply
         fenced = _strip_outer_fence(candidate)
         if fenced is not None:
             try:
                 parsed = json.loads(fenced)
             except ValueError:
                 parsed = None
-            if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
-                return parsed
+            reply = _model_reply(parsed)
+            if reply is not None:
+                return reply
         extracted = _extract_fenced_structured_json(candidate)
         if extracted is not None:
             return extracted

@@ -13,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson(url, { method = "GET", body = undefined, signal = undefined } = {}) {
+export async function requestJson(url, { method = "GET", body = undefined, signal = undefined } = {}) {
   const headers = { Accept: "application/json" };
   const init = {
     method,

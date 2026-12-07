@@ -602,6 +602,36 @@ class GameTests(unittest.TestCase):
         self.assistant["permissions"] = []
         self.assertEqual([], game.project(self.room, self.assistant)["ledger"])
 
+    def test_normal_dnd_check_applies_manual_modifier_and_room_dc(self):
+        self.room["settings"]["dndDC"] = 15
+        with patch("game.secrets.randbelow", return_value=9):
+            for modifier, expected in [(5, "成功"), (-2, "失败")]:
+                with self.subTest(modifier=modifier):
+                    receipt = self.act(
+                        self.a, "roll",
+                        {"system": "dnd", "expression": "1d20", "modifier": modifier, "advantage": "normal"},
+                    )
+                    self.assertEqual((receipt["total"], receipt["result"]), (10 + modifier, expected))
+        with patch("game.secrets.randbelow", return_value=9):
+            for raw_mod in ("", "  ", None):
+                with self.subTest(raw_mod=raw_mod):
+                    receipt = self.act(
+                        self.a,
+                        "roll",
+                        {"system": "dnd", "expression": "1d20", "modifier": raw_mod, "advantage": "normal"},
+                    )
+                    self.assertEqual((receipt["total"], receipt["result"]), (10, "失败"))
+            with self.assertRaises(ValueError):
+                self.act(
+                    self.a,
+                    "roll",
+                    {"system": "dnd", "expression": "1d20", "modifier": "bad", "advantage": "normal"},
+                )
+        # An explicit expression already specifies every die and modifier.
+        with patch("game.secrets.randbelow", return_value=1):
+            damage = self.act(self.a, "roll", {"system": "dnd", "expression": "2d6+3", "modifier": 5})
+        self.assertEqual(damage["total"], 7)
+
     def test_dnd_card_check_uses_authoritative_modifier_and_returns_visible_receipt(
         self,
     ):

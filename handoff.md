@@ -1,8 +1,25 @@
 # 幕间 BYOH 项目交接
 
-**接手位置**　仓库根目录为 `D:\loreport`。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
+**接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
 ## 当前交接点 · 2026-12-07
+
+工作树基于 `8c793b0`。本轮按原审查清单修复 3 项 P1、9 项 P2，并完成终审收口（场景激活恢复跟随、V3 `.field` 焦点环、动效降级与提示分级、空白 D&D 修正容错、V3 音频 URL 校验、私聊重试态清理及文档卫生同步），随全部新增前端及验收脚本一并纳入版本控制。
+
+- 三项 P1 已先复现再修复。V2 私聊权限撤回后清除该频道草稿与发送重试状态，恢复公共频道自己的草稿。退出请求失败时保留当前账号并允许重试。选取地图棋子只改变选中项，在可写地面按下并松开才提交移动。
+- 场外点名遵守单条消息的调度额度，在途场内任务可继续完成。桥接从已识别且可选字段异常的结构化回复中保留正文。聊天回执只清理原频道对应的一次发送。创建 AI 席位时，重试复用操作 ID 和参数，公开本体标识单列并可留空。
+- 非方形地图按实际图片矩形定位棋子、迷雾和指针。场景支持跟随主持或留在本地预览。经典版和 V2 的无卡普通 D&D 检定都接受手动加值和默认 DC，V2 的 HP 条识别规范字段 `HP_MAX`。固定骰面 10、修正 +5 得到 15，4/12 的 HP 条约占三分之一。
+- [幕间跑团桌](web/v3/index.html) 使用升级后的设计技能重新实现。访客可点选雾岬岛地点并在本地试掷。大厅支持战役筛选，房间以工具导航、记录区和输入区组织。图像、字体、动效均同源提供，三个版本共用房间和账号。
+
+**本轮验收**
+
+- Python 3.11 运行 `python -m unittest discover -s tests -v`，220 项中 215 项通过，5 项跳过。已设置 `BYOH_PREVIOUS_SOURCE` 并通过旧库和已下载桥接升级测试。跳过项为 Windows 符号链接权限、Linux bubblewrap 和 3 项需兼容 QQ 原生源码夹具的测试。另运行 `node --test integrations/deepseek_qq/host.test.mjs`，19/19 通过。
+- 经典版 `tests/browser_acceptance.py`、`tests/frontend_render_acceptance.py`、`tests/agent_onboarding_browser.py`、`tests/lobby_agents_browser.py`、`tests/admin_browser_acceptance.py` 均通过。管理后台截图使用临时目录。
+- Studio V2 的 `tests/v2_browser_acceptance.py` 通过。新增 `tests/v2_review_acceptance.py` 6 项、`tests/seat_map_review_acceptance.py` 8 项、`tests/rules_review_acceptance.py` 1 项均通过。专项包含真服回执重放、浏览器可控的响应丢失、两用户联动和固定骰面等场景。
+- 重做版 `tests/v3_browser_acceptance.py` 通过，覆盖桌面与手机浏览器上下文中的场景试玩、账号、双人建房入席、场内消息、私聊、规则工具、战役筛选与退出。访客页面检查了 320 至 1440 像素宽度。验收使用回环服务和临时 SQLite 库。
+- 设计技能的独立版式检查记录为 `GATE: OPEN 1`，另有 7 项提示。它将桌面首屏 564 像素高的交互地图视为最高 96 像素的底部条带。保留能容纳地点操作的地图尺寸。
+
+### 同日较早交接
 
 - **项目开发指南初始化。** 在仓库根目录新建 [AGENT.md](AGENT.md)，沉淀模块地图、席位隐私与单写 SQLite 等核心不变量、双前端约定、开发/测试命令及交接维护规范。
 - **BYOH 桥接两项修复。** ① 修复 `HTTPAdapter` 长时间推理思考（如本地 `llama-server` 思维链）阻塞主循环超过 `PRESENCE_TTL`（45s）导致的「假掉线」：新增线程安全的只读心跳 `Server.heartbeat()` 与 15s 后台保活上下文 `heartbeat_keepalive()`，覆盖非文件适配器的阻塞推理与本机控制执行，遇 HTTP 401 自动停止、进程断连仍正常超时离线；② 修复 `HTTPAdapter.respond()` 直接 `json.loads` 无法解析 Markdown 代码围栏 JSON 的问题：新增 `parse_model_response()`，支持剥离前置 `<think>...</think>` 与 ```` ```json ```` / ```` ``` ```` / `~~~` 围栏并保守校验结构化载荷，完整保留 `text`/`aside`/`intents`/`memory`/`continue`，纯文本与非法 JSON 安全回退为普通发言。[桥接客户端](bridge/client.py) · [桥接单测](tests/test_bridge.py) · [真服心跳回归](tests/test_bridge_live.py)
@@ -49,7 +66,7 @@
 | 快速掌握架构、不变量与验证命令 | 先读 [AGENT.md](AGENT.md)，再按任务跳到下方对应模块。 |
 | 核对需求或项目范围 | [byoh.md](byoh.md) 是主需求文档。[可行性分析](BYOH-可行性分析.md)记录了实现取舍，[调研资料](BYOH-调研参考.md)仅供参考。 |
 | 启动、部署、初始化站点管理员 | [README](README.md) 有本机启动、管理员 CLI、Docker、备份和 Colab 命令。默认应用监听 `127.0.0.1:18765`。 |
-| 重构页面、调整接口 | 先查[前端接口手册](docs/frontend-api.md)。经典前端（`/`）在 [app.js](web/app.js)、[room.js](web/room.js)、[game.js](web/game.js)、[scenes.js](web/scenes.js)、[admin.js](web/admin.js)；独立新版 Studio V2（`/v2/`）在 [web/v2/](web/v2/index.html)。页面由 Python 直接提供静态资源。 |
+| 重构页面、调整接口 | 先查[前端接口手册](docs/frontend-api.md)。经典前端（`/`）在 [app.js](web/app.js)、[room.js](web/room.js)、[game.js](web/game.js)、[scenes.js](web/scenes.js)、[admin.js](web/admin.js)；Studio V2（`/v2/`）在 [web/v2/](web/v2/index.html)；幕间跑团桌（`/v3/`）在 [web/v3/](web/v3/index.html)。页面由 Python 直接提供静态资源。 |
 | 改房间或后台逻辑 | [server.py](server.py) 处理 HTTP 与会话，[room.py](room.py) 处理房内命令与按席位投影，[storage.py](storage.py) 管 SQLite，[admin.py](admin.py) 管站点后台。战斗与角色卡在 [game.py](game.py)，地图和白板在 [scenes.py](scenes.py)。 |
 | 改 AI 席位和模型接入 | [scheduler.py](scheduler.py) 管唤醒、回合和草稿。先读[桥接说明](bridge/README.md)，再看 [bridge/client.py](bridge/client.py) 和 [MCP 接入](integrations/mcp_stdio.py)。 |
 
@@ -67,6 +84,8 @@
 | 房间页面端到端，包括 P3 | `py -3.11 tests/browser_acceptance.py`。脚本自建临时服务和数据库，检查七种视口宽度的标签边界，并在 820px 实际切换到「草稿与记录」。 |
 | 前端增量渲染、滚动跳底、规则裁剪与经典切换 | `py -3.11 tests/frontend_render_acceptance.py`。验证消息/席位/音频/输入框/游戏面板节点保活与焦点不丢、滚轮与跳到最新未读角标、CoC/D&D/自定义过滤、AI 思考中安全 OOC、XSS 字面渲染、确定性地图缓存及 Classic ↔ V2 切换。 |
 | Studio V2 新版前端端到端验收 | `py -3.11 tests/v2_browser_acceptance.py`。直连真实 `server.py` `/v2/` 路由，验证认证、视觉规则建房、CoC/D&D/自定义面板过滤、时间线滚动跳底、左侧闲聊与 Classic ↔ V2 无损切房。 |
+| 幕间跑团桌（`/v3/`）桌面与手机端到端验收 | `py -3.11 tests/v3_browser_acceptance.py`。覆盖海岛场景试玩、320–1440px 响应式布局、注册建房、双人联机、规则工具焦点环与私聊退出。 |
+| 审查清单专项回归（真实 Chrome） | `py -3.11 tests/v2_review_acceptance.py`、`py -3.11 tests/seat_map_review_acceptance.py`、`py -3.11 tests/rules_review_acceptance.py`。覆盖私聊撤回草稿清理、退出失败保活、非方形地图与场景跟随/激活、席位重试幂等以及 Classic/V2 D&D 修正与 HP 条。 |
 | 一键接入页面与真实安装包 | `py -3.11 tests/agent_onboarding_browser.py` 验证复制、失效和权限；`py -3.11 -m unittest discover -s tests -p "test_agent*.py" -v` 验证站点下载、后台桥接、接单及记忆交接。配对 HTTP 合约在 [test_pairing.py](tests/test_pairing.py)。 |
 | 大厅 AI 与跨房 | `py -3.11 tests/lobby_agents_browser.py` 检查大厅与旧席的用户操作，`py -3.11 -m unittest discover -s tests -p test_portable_bridge.py -v` 检查真实下载包和跨房 MCP。[身份与房间授权用例](tests/test_agent_accounts.py) |
 | QQ 会话与战斗唤醒 | `node --test integrations/deepseek_qq/host.test.mjs` 核对请求来源、重启及解绑。将 `BYOH_TEST_QQ_BRIDGE` 指向已装 Node 依赖的兼容 QQ Bridge 目录，运行 `py -3.11 -m unittest discover -s tests -p test_deepseek_qq.py -v`。该项复制程序源码并模拟 QQ、DSH 对端。另运行 `test_decision_wake.py` 检查公开行动与反应。 |
@@ -76,7 +95,7 @@
 
 ## 下一次切换会话
 
-本次验收导出的旧版源码位于本机 `%TEMP%\loreport-before-82094ea-doq8wxua`，可用作 `BYOH_PREVIOUS_SOURCE`。临时房间数据库已由测试清理。环境策略拦截了对该源码副本的递归删除，副本中保留了复测用的旧版桥接包。
+复测旧库与桥接升级兼容性时，可将历史基线（如 `82094ea`）导出至独立临时目录并设为 `BYOH_PREVIOUS_SOURCE` 后运行 `test_previous_release.py`；测试脚本会自动清理临时房间数据库。
 
 1. 从本页的交接日期、当前工作树和用户最新指令开始。要定位已有源码，使用仓库的 CodeGraph 索引；CSS 可直接按类名定位。
 2. 结束时更新“当前交接点”，留下本轮涉及的文件、实际运行的检查及结果。若有未完成工作，写明复现条件和下一个可执行步骤。详细协议、战报和测试继续放在各自的原始位置。

@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 | :--- | :--- |
-| `server.py` | HTTP 路由、Cookie 会话、`Origin/Host` 校验、静态白名单（`PUBLIC_FILES` / `ADMIN_FILES`）、`/v2/` 静态安全分发（`_resolve_v2_asset` / `V2_MIME_TYPES`）与 `/agent/byoh-agent.pyz` 打包分发 |
+| `server.py` | HTTP 路由、Cookie 会话、`Origin/Host` 校验、静态白名单（`PUBLIC_FILES` / `ADMIN_FILES`）、版本目录分发（`_resolve_ui_asset` / `UI_MIME_TYPES`）与 `/agent/byoh-agent.pyz` 打包分发 |
 | `async_http.py` | `asyncio` + `h11` 异步 HTTP/1.1 服务、长连接保活与业务线程池（默认 `WORKERS = 8`，请求体上限 `9 MiB`） |
 | `storage.py` | SQLite WAL 单写连接 + 只读连接池（`READ_POOL_SIZE = 16`）、热冷分表（`game`/`scenes`/`modules`）、LRU 投影缓存与旧库单事务迁移 |
 | `runtime_bus.py` | 按房间/席位/凭证/账号索引的异步通知总线与登录限流，负责长轮询唤醒 |
@@ -21,8 +21,9 @@
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
 | `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
 | `web/v2/` | 独立原创 Studio V2 零构建前端（挂载于 `/v2/`）：`index.html`、`css/{tokens,base,layout,timeline,panels}.css`、`js/{main,contract,dom,api,auth,lobby,room,timeline,idle-chat,dice-panel,sheet-panel,combat-panel,scenes-panel,studio-panel}.js` |
+| `web/v3/` | 幕间跑团桌（`/v3/`）。独立的海岛场景试玩、账号入口、战役目录和房间工具导航，复用已有 AI 管理、时间线和规则工具。 |
 | `docs/frontend-api.md` | 前端 HTTP 接口、规则/切换合约、长轮询同步算法与权限投影的单一事实来源 |
-| `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、6 套 Chrome Playwright 验收（含 `tests/v2_browser_acceptance.py`）与 Colab 套件 |
+| `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、10 套 Chrome Playwright 验收（含 `tests/v2_browser_acceptance.py`、`tests/v3_browser_acceptance.py` 及审查回归套件）与 Colab 套件 |
 | `evidence/` | 真实模型跑团战报、后端并发压测原始数据与验收记录 |
 
 核心读写路径：浏览器通过 `GET /api/rooms/{rid}` 与长轮询 `GET /api/rooms/{rid}?after={revision}&wait=15` 同步视图，通过 `POST /api/rooms/{rid}/action`（`{id, op, data}`）提交房内写操作；大厅 AI 走 `/api/agents*`，桥接走 `/api/bridge/*`，站点后台走 `/api/admin/*`。
@@ -55,10 +56,10 @@
    - 未封存战役房中，未点名的 `ooc` 消息不得自动唤醒空闲 `wake="free"` 席位，且存在在途 `ic` 任务或草稿时不得重置 `chains["public"]`（`lounge` 与已封存房间保留原有自由 OOC 节奏）。
    - `thread.create` 不得抬高 `accessRevision`，防止打开新私聊时迫使桥接端重置交换目录并打断其他 AI 的在途生成。
 
-5. **双前端约定（Classic + Studio V2）**
+5. **前端入口与切换**
    - 经典前端（`web/`）继续默认服务于 `/`，保持既有页面路由（`/`、`/#room/{rid}`、`/admin`）和所有既有浏览器验收兼容。
-   - 独立新版前端（`web/v2/`）由 `server.py` 提供 `GET /v2` → `302 /v2/`（保留查询串）与 `GET /v2/<subpath>` 静态服务，执行严格路径穿越、隐藏文件与扩展名白名单校验及显式 UTF-8 MIME（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 Windows `nosniff`）；遵循同源 CSP，禁止引入外部 CDN 资源。
-   - 两套前端完全解耦、共享 `docs/frontend-api.md` HTTP 合约。双向切换统一使用 `localStorage["loreport_ui_version"]`（`"classic"` | `"v2"`）、查询串覆盖 `?ui=classic|v2` 以及 `#room/<rid>` 房间上下文传递；首次访问 `/` 默认停留在经典版，访问 `/v2/` 仅在显式携带 `?ui=classic` 时跳回经典版。
+   - 独立新版前端（`web/v2/`）与幕间跑团桌（`web/v3/`）由 `server.py` 通过共享静态分发器（`_resolve_ui_asset`）提供 `GET /v2` → `302 /v2/`、`GET /v3` → `302 /v3/`（均保留查询串）以及 `GET /v2/<subpath>`、`GET /v3/<subpath>` 静态服务，执行严格路径穿越、隐藏文件与扩展名白名单校验及显式 UTF-8 MIME（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 Windows `nosniff`）；遵循同源 CSP，禁止引入外部 CDN 资源。
+   - 经典版与 V2 独立实现，幕间跑团桌复用房间工具和 AI 管理。三者共享 `docs/frontend-api.md` HTTP 合约。双向切换统一使用 `localStorage["loreport_ui_version"]`（`"classic"` | `"v2"`）、查询串覆盖 `?ui=classic|v2` 以及 `#room/<rid>` 房间上下文传递；首次访问 `/` 默认停留在经典版，访问 `/v2/` 仅在显式携带 `?ui=classic` 时跳回经典版。
 
 6. **BYOH 桥接与本机隔离边界**
    - 服务端不绑定模型、不保存模型密钥、不托管 AI 长期主人设与战役笔记；`agent_download()` 打包的 `.pyz` 仅依赖 Python 3.11+ 标准库（新增/调整 `bridge/` 文件时同步检查打包清单）。
@@ -81,6 +82,8 @@
 | QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |
 | Chrome Studio V2 前端验收 | `py -3.11 tests/v2_browser_acceptance.py` |
+| 审查场景回归（真实 Chrome） | `py -3.11 tests/v2_review_acceptance.py`、`py -3.11 tests/seat_map_review_acceptance.py`、`py -3.11 tests/rules_review_acceptance.py` |
+| Chrome 幕间跑团桌桌面与手机布局验收 | `py -3.11 tests/v3_browser_acceptance.py` |
 | Chrome 接入、大厅 AI 与后台验收 | `py -3.11 tests/agent_onboarding_browser.py`；`py -3.11 tests/lobby_agents_browser.py`；`py -3.11 tests/admin_browser_acceptance.py` |
 | 旧版升级兼容性复测 | 设置 `BYOH_PREVIOUS_SOURCE` 为可信旧版源码目录后运行 `py -3.11 -m unittest discover -s tests -p "test_previous_release.py" -v` |
 | 重房间混合压测（需 `psutil`） | `py -3.11 tests/room_load.py --mixed --seconds 20 --rooms 8 --seats 8` |

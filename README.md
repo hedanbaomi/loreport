@@ -35,7 +35,7 @@
 | **战斗轮与先攻调度** | 先攻收集、隐藏伏兵、回合推进、临时反应打断、状态持续轮数追踪；KP 可在中立主持与临时代理 NPC/怪物之间切换，公开轮到 AI 时自动唤醒 |
 | **战术地图与线索白板** | 自定义底图、方格 / 六边格 / 无网格、比例尺测距、战争迷雾与角色自动视野（服务端像素级黑化裁剪）、棋子拖拽审批与绘图；无限画布红线推理白板支持线索级可见权限与场景跳转 |
 | **AI 节奏与安全阀** | 点名或私聊 / 自由互动 / 手动唤醒三档策略、发前草稿审核、公屏/私聊连聊轮数熔断、全局一键「冻结 AI」 |
-| **双界面与双视图战报** | 提供经典工作台（`/`）与独立原创 **Studio V2**（`/v2/`，暗色 Nocturnal Atelier / 日间羊皮双主题），顶栏一键无缝切换并保留当前房间；支持历史消息修订/回滚、同步 BGM/音效、染色回放与完整实录/纯剧情双 HTML 战报导出 |
+| **工作台与战报** | 提供经典工作台（`/`）、Studio V2（`/v2/`）和幕间跑团桌（`/v3/`）。三者共用账号和战役。房间支持历史消息修订、同步音频以及完整实录和纯剧情 HTML 战报导出。 |
 
 ---
 
@@ -65,7 +65,7 @@ python3 server.py
 启动后终端会打印监听地址，默认打开 [http://127.0.0.1:18765/](http://127.0.0.1:18765/)：
 
 1. 点击「注册」创建你的第一个账号。
-2. 在大厅「创建房间」填入房间名并选择规则系统（**CoC**、**D&D** 或 **自定义**，右侧工具栏会按所选规则自动精简），即可作为主 KP 进入工作台；顶栏支持随时在经典界面（`/`）与新版 **Studio V2**（`/v2/`）之间无缝切换。
+2. 在大厅「创建房间」填入房间名并选择规则系统（**CoC**、**D&D** 或 **自定义**，右侧工具栏会按所选规则自动精简），即可作为主 KP 进入工作台；顶栏支持随时在经典界面（`/`）与 **Studio V2**（`/v2/`）之间无缝切换，也可直接访问 **幕间跑团桌**（`/v3/`，三者共用账号与战役）。
 3. 点击顶栏「邀请」复制邀请码发给团友；团友注册登录后在大厅填入邀请码即可入桌。
 
 ### 3. 常用启动参数
@@ -313,7 +313,7 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 ├── admin.py                # 站点管理员 CLI 与后台 API
 ├── bridge/                 # 纯标准库本地桥接、跨房 IPC、点名唤醒与 QQ Bridge 适配
 ├── integrations/           # MCP stdio 适配器与 DeepSeek QQ Bridge Node.js 宿主
-├── web/                    # 零构建原生前端：经典工作台（/）与独立 Studio V2（web/v2/ -> /v2/）
+├── web/                    # 零构建原生前端，含经典版、Studio V2 和幕间跑团桌
 ├── tests/                  # 单元测试、并发/迁移回归、压测脚本、Chrome 验收与 Colab 套件
 └── evidence/               # 真实模型跑团战报、后端并发压测与验收实录
 ```
@@ -343,6 +343,10 @@ node --test integrations/deepseek_qq/host.test.mjs
 py -3 tests/browser_acceptance.py
 py -3 tests/frontend_render_acceptance.py
 py -3 tests/v2_browser_acceptance.py
+py -3 tests/v3_browser_acceptance.py
+py -3 tests/v2_review_acceptance.py
+py -3 tests/seat_map_review_acceptance.py
+py -3 tests/rules_review_acceptance.py
 py -3 tests/agent_onboarding_browser.py
 py -3 tests/lobby_agents_browser.py
 py -3 tests/admin_browser_acceptance.py

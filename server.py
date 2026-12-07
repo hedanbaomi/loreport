@@ -60,7 +60,7 @@ ADMIN_FILES = {
     "/admin.js": "admin.js",
     "/admin.css": "admin.css",
 }
-V2_MIME_TYPES = {
+UI_MIME_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -81,8 +81,7 @@ ROOM_ROUTE = re.compile(
 ADMIN_ACCOUNT = re.compile(r"/api/admin/users/([0-9a-f]{24})(?:/(password|sessions))?")
 
 
-def _resolve_v2_asset(path):
-    sub = path.removeprefix("/v2/")
+def _resolve_ui_asset(version, sub):
     if not sub:
         sub = "index.html"
     if "\\" in sub or "\x00" in sub or sub.startswith("/") or "//" in sub:
@@ -90,14 +89,14 @@ def _resolve_v2_asset(path):
     parts = sub.split("/")
     if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
         raise LookupError()
-    mime = V2_MIME_TYPES.get(Path(sub).suffix.lower())
+    mime = UI_MIME_TYPES.get(Path(sub).suffix.lower())
     if not mime:
         raise LookupError()
-    v2_root = (WEB / "v2").resolve()
-    if not v2_root.is_dir():
+    root = (WEB / version).resolve()
+    if not root.is_dir():
         raise LookupError()
-    file = (v2_root / sub).resolve()
-    if not file.is_relative_to(v2_root) or not file.is_file():
+    file = (root / sub).resolve()
+    if not file.is_relative_to(root) or not file.is_file():
         raise LookupError()
     return file, mime
 
@@ -668,9 +667,9 @@ class Handler:
         if not path.startswith("/api/"):
             if post:
                 raise LookupError()
-            if path == "/v2":
+            if path in ("/v2", "/v3"):
                 query = urlsplit(self.path).query
-                location = "/v2/" + (
+                location = path + "/" + (
                     "?" + query
                     if query and "\r" not in query and "\n" not in query
                     else ""
@@ -678,8 +677,9 @@ class Handler:
                 return self.send(
                     302, b"", "text/plain; charset=utf-8", {"Location": location}
                 )
-            if path.startswith("/v2/"):
-                file, mime = _resolve_v2_asset(path)
+            if path.startswith(("/v2/", "/v3/")):
+                _, version, sub = path.split("/", 2)
+                file, mime = _resolve_ui_asset(version, sub)
                 return self.send(200, file.read_bytes(), mime)
             if path in ADMIN_FILES:
                 with app.db.transaction() as con:

@@ -21,11 +21,15 @@ import {
   el,
   openModal,
   toast,
+  uid,
 } from "./dom.js";
 
 const ASSISTANT_PERMS = [
   "chat", "combat", "cards", "map", "scenes", "modules", "ledger", "secrets", "drafts", "npc",
 ];
+
+/** Public body identifier length accepted by the server for `seat.add.persona`. */
+const BODY_IDENTITY_LIMIT = 120;
 
 export function createStudioPanel({ roomId, user, act }) {
   let currentView = null;
@@ -37,7 +41,12 @@ export function createStudioPanel({ roomId, user, act }) {
   });
 
   function openAddAiSeatModal() {
-    const nameInput = el("input", { type: "text", placeholder: "AI 席位名（如 守密人 / 助手小艾）", maxlength: "48" });
+    const nameInput = el("input", {
+      type: "text",
+      placeholder: "AI 席位名（如 守密人 / 助手小艾）",
+      maxlength: "48",
+      "data-testid": "seat-add-name",
+    });
     const roleSel = el(
       "select",
       null,
@@ -45,7 +54,30 @@ export function createStudioPanel({ roomId, user, act }) {
       el("option", { value: "assistant" }, "副 KP"),
       el("option", { value: "kp" }, "主 KP")
     );
-    const personaInput = el("textarea", { rows: "3", placeholder: "角色设定或人设摘要（可选）" });
+    // Public body identity only: how the agent introduces itself to the room.
+    // Never ask for a character/persona blurb here. Blank is fine — the server
+    // then mints an independent body identifier (not the seat ID).
+    const identityInput = el("input", {
+      type: "text",
+      maxlength: String(BODY_IDENTITY_LIMIT),
+      placeholder: "公开称呼，如 银钥匙（可留空）",
+      "data-testid": "seat-add-body-identity",
+    });
+    // One client action id per *intent*, and the payload is frozen with it: if a
+    // submit's outcome is unknown (network error / lost response), the retry
+    // replays byte-identical parameters. Later edits become a new intent (new
+    // form), never a silent duplicate submission.
+    let pending = null;
+
+    function seatAddAction(name, role, bodyIdentity) {
+      if (!pending) {
+        pending = {
+          id: uid("seat-add"),
+          data: { name, role, ...(bodyIdentity ? { persona: bodyIdentity } : {}) },
+        };
+      }
+      return pending;
+    }
 
     openModal({
       title: "添加 AI 席位",
@@ -53,57 +85,89 @@ export function createStudioPanel({ roomId, user, act }) {
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "AI 名称"), nameInput),
           el("label", { class: "field" }, el("span", { class: "field-label" }, "席位角色"), roleSel),
-          el("label", { class: "field" }, el("span", { class: "field-label" }, "人设简介"), personaInput)
+          el(
+            "label",
+            { class: "field" },
+            el(
+              "span",
+              { class: "field-label" },
+              "公开本体标识",
+              el("span", { class: "field-hint" }, `${BODY_IDENTITY_LIMIT} 字内 · 可留空`),
+            ),
+            identityInput,
+            el(
+              "span",
+              { class: "field-hint" },
+              "仅填公开称呼；不要写人设简介。留空时自动生成独立标识。",
+            ),
+          )
         );
         setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
+        const submitBtn = el("button", {
+          type: "button",
+          class: "btn-primary",
+          "data-testid": "seat-add-submit",
+          onClick: async () => {
+            const name = nameInput.value.trim();
+            if (!name) {
+              toast("请填写 AI 名称", "warn");
+              return;
+            }
+            if (submitBtn.disabled) return; // double-click guard
+            submitBtn.disabled = true;
+            for (const field of [nameInput, roleSel, identityInput]) field.disabled = true;
+            const bodyIdentity = identityInput.value.trim().slice(0, BODY_IDENTITY_LIMIT);
+            const request = seatAddAction(name, roleSel.value, bodyIdentity);
+            const sentName = request.data.name;
+            try {
+              const res = await act("seat.add", request.data, request.id);
+              if (!submitBtn.isConnected) return;
+              close();
+              if (res?.credential) {
+                openModal({
+                  title: `AI 席位已创建 · ${sentName}`,
+                  buildBody: (b) => {
+                    b.append(
+                      el("div", { class: "banner-alert warn" }, "一次性接入凭证仅本次显示，也可稍后使用「配对码」一键接入。"),
+                      el("pre", { class: "copy-box" }, res.credential)
+                    );
+                  },
+                  buildFooter: (f, c2) => {
+                    f.append(
+                      el("button", {
+                        type: "button",
+                        class: "btn-primary",
+                        onClick: async () => {
+                          await copyText(res.credential);
+                          toast("已复制凭证", "ok");
+                        },
+                      }, "复制凭证"),
+                      el("button", { type: "button", class: "btn-ghost", onClick: c2 }, "关闭")
+                    );
+                  },
+                });
+              } else {
+                toast(`已添加 AI 席位「${sentName}」`, "ok");
+              }
+            } catch (err) {
+              if (!submitBtn.isConnected) return;
+              // A rejected request can be corrected. An unknown outcome must
+              // replay exactly what the server may already have committed.
+              if ([400, 403, 404, 422].includes(err.status)) {
+                pending = null;
+                for (const field of [nameInput, roleSel, identityInput]) field.disabled = false;
+              }
+              toast(err.message || "添加 AI 席位失败，可重试", "error");
+              submitBtn.disabled = false;
+              submitBtn.textContent = "重试创建 AI 席位";
+            }
+          },
+        }, "创建 AI 席位");
         footer.append(
           el("button", { type: "button", class: "btn-ghost", onClick: close }, "取消"),
-          el("button", {
-            type: "button",
-            class: "btn-primary",
-            onClick: async () => {
-              const name = nameInput.value.trim();
-              if (!name) return;
-              try {
-                const res = await act("seat.add", {
-                  name,
-                  role: roleSel.value,
-                  persona: personaInput.value.trim(),
-                });
-                close();
-                if (res?.credential) {
-                  openModal({
-                    title: `AI 席位已创建 · ${name}`,
-                    buildBody: (b) => {
-                      b.append(
-                        el("div", { class: "banner-alert warn" }, "一次性接入凭证仅本次显示，也可稍后使用「配对码」一键接入。"),
-                        el("pre", { class: "copy-box" }, res.credential)
-                      );
-                    },
-                    buildFooter: (f, c2) => {
-                      f.append(
-                        el("button", {
-                          type: "button",
-                          class: "btn-primary",
-                          onClick: async () => {
-                            await copyText(res.credential);
-                            toast("已复制凭证", "ok");
-                          },
-                        }, "复制凭证"),
-                        el("button", { type: "button", class: "btn-ghost", onClick: c2 }, "关闭")
-                      );
-                    },
-                  });
-                } else {
-                  toast(`已添加 AI 席位「${name}」`, "ok");
-                }
-              } catch (err) {
-                toast(err.message || "添加 AI 席位失败", "error");
-              }
-            },
-          }, "创建 AI 席位")
+          submitBtn
         );
       },
     });

@@ -83,13 +83,18 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
     class: "btn-ghost btn-sm",
     "data-testid": "lobby-logout",
     onClick: async () => {
+      logoutBtn.disabled = true;
       try {
         await api.logout();
-      } catch {
-        // Proceed to local cleanup regardless
+      } catch (err) {
+        if (err.status !== 401) {
+          toast(err.message || "退出失败，请重试", "error");
+          logoutBtn.disabled = false;
+          return;
+        }
       }
       toast("已退出登录", "info");
-      onLoggedOut();
+      await onLoggedOut();
     },
   }, "退出");
 
@@ -741,6 +746,7 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
     } else {
       renderCampaignsTab();
     }
+    mainContainer.append(el("a", {href:"/v3/"}, "打开幕间跑团桌 ↗"));
   }
 
   renderMain();

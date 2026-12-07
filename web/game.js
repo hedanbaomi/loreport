@@ -383,7 +383,7 @@ export function renderGame(container, ctx) {
     ["advantage", "优势"],
     ["disadvantage", "劣势"],
   ]);
-  const modifier = input("D&D 优势 / 劣势修正", "0", "number");
+  const modifier = input("D&D 检定修正", "0", "number");
   const secret = select("骰点可见范围", [
     ["public", "公开"],
     ["self_gm", "暗骰（自己和主持团队）"],
@@ -480,13 +480,18 @@ export function renderGame(container, ctx) {
       }),
     ),
   ]);
+  const dndModifierValue = () => {
+    if (modifier.hidden) return 0;
+    const raw = String(modifier.value ?? "").trim();
+    return raw === "" ? 0 : raw;
+  };
   const dndQuickRolls = makeQuickRow("dnd", "D&D 快捷掷骰", [
     button("1d20 检定", () =>
       run("roll", {
         expression: "1d20",
         system: "dnd",
         advantage: "normal",
-        modifier: modifier.hidden ? "0" : modifier.value,
+        modifier: dndModifierValue(),
         label: "D&D 检定",
         ...quickVisibilityPayload(),
       }),
@@ -496,7 +501,7 @@ export function renderGame(container, ctx) {
         expression: "1d20",
         system: "dnd",
         advantage: "advantage",
-        modifier: modifier.hidden ? "0" : modifier.value,
+        modifier: dndModifierValue(),
         label: "D&D 优势检定",
         ...quickVisibilityPayload(),
       }),
@@ -506,7 +511,7 @@ export function renderGame(container, ctx) {
         expression: "1d20",
         system: "dnd",
         advantage: "disadvantage",
-        modifier: modifier.hidden ? "0" : modifier.value,
+        modifier: dndModifierValue(),
         label: "D&D 劣势检定",
         ...quickVisibilityPayload(),
       }),
@@ -579,7 +584,7 @@ export function renderGame(container, ctx) {
     ...(target.value !== "" ? { target: target.value } : {}),
     ...(system.value === "coc" && !bonus.hidden ? { bonus: bonus.value } : {}),
     ...(system.value === "dnd" && !advantage.hidden
-      ? { advantage: advantage.value, modifier: modifier.value }
+      ? { advantage: advantage.value, modifier: dndModifierValue() }
       : {}),
     ...(rollCard.value && attribute.value
       ? {

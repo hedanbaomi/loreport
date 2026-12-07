@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f8f5">
+  <meta name="description" content="幕间多人跑团桌。与团友和自己的 AI 共同探索场景、检定行动并记录战役。">
+  <meta property="og:title" content="幕间跑团桌 · Loreport">
+  <meta property="og:description" content="与团友和自己的 AI 共同探索场景、检定行动并记录战役。">
+  <meta property="og:image" content="/v3/tide-map.webp">
+  <title>幕间跑团桌 · Loreport</title>
+  <link rel="icon" href="/loreport-icon.svg">
+  <link rel="stylesheet" href="/v2/css/tokens.css">
+  <link rel="stylesheet" href="/v2/css/base.css">
+  <link rel="stylesheet" href="/v2/css/panels.css">
+  <link rel="stylesheet" href="/v2/css/timeline.css">
+  <link rel="stylesheet" href="./assets/motion/motion.css">
+  <link rel="stylesheet" href="./assets/moments/word-highlight/moment.css">
+  <link rel="stylesheet" href="./desk.css">
+</head>
+<body>
+  <header class="masthead nav">
+    <a class="skip-link" href="#desk">跳至主内容</a>
+    <a class="imprint" href="/v3/" aria-label="幕间跑团桌首页"><img src="/loreport-icon.svg" width="32" height="32" alt=""><span lang="en">Loreport</span></a>
+    <nav aria-label="界面切换"><a id="classic-link" href="/?ui=classic">经典版</a><a id="studio-link" href="/v2/">Studio V2</a></nav>
+  </header>
+  <main id="desk" tabindex="-1"><p role="status">正在打开跑团桌…</p></main>
+  <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
+  <div id="modal-layer" class="modal-layer" hidden></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

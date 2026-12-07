@@ -228,7 +228,7 @@ export function createDicePanel({ act }) {
           data.attributeMode = attrModeSelect.value;
         } else {
           const expr = exprInput.value.trim();
-          if (expr && dndAdv === "normal") {
+          if (expr && !/^(?:1)?d20$/i.test(expr) && dndAdv === "normal") {
             data.expression = expr;
           } else {
             data.modifier = Number(modInput.value || 0);

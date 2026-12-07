@@ -9,14 +9,14 @@ import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
 import { clear, el, openModal, toast } from "./dom.js";
 
 const COC_VITALS = [
-  { res: "hp", label: "HP 体力", cls: "hp", aliases: ["HP", "生命", "体力"], maxAliases: ["HP上限", "最大HP", "HPMax", "MAXHP"] },
+  { res: "hp", label: "HP 体力", cls: "hp", aliases: ["HP", "生命", "体力"], maxAliases: ["HP_MAX", "HP上限", "最大HP", "HPMax", "MAXHP"] },
   { res: "san", label: "SAN 理智", cls: "san", aliases: ["SAN", "理智", "理智值"], maxAliases: ["SAN上限", "最大SAN", "SANMax", "MAXSAN"] },
   { res: "mp", label: "MP 魔法", cls: "mp", aliases: ["MP", "魔法", "魔力"], maxAliases: ["MP上限", "最大MP", "MPMax", "MAXMP"] },
   { res: "luck", label: "幸运 LUCK", cls: "luck", aliases: ["幸运", "LUCK", "运气"], maxAliases: [] },
 ];
 
 const DND_VITALS = [
-  { res: "hp", label: "HP 生命", cls: "hp", aliases: ["HP", "生命", "生命值"], maxAliases: ["HP上限", "最大HP", "HPMax", "MAXHP"] },
+  { res: "hp", label: "HP 生命", cls: "hp", aliases: ["HP", "生命", "生命值"], maxAliases: ["HP_MAX", "HP上限", "最大HP", "HPMax", "MAXHP"] },
   { res: "slots", label: "法术位", cls: "slots", aliases: ["法术位", "SLOTS", "环位"], maxAliases: ["法术位上限", "最大法术位"] },
 ];
 
@@ -134,9 +134,9 @@ export function createSheetPanel({ act, onQuickRollAttribute }) {
   function openStModal(card) {
     const rs = normalizeRuleset(currentView);
     const placeholder = rs === "coc"
-      ? ".st 力量60 敏捷55 意志65 HP12 HP上限12 SAN65 MP13 幸运50 侦查70 图书馆60"
+      ? ".st 力量60 敏捷55 意志65 HP12 HP_MAX12 SAN65 MP13 幸运50 侦查70 图书馆60"
       : rs === "dnd"
-        ? ".st 力量16 敏捷14 体质15 智力10 感知12 魅力8 HP24 HP上限24 AC16 法术位3"
+        ? ".st 力量16 敏捷14 体质15 智力10 感知12 魅力8 HP24 HP_MAX24 AC16 法术位3"
         : ".st HP12 力量60 敏捷50";
     const input = el("textarea", { rows: "4", placeholder });
     openModal({

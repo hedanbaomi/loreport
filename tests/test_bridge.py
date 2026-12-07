@@ -827,6 +827,84 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(sample=sample[:40]):
                 self.assertEqual(parse_model_response(sample), {"text": sample})
 
+    def test_invalid_structured_fields_keep_prose_and_drop_actions(self):
+        for sample in ['{"text":"hi"}', '```json\n{"text":"hi"}\n```']:
+            with self.subTest(sample=sample):
+                self.assertEqual(parse_model_response(sample), {"text": "hi"})
+        prose = "我把灯罩取下，把纸条塞进夹层。"
+        archive = [{"op": "room.archive", "data": {"archived": True}}]
+        payloads = [
+            {"text": prose, "aside": 42, "intents": archive},
+            {"text": prose, "aside": ["不是文字"], "continue": False, "intents": archive},
+            {"text": prose, "aside": "备注", "intents": "not-a-list"},
+            {"text": prose, "aside": None, "continue": "yes", "intents": archive},
+        ]
+        for payload in payloads:
+            raw = json.dumps(payload, ensure_ascii=False, indent=2)
+            samples = [
+                f"```json\n{raw}\n```",
+                f"```\n{raw}\n```",
+                f"~~~json\n{raw}\n~~~",
+                f"```json {json.dumps(payload, ensure_ascii=False)} ```",
+                raw,
+            ]
+            for sample in samples:
+                with self.subTest(payload=payload, sample=sample[:40]):
+                    self.assertEqual(parse_model_response(sample), {"text": prose})
+
+    def test_http_adapter_invalid_aside_keeps_prose_without_executing_intents(self):
+        prose = "我退到走廊，把门轻轻合上。"
+        reply = (
+            "以下是结构化回复：\n```json\n"
+            + json.dumps(
+                {
+                    "text": prose,
+                    "aside": 17,
+                    "intents": [{"op": "room.archive", "data": {"archived": True}}],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n```"
+        )
+
+        class MalformedAsideHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.dumps(
+                    {"choices": [{"message": {"content": reply}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), MalformedAsideHandler)
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+
+        server = FakeServer()
+        adapter = HTTPAdapter(
+            f"http://127.0.0.1:{http.server_port}/v1/chat/completions", "local"
+        )
+        process_once(server, self.memory, adapter, "admin", HostPolicy({}))
+        self.assertEqual([item[0] for item in server.actions], ["bridge.reply"])
+        self.assertEqual(
+            server.actions[0][1], {"job": "j1", "text": prose, "channel": "ic"}
+        )
+        campaign = json.loads(
+            (self.memory.root / "campaign.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(campaign["facts"], [])
+
     def test_http_adapter_fenced_json_end_to_end_preserves_aside_intents_memory(self):
         fenced_reply = (
             "<think>先检定再记笔记</think>\n"

@@ -17,6 +17,8 @@ const NODE_KIND_LABELS = {
 export function createScenesPanel({ roomId, act }) {
   let currentView = null;
   let localSceneId = null;
+  // Following the room-wide `scenes.active` until the user picks a local preview.
+  let followActive = true;
   let mapTool = "move"; // "move" | "ping" | "mark" | "fog_reveal" | "fog_cover"
   let selectedTokenId = null;
   let boardPan = { x: 0, y: 0, zoom: 1 };
@@ -393,8 +395,58 @@ export function createScenesPanel({ roomId, act }) {
 
     // Map Image + SVG Grid + Tokens + Marks
     const imgUrl = api.mapImageUrl(roomId, scene.id, `${scene.revision ?? 0}-${view.revision ?? 0}`);
+    const viewport = el("div", { class: "map-viewport" });
+
+    // Map image + overlay share one surface whose box *is* the bitmap's box:
+    // the surface is sized from the bitmap's own aspect ratio, so the visual
+    // rectangle and the clickable rectangle can never diverge. The square
+    // viewport only centres it; its leftover area is pure padding.
     const mapImg = el("img", { class: "map-image", src: imgUrl, alt: scene.name || "地图" });
-    const overlay = el("div", { class: "map-overlay" });
+    const overlay = el("div", { class: "map-overlay", "data-testid": "map-overlay" });
+    const surface = el(
+      "div",
+      { class: "map-surface", "data-testid": "map-surface", "data-ready": "0" },
+      mapImg,
+      overlay,
+    );
+    // The viewport is square. A fractional width and the intrinsic ratio fit
+    // both wide and tall images, including after a panel or window resize.
+    const readRatio = () => {
+      const { naturalWidth: width, naturalHeight: height } = mapImg;
+      if (width && height) {
+        surface.style.width = Math.min(1, width / height) * 100 + "%";
+        surface.style.aspectRatio = width + " / " + height;
+        surface.dataset.ready = "1";
+      }
+    };
+    mapImg.addEventListener("load", readRatio);
+    mapImg.addEventListener("error", () => { surface.dataset.ready = "0"; });
+    if (mapImg.complete) readRatio();
+
+    /** Client point -> map coordinate, or null outside the bitmap's box. */
+    const surfacePoint = (clientX, clientY) => {
+      if (surface.dataset.ready !== "1") return null;
+      const rect = surface.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+      if (localX < -0.5 || localY < -0.5 || localX > rect.width + 0.5 || localY > rect.height + 0.5) {
+        return null;
+      }
+      return {
+        x: Math.round(Math.max(0, Math.min(1, localX / rect.width)) * 1000),
+        y: Math.round(Math.max(0, Math.min(1, localY / rect.height)) * 1000),
+      };
+    };
+    // Percentage style for a map point / rectangle inside the surface. The
+    // surface box equals the bitmap box, so these are exact by construction.
+    const overlayPoint = (x, y) => ({ left: `${x / 10}%`, top: `${y / 10}%` });
+    const overlayRect = (x, y, w, h) => ({
+      left: `${x / 10}%`,
+      top: `${y / 10}%`,
+      width: `${w / 10}%`,
+      height: `${h / 10}%`,
+    });
 
     // Optional square grid overlay
     if (scene.grid === "square" && scene.grid_size >= 10) {
@@ -402,6 +454,7 @@ export function createScenesPanel({ roomId, act }) {
       const svg = document.createElementNS(svgNS, "svg");
       svg.setAttribute("class", "map-grid-svg");
       svg.setAttribute("viewBox", "0 0 1000 1000");
+      svg.setAttribute("preserveAspectRatio", "none");
       const step = Math.max(20, Number(scene.grid_size));
       for (let p = step; p < 1000; p += step) {
         const vLine = document.createElementNS(svgNS, "line");
@@ -435,8 +488,7 @@ export function createScenesPanel({ roomId, act }) {
         {
           class: `map-token${isCurrent ? " is-current" : ""}`,
           style: {
-            left: `${(tk.x / 10).toFixed(2)}%`,
-            top: `${(tk.y / 10).toFixed(2)}%`,
+            ...overlayPoint(tk.x, tk.y),
             boxShadow: isSelected ? "0 0 0 3px var(--accent)" : undefined,
           },
           title: `${tk.name} (${Math.round(tk.x)}, ${Math.round(tk.y)})${tk.max_hp > 0 ? ` HP ${tk.hp}/${tk.max_hp}` : ""}`,
@@ -465,10 +517,7 @@ export function createScenesPanel({ roomId, act }) {
         "div",
         {
           class: `map-mark${mk.kind === "ping" ? " ping" : ""}`,
-          style: {
-            left: `${(mk.x / 10).toFixed(2)}%`,
-            top: `${(mk.y / 10).toFixed(2)}%`,
-          },
+          style: overlayPoint(mk.x, mk.y),
           title: canDelete ? "点击可移除此标记" : (mk.text || mk.kind),
           onClick: async (e) => {
             e.stopPropagation();
@@ -486,43 +535,52 @@ export function createScenesPanel({ roomId, act }) {
       overlay.appendChild(markEl);
     }
 
-    const viewport = el("div", { class: "map-viewport" }, mapImg, overlay);
+    viewport.append(surface);
 
-    // Fog drag or click handler
+    // Fog drag or click handler. Events are bound to the surface (the bitmap
+    // box), so the padding never receives them at all.
+    let groundPointer = null;
     let dragStart = null;
     let previewRect = null;
 
     function clientToMapCoord(e) {
-      const rect = viewport.getBoundingClientRect();
-      const x = Math.max(0, Math.min(1000, ((e.clientX - rect.left) / rect.width) * 1000));
-      const y = Math.max(0, Math.min(1000, ((e.clientY - rect.top) / rect.height) * 1000));
-      return { x: Math.round(x), y: Math.round(y) };
+      return surfacePoint(e.clientX, e.clientY);
     }
 
-    viewport.addEventListener("pointerdown", (e) => {
-      if (!writable) return;
+    surface.addEventListener("pointerdown", (e) => {
+      if (!writable || e.target.closest(".map-token, .map-mark")) return;
+      const start = clientToMapCoord(e);
+      if (!start || e.button !== 0 || !e.isPrimary) return;
+      groundPointer = e.pointerId;
+      surface.setPointerCapture(e.pointerId);
       if (mapTool === "fog_reveal" || mapTool === "fog_cover") {
-        dragStart = clientToMapCoord(e);
+        dragStart = start;
         previewRect = el("div", { class: "map-fog-preview" });
         overlay.appendChild(previewRect);
       }
     });
 
-    viewport.addEventListener("pointermove", (e) => {
+    surface.addEventListener("pointermove", (e) => {
       if (!dragStart || !previewRect) return;
       const cur = clientToMapCoord(e);
+      if (!cur) return;
       const x0 = Math.min(dragStart.x, cur.x);
       const y0 = Math.min(dragStart.y, cur.y);
       const w = Math.abs(cur.x - dragStart.x);
       const h = Math.abs(cur.y - dragStart.y);
-      previewRect.style.left = `${x0 / 10}%`;
-      previewRect.style.top = `${y0 / 10}%`;
-      previewRect.style.width = `${w / 10}%`;
-      previewRect.style.height = `${h / 10}%`;
+      Object.assign(previewRect.style, overlayRect(x0, y0, w, h));
     });
 
-    viewport.addEventListener("pointerup", async (e) => {
-      if (!writable) return;
+    surface.addEventListener("lostpointercapture", () => {
+      groundPointer = null;
+      dragStart = null;
+      previewRect?.remove();
+      previewRect = null;
+    });
+
+    surface.addEventListener("pointerup", async (e) => {
+      if (!writable || e.pointerId !== groundPointer) return;
+      groundPointer = null;
       const pt = clientToMapCoord(e);
       if (dragStart && (mapTool === "fog_reveal" || mapTool === "fog_cover")) {
         const start = dragStart;
@@ -531,6 +589,7 @@ export function createScenesPanel({ roomId, act }) {
           previewRect.remove();
           previewRect = null;
         }
+        if (!pt) return; // released inside the padding: ignore entirely
         const x = Math.min(start.x, pt.x);
         const y = Math.min(start.y, pt.y);
         const w = Math.max(10, Math.abs(pt.x - start.x));
@@ -555,6 +614,7 @@ export function createScenesPanel({ roomId, act }) {
       if (mapTool === "move" && selectedTokenId) {
         const tk = (scene.tokens || []).find((t) => t.id === selectedTokenId);
         if (!tk) return;
+        if (!pt) return; // clicked the padding instead of the bitmap
         const distUnits = ((Math.hypot(pt.x - tk.x, pt.y - tk.y) / (scene.grid_size || 50)) * (scene.scale || 1)).toFixed(1);
         try {
           await act("scene.move", {
@@ -569,12 +629,14 @@ export function createScenesPanel({ roomId, act }) {
           toast(err.message || "移动失败", "error");
         }
       } else if (mapTool === "ping") {
+        if (!pt) return;
         try {
           await act("scene.ping", { scene: scene.id, x: pt.x, y: pt.y, text: view.me?.name || "Ping" });
         } catch (err) {
           toast(err.message || "Ping 失败", "error");
         }
       } else if (mapTool === "mark") {
+        if (!pt) return;
         const markInput = el("input", { type: "text", value: "线索点", maxlength: "200", placeholder: "标记说明文字" });
         openModal({
           title: `放置地图标记 (${pt.x}, ${pt.y})`,
@@ -743,26 +805,50 @@ export function createScenesPanel({ roomId, act }) {
     const scenes = currentView.scenes || { active: null, items: [] };
     const items = scenes.items || [];
     const admin = isSceneAdmin(currentView);
+    const activeId = scenes.active || null;
+    const activeVisible = Boolean(activeId && items.some((it) => it.id === activeId));
 
-    if (!localSceneId || !items.some((it) => it.id === localSceneId)) {
-      localSceneId = scenes.active || items[0]?.id || null;
+    const visibleActiveId = activeVisible ? activeId : null;
+
+    // Follow the room-wide active scene unless the user deliberately previewed
+    // another one. A vanished target (deleted / hidden / re-activated) always
+    // resets to following so nobody is stranded on a stale local preview.
+    const localVisible = Boolean(localSceneId && items.some((it) => it.id === localSceneId));
+    if (!localVisible) {
+      followActive = true;
+      localSceneId = visibleActiveId || items[0]?.id || null;
+    } else if (followActive) {
+      if (visibleActiveId) {
+        localSceneId = visibleActiveId;
+      }
+      // activeId === null means the room has no visible active scene: keep the
+      // local pick on screen and do not fabricate one.
+    } else if (visibleActiveId && localSceneId === visibleActiveId) {
+      // The locally previewed scene is now the room-wide active scene (either
+      // activated here or by another admin): resume following cleanly.
+      followActive = true;
     }
 
+    const following = followActive && activeVisible;
     const sceneSelect = el(
       "select",
-      { style: { flex: "1" }, "aria-label": "切换场景" },
+      { style: { flex: "1" }, "aria-label": "切换场景", "data-testid": "scene-select" },
       items.length
         ? items.map((s) =>
             el(
               "option",
               { value: s.id, selected: s.id === localSceneId },
-              `${s.kind === "board" ? "🗂 白板" : "🗺 地图"} · ${s.name}${s.id === scenes.active ? " ★" : ""}`
+              `${s.kind === "board" ? "🗂 白板" : "🗺 地图"} · ${s.name}${s.id === activeId ? " ★" : ""}`
             )
           )
         : el("option", { value: "" }, "暂无可见场景")
     );
     sceneSelect.addEventListener("change", () => {
-      localSceneId = sceneSelect.value;
+      const picked = sceneSelect.value;
+      localSceneId = picked;
+      // Picking the active scene by hand resumes following; anything else is a
+      // deliberate local preview that must survive later room updates.
+      followActive = picked === activeId;
       selectedTokenId = null;
       lastDigest = "";
       render();
@@ -772,6 +858,22 @@ export function createScenesPanel({ roomId, act }) {
       "div",
       { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
       sceneSelect,
+      activeVisible && !following
+        ? el("button", {
+            type: "button",
+            class: "btn-xs btn-room-accent",
+            "data-testid": "scene-follow-active",
+            title: "跟随全房当前场景",
+            onClick: () => {
+              followActive = true;
+              localSceneId = activeId;
+              selectedTokenId = null;
+              lastDigest = "";
+              render();
+              toast("已恢复跟随全房场景", "ok");
+            },
+          }, "↻ 恢复跟随")
+        : null,
       admin ? el("button", { type: "button", class: "btn-xs btn-soft", onClick: () => openCreateSceneModal("map") }, "+ 地图") : null,
       admin ? el("button", { type: "button", class: "btn-xs btn-soft", onClick: () => openCreateSceneModal("board") }, "+ 白板") : null
     );
@@ -781,6 +883,22 @@ export function createScenesPanel({ roomId, act }) {
     if (!activeScene) {
       root.append(el("div", { class: "empty-state" }, "房间尚无可见地图或推理白板。"));
       return;
+    }
+
+    if (following || (!activeVisible && activeId === null)) {
+      root.append(
+        el("div", { class: "field-hint", "data-testid": "scene-follow-state" },
+          following ? "★ 正在跟随全房当前场景" : "全房当前无激活场景，显示本地选择")
+      );
+    } else if (!followActive || !activeVisible) {
+      root.append(
+        el("div",
+          { class: "banner-alert warn", "data-testid": "scene-local-preview" },
+          activeVisible
+            ? "本地预览中：全房当前场景是别的场景，其他同步不会把你切走。"
+            : "本地预览中：全房当前场景尚未可见（已删除或被隐藏），可切换或恢复跟随。"
+        )
+      );
     }
 
     if (admin) {
@@ -796,7 +914,19 @@ export function createScenesPanel({ roomId, act }) {
               ? el("button", {
                   type: "button",
                   class: "btn-xs btn-soft",
-                  onClick: () => act("scene.activate", { scene: activeScene.id }).then(() => toast("已设为当前场景", "ok")).catch((e) => toast(e.message, "error")),
+                  onClick: () => {
+                    const targetSceneId = activeScene.id;
+                    act("scene.activate", { scene: targetSceneId })
+                      .then(() => {
+                        if (localSceneId === targetSceneId) {
+                          followActive = true;
+                          lastDigest = "";
+                          if (currentView?.scenes?.active === targetSceneId) render();
+                        }
+                        toast("已设为当前场景", "ok");
+                      })
+                      .catch((e) => toast(e.message, "error"));
+                  },
                 }, "设为当前")
               : null,
             el("button", {
@@ -807,6 +937,7 @@ export function createScenesPanel({ roomId, act }) {
                 try {
                   await act("scene.delete", { scene: activeScene.id });
                   localSceneId = null;
+                  followActive = true;
                   toast("场景已删除", "info");
                 } catch (err) {
                   toast(err.message || "删除失败", "error");
@@ -832,6 +963,7 @@ export function createScenesPanel({ roomId, act }) {
       const digest = JSON.stringify({
         scenes: view?.scenes,
         localSceneId,
+        followActive,
         mapTool,
         selectedTokenId,
         admin: isSceneAdmin(view),

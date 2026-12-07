@@ -811,13 +811,21 @@ def apply(room, seat, op, data, emit):
             total, detail = _coc_roll(data.get("bonus", 0))
             expr = "CoC 百分骰"
         elif system == "dnd" and (
-            attribute_value is not None or data.get("advantage", "normal") != "normal"
+            attribute_value is not None
+            or data.get("advantage", "normal") != "normal"
+            or (not macro and "modifier" in data and expr.strip().lower() in ("d20", "1d20"))
         ):
             advantage = data.get("advantage", "normal")
             if advantage not in ("normal", "advantage", "disadvantage"):
                 raise ValueError("优势状态无效")
             if attribute_value is None:
-                modifier = _num(data.get("modifier", 0), "检定修正")
+                raw_modifier = data.get("modifier", 0)
+                if raw_modifier in (None, "") or (
+                    isinstance(raw_modifier, str) and not raw_modifier.strip()
+                ):
+                    modifier = 0
+                else:
+                    modifier = _num(raw_modifier, "检定修正")
             else:
                 mode = data.get("attributeMode", "score")
                 if mode not in ("score", "modifier"):

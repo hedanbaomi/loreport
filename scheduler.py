@@ -431,6 +431,15 @@ def wake_referee(room, actor, seat_id, event):
     return _wake_combat(room, actor, seat_id, event, "referee")
 
 
+def _mention_budget(room, state, channel):
+    """Slots one human message may still spend without freeing in-flight work."""
+    limit = _limit(room, channel)
+    if limit <= 0:
+        return 0
+    chain = state["chains"].get(_scope(channel), {"count": 0})
+    return max(1, limit - chain["count"])
+
+
 def on_event(room, event, targets):
     channel = event.get("channel", "")
     if channel not in ("ic", "ooc") and not channel.startswith("dm/"):
@@ -453,8 +462,18 @@ def on_event(room, event, targets):
             _claim(room, _chain(state, channel), channel)
     if not _closed(room, channel):
         choices = targets if isinstance(targets, dict) else dict.fromkeys(targets)
+        # A human OOC mention may run alongside a reserved IC turn. Bound that
+        # exception per message, counting only seats actually queued or woken.
+        capped = source.get("kind") == "human" and channel == "ooc"
+        allowance = _mention_budget(room, state, channel) if capped else None
         for seat_id in sorted(choices, key=lambda sid: choices[sid] != "mention"):
-            wake(room, seat_id, event, reason=choices[seat_id])
+            mention = capped and choices[seat_id] == "mention"
+            if mention and not allowance:
+                continue
+            pending = state.get("mentions", {}).get(seat_id)
+            job = wake(room, seat_id, event, reason=choices[seat_id])
+            if mention and (job or state.get("mentions", {}).get(seat_id) is not pending):
+                allowance -= 1
 
 
 def _job(room, seat, job_id):
