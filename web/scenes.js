@@ -273,12 +273,18 @@ function renderContent(container, ctx) {
   if (isManager && canPlay) {
     bar.append(
       button("新建", () => {
+        const ruleset = String(
+          ctx.view?.ruleset || ctx.view?.settings?.ruleset || "",
+        ).toLowerCase();
+        const inferredCoc =
+          ruleset === "coc" ||
+          (!ruleset && /coc|克苏鲁|克蘇魯/i.test(ctx.view?.settings?.rule || ""));
         const kind = dropdown(
           [
             ["map", "地图"],
             ["board", "白板"],
           ],
-          "map",
+          inferredCoc ? "board" : "map",
           "场景类型",
         );
         const name = textInput("", 100);

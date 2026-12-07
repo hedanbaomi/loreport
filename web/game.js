@@ -7,10 +7,130 @@ export function renderGame(container, ctx) {
   const chosenFiles = new Map();
   let syncQueue = Promise.resolve();
   let latestView = ctx.view || {};
-  let lastRule;
+  let lastRuleset = null;
   let lastPanelSig = "";
   let dirty = true;
   let cardToolsInitialized = false;
+
+  const RULESET_META = {
+    coc: {
+      badge: "CoC 规则",
+      defaultSystem: "coc",
+      defaultExpr: "1d100",
+      diceHint:
+        "CoC 百分检定：可从调查员卡读取技能或 SAN，支持奖惩骰与困难 / 极难成功判定。",
+      combatHeading: "敏捷序与战斗轮",
+      combatHint: "CoC 可按敏捷（DEX）录入行动序，或使用 1d100 裁定。",
+      rosterHeading: "调查员卡与资源",
+      exprPlaceholder: "骰式，如 1d100、1d6+1d4",
+      targetPlaceholder: "目标技能值（可选）",
+      attrPlaceholder: "调查员技能 / SAN（如 侦查、SAN）",
+      stPlaceholder: "单行录卡，如 .st 力量60敏捷50 HP12 SAN55 侦查65",
+      keyPlaceholder: "数值名称，如 HP / SAN / 侦查",
+      sourcePlaceholder:
+        "粘贴 CoC 调查员卡。支持 .st 数值行、属性技能、HP/SAN/MP/幸运，以及背景、随身物品、疯狂症状等栏目。",
+      templateLabel: "填入 CoC 调查员模板",
+      templateText:
+        ".st 力量50体质50体型50敏捷50外貌50智力60意志60教育70 HP10 HP_MAX10 MP12 SAN60 幸运50 侦查60 图书馆60",
+      systemOptions: [
+        ["coc", "CoC 百分检定"],
+        ["generic", "普通骰（伤害 / 理智）"],
+      ],
+      resourceOptions: [
+        ["hp", "HP 生命"],
+        ["san", "SAN 理智"],
+        ["mp", "MP 魔法"],
+        ["luck", "幸运"],
+        ["ammo", "弹药"],
+      ],
+    },
+    dnd: {
+      badge: "D&D 规则",
+      defaultSystem: "dnd",
+      defaultExpr: "1d20",
+      diceHint:
+        "D&D 检定：支持 d20 优势 / 劣势、能力值修正或技能修正，并与 DC 难度对比。",
+      combatHeading: "先攻与战斗轮",
+      combatHint: "D&D 战斗按 1d20 + 敏捷修正排序，支持临时响应与代理单位。",
+      rosterHeading: "冒险者卡与资源",
+      exprPlaceholder: "骰式，如 1d20+5、2d6+3",
+      targetPlaceholder: "难度等级 DC（可选）",
+      attrPlaceholder: "角色属性 / 技能（如 STR、察觉）",
+      stPlaceholder: "单行录卡，如 .st STR16 DEX14 HP24 AC16 法术位4",
+      keyPlaceholder: "数值名称，如 HP / AC / 法术位",
+      sourcePlaceholder:
+        "粘贴 D&D 角色卡。支持六维属性、AC/HP、法术位、专长、法术与背包等栏目。",
+      templateLabel: "填入 D&D 角色卡模板",
+      templateText:
+        ".st STR16 DEX14 CON14 INT10 WIS12 CHA10 HP24 HP_MAX24 AC16 法术位4",
+      systemOptions: [
+        ["dnd", "D&D 检定"],
+        ["generic", "普通骰（伤害 / 治疗）"],
+      ],
+      resourceOptions: [
+        ["hp", "HP 生命"],
+        ["slots", "法术位"],
+      ],
+    },
+    custom: {
+      badge: "自定义规则",
+      defaultSystem: "generic",
+      defaultExpr: "1d20",
+      diceHint:
+        "自定义规则：完整支持普通目标值、CoC 百分检定与 D&D d20 检定。",
+      combatHeading: "先攻与回合",
+      combatHint: "",
+      rosterHeading: "角色卡与资源",
+      exprPlaceholder: "骰式，如 2d6+3",
+      targetPlaceholder: "目标值 / DC（可选）",
+      attrPlaceholder: "角色属性名（如 侦查、SAN、STR）",
+      stPlaceholder: "单行录卡，如 .st 力量60敏捷50 HP12 SAN55",
+      keyPlaceholder: "数值名称，如 HP",
+      sourcePlaceholder:
+        "粘贴角色卡。支持 .st 数值行、属性与技能，以及背包、法术、背景、秘密等栏目。未识别文字存入私密导入档案。",
+      templateLabel: "",
+      templateText: "",
+      systemOptions: [
+        ["generic", "普通（目标值及以上）"],
+        ["coc", "CoC 百分检定"],
+        ["dnd", "D&D 检定"],
+      ],
+      resourceOptions: [
+        ["hp", "HP"],
+        ["san", "SAN"],
+        ["mp", "MP"],
+        ["luck", "幸运"],
+        ["ammo", "弹药"],
+        ["slots", "法术位"],
+      ],
+    },
+  };
+
+  const inferRuleset = (ruleValue) => {
+    const raw = String(ruleValue || "").trim().toLowerCase();
+    if (!raw) return "custom";
+    if (/^(coc|coc7|coc7e|call of cthulhu)$|克苏鲁|克蘇魯|\bcoc\b/.test(raw))
+      return "coc";
+    if (
+      /^(dnd|d&d|dnd5e|5e|dungeons & dragons)$|龙与地下城|龍與地下城|\bdnd\b|d&d/.test(
+        raw,
+      )
+    )
+      return "dnd";
+    return "custom";
+  };
+
+  const resolveRuleset = (view = latestView) => {
+    const explicit = String(
+      view?.ruleset || view?.settings?.ruleset || "",
+    )
+      .trim()
+      .toLowerCase();
+    if (explicit === "coc" || explicit === "dnd" || explicit === "custom") {
+      return explicit;
+    }
+    return inferRuleset(view?.settings?.rule);
+  };
 
   const archiveEqual = (a, b) => {
     if (
@@ -149,14 +269,6 @@ export function renderGame(container, ctx) {
     });
     return b;
   };
-  const ruleToSystem = (ruleValue) => {
-    const rule = String(ruleValue || "").toLowerCase();
-    return /coc|克苏鲁|克蘇魯/.test(rule)
-      ? "coc"
-      : /dnd|d&d|dungeons|龙与地下城|龍與地下城/.test(rule)
-        ? "dnd"
-        : "generic";
-  };
 
   function getState(view = latestView) {
     const g = view.game || {};
@@ -231,8 +343,12 @@ export function renderGame(container, ctx) {
   container.classList.add("game-panel");
 
   const heading = el("div", null, "game-heading");
+  const headingBadges = el("div", null, "game-heading-badges");
+  const rulesetBadge = el("span", "自定义规则", "game-badge game-ruleset-badge");
+  rulesetBadge.dataset.gameRuleset = "";
   const modeBadge = el("span", "自由叙事", "game-badge");
-  add(heading, el("h2", "战斗与角色"), modeBadge);
+  add(headingBadges, rulesetBadge, modeBadge);
+  add(heading, el("h2", "战斗与角色"), headingBadges);
   const archivedHint = el(
     "p",
     "战役已封存，可查阅角色卡、骰点、战斗和台账。",
@@ -244,24 +360,17 @@ export function renderGame(container, ctx) {
   // 1. Dice section.
   const diceSec = section("权威掷骰");
   const diceForm = group();
+  const diceHint = el("p", RULESET_META.custom.diceHint, "game-hint");
   const expr = input("骰式，如 2d6+3", "1d20");
   const label = input("用途，如伤害、先攻");
-  const system = select("规则", [
-    ["generic", "普通（目标值及以上）"],
-    ["coc", "CoC 百分检定"],
-    ["dnd", "D&D 检定"],
-  ]);
+  const system = select("规则", RULESET_META.custom.systemOptions);
   const target = input("目标值 / DC（可选）", "", "number");
   const rollCard = select("检定角色", [["", "使用手动目标值"]]);
-  const attribute = input("角色属性名（如 侦查、SAN）");
+  const attribute = input("角色属性名（如 侦查、SAN、STR）");
   const attributeMode = select("D&D 卡上数值类型", [
     ["score", "能力值，计算修正"],
     ["modifier", "直接使用技能修正"],
   ]);
-  const updateDiceRule = () => {
-    attributeMode.hidden = system.value !== "dnd";
-  };
-  system.addEventListener("change", updateDiceRule);
   const bonus = select("奖惩骰", [
     ["0", "无奖惩骰"],
     ["1", "奖励骰 ×1"],
@@ -283,35 +392,214 @@ export function renderGame(container, ctx) {
   const initFlag = el("label");
   const initCheck = input("作为先攻收集", "", "checkbox");
   add(initFlag, initCheck, document.createTextNode("作为先攻收集"));
+  const updateDiceRule = () => {
+    const ruleset = resolveRuleset();
+    const isCoc = ruleset !== "dnd" && system.value === "coc";
+    const isDnd = ruleset !== "coc" && system.value === "dnd";
+    bonus.hidden = !isCoc;
+    attributeMode.hidden = !isDnd;
+    advantage.hidden = !isDnd;
+    modifier.hidden = !isDnd;
+    extraViewer.hidden = secret.value !== "self_gm";
+    initFlag.hidden = !Boolean(getState().g.collecting);
+  };
+  system.addEventListener("change", updateDiceRule);
+  secret.addEventListener("change", updateDiceRule);
+
+  const activeQuickCard = () => {
+    const { cards, me } = getState();
+    if (rollCard.value) {
+      const picked = cards.find((c) => c.id === rollCard.value && c.core);
+      if (picked) return picked;
+    }
+    return cards.find((c) => c.seat === me.id && !c.npc && c.core) || null;
+  };
+  const findCoreKey = (card, candidates) => {
+    if (!card?.core) return null;
+    const keys = Object.keys(card.core);
+    for (const wanted of candidates) {
+      const exact = keys.find(
+        (key) => key.toLowerCase() === wanted.toLowerCase(),
+      );
+      if (exact) return exact;
+    }
+    return null;
+  };
+  const quickVisibilityPayload = () => ({
+    visibility: secret.value,
+    ...(secret.value === "self_gm" && extraViewer.value
+      ? { audience: [extraViewer.value] }
+      : {}),
+  });
+  const quickCocAttrRoll = (candidates, rollLabel) => {
+    const card = activeQuickCard();
+    const key = findCoreKey(card, candidates);
+    return run("roll", {
+      expression: "1d100",
+      system: "coc",
+      label: rollLabel,
+      bonus: bonus.hidden ? "0" : bonus.value,
+      ...(card && key ? { card: card.id, attribute: key } : {}),
+      ...quickVisibilityPayload(),
+    });
+  };
+  const makeQuickRow = (rulesetKey, caption, buttons) => {
+    const wrap = el("div", null, "game-quick-rolls");
+    wrap.dataset.rulesetOnly = rulesetKey;
+    wrap.append(el("span", caption, "game-quick-label"), ...buttons);
+    return wrap;
+  };
+  const cocQuickRolls = makeQuickRow("coc", "CoC 快捷检定", [
+    button("1d100 技能", () =>
+      run("roll", {
+        expression: "1d100",
+        system: "coc",
+        label: "CoC 技能检定",
+        bonus: bonus.hidden ? "0" : bonus.value,
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("SAN 检定", () => quickCocAttrRoll(["SAN", "理智"], "SAN 理智检定")),
+    button("幸运检定", () =>
+      quickCocAttrRoll(["幸运", "LUCK", "幸運"], "幸运检定"),
+    ),
+    button("1d6 理智/伤害", () =>
+      run("roll", {
+        expression: "1d6",
+        system: "generic",
+        label: "CoC 1d6",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("疯狂症状 1d10", () =>
+      run("roll", {
+        expression: "1d10",
+        system: "generic",
+        label: "CoC 疯狂症状表",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+  ]);
+  const dndQuickRolls = makeQuickRow("dnd", "D&D 快捷掷骰", [
+    button("1d20 检定", () =>
+      run("roll", {
+        expression: "1d20",
+        system: "dnd",
+        advantage: "normal",
+        modifier: modifier.hidden ? "0" : modifier.value,
+        label: "D&D 检定",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("优势 d20", () =>
+      run("roll", {
+        expression: "1d20",
+        system: "dnd",
+        advantage: "advantage",
+        modifier: modifier.hidden ? "0" : modifier.value,
+        label: "D&D 优势检定",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("劣势 d20", () =>
+      run("roll", {
+        expression: "1d20",
+        system: "dnd",
+        advantage: "disadvantage",
+        modifier: modifier.hidden ? "0" : modifier.value,
+        label: "D&D 劣势检定",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("先攻 1d20", () =>
+      run("roll", {
+        expression: "1d20",
+        system: "dnd",
+        label: "先攻",
+        initiative: Boolean(getState().g.collecting),
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("1d8 伤害", () =>
+      run("roll", {
+        expression: "1d8",
+        system: "generic",
+        label: "D&D 伤害",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("2d6 伤害", () =>
+      run("roll", {
+        expression: "2d6",
+        system: "generic",
+        label: "D&D 伤害",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+  ]);
+  const customQuickRolls = makeQuickRow("custom", "快捷掷骰", [
+    button("1d100", () =>
+      run("roll", {
+        expression: "1d100",
+        system: "coc",
+        label: "1d100",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("1d20", () =>
+      run("roll", {
+        expression: "1d20",
+        system: "dnd",
+        label: "1d20",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("2d6", () =>
+      run("roll", {
+        expression: "2d6",
+        system: "generic",
+        label: "2d6",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+    button("1d6", () =>
+      run("roll", {
+        expression: "1d6",
+        system: "generic",
+        label: "1d6",
+        ...quickVisibilityPayload(),
+      }),
+    ),
+  ]);
+
   const rollData = () => ({
     expression: expr.value,
     label: label.value,
     system: system.value,
     ...(target.value !== "" ? { target: target.value } : {}),
-    ...(system.value === "coc" ? { bonus: bonus.value } : {}),
-    ...(system.value === "dnd"
+    ...(system.value === "coc" && !bonus.hidden ? { bonus: bonus.value } : {}),
+    ...(system.value === "dnd" && !advantage.hidden
       ? { advantage: advantage.value, modifier: modifier.value }
       : {}),
     ...(rollCard.value && attribute.value
       ? {
           card: rollCard.value,
           attribute: attribute.value,
-          attributeMode: attributeMode.value,
+          ...(system.value === "dnd" ? { attributeMode: attributeMode.value } : {}),
         }
       : {}),
     visibility: secret.value,
     ...(secret.value === "self_gm" && extraViewer.value
       ? { audience: [extraViewer.value] }
       : {}),
-    initiative: initCheck.checked,
+    initiative: Boolean(getState().g.collecting && initCheck.checked),
   });
   add(
     diceForm,
-    el(
-      "p",
-      "CoC 检定可从卡上读取技能或 SAN。D&D 选择卡上能力值或技能修正后，填写要比较的 DC。",
-      "game-hint",
-    ),
+    diceHint,
+    cocQuickRolls,
+    dndQuickRolls,
+    customQuickRolls,
     expr,
     label,
     system,
@@ -345,6 +633,8 @@ export function renderGame(container, ctx) {
 
   // 2. Combat & initiative section.
   const combatSec = section("先攻与回合");
+  const combatRuleHint = el("p", "", "game-hint");
+  combatRuleHint.hidden = true;
   const gmCombatBtns = group();
   const modeBtn = button("进入战斗轮", () =>
     run("mode", {
@@ -380,7 +670,7 @@ export function renderGame(container, ctx) {
   const autoInitBtn = button("为所有单位代掷先攻（1d20）", () =>
     run("initiative_auto", {
       ids: getState().units.map((u) => u.id),
-      expression: "1d20",
+      expression: resolveRuleset() === "coc" ? "1d100" : "1d20",
     }),
   );
   autoInitBtn.hidden = true;
@@ -471,6 +761,7 @@ export function renderGame(container, ctx) {
   macrosHint.hidden = true;
   add(
     combatSec.el,
+    combatRuleHint,
     gmCombatBtns,
     reactionBadge,
     endTurnBtn,
@@ -582,6 +873,14 @@ export function renderGame(container, ctx) {
   const cardToolsWrap = group();
   const cardSelect = select("角色卡");
   const st = input("单行录卡，如 .st 力量60敏捷50 HP12 SAN55");
+  const templateFillBtn = button("填入角色卡模板", () => {
+    const meta = RULESET_META[resolveRuleset()];
+    if (!meta?.templateText) return;
+    st.value = meta.templateText;
+    st.focus();
+  });
+  templateFillBtn.dataset.action = "fill-sheet-template";
+  templateFillBtn.hidden = true;
   const keyInput = input("数值名称，如 HP", "HP");
   const amountInput = input("数值", "0", "number");
   const actionSelect = select("数值操作", [
@@ -695,6 +994,7 @@ export function renderGame(container, ctx) {
     cardToolsWrap,
     cardSelect,
     st,
+    templateFillBtn,
     button("批量录卡", () =>
       run("st", { card: cardSelect.value, text: st.value }),
     ),
@@ -1015,11 +1315,55 @@ export function renderGame(container, ctx) {
       gmCards,
     } = getState();
 
-    const rule = view.settings?.rule;
-    if (rule !== lastRule) {
-      lastRule = rule;
-      system.value = ruleToSystem(rule);
+    const ruleset = resolveRuleset(view);
+    const meta = RULESET_META[ruleset] || RULESET_META.custom;
+    container.dataset.ruleset = ruleset;
+    rulesetBadge.textContent = meta.badge;
+    rulesetBadge.className = `game-badge game-ruleset-badge ruleset-${ruleset}`;
+    if (diceHint.textContent !== meta.diceHint)
+      diceHint.textContent = meta.diceHint;
+    cocQuickRolls.hidden = ruleset !== "coc";
+    dndQuickRolls.hidden = ruleset !== "dnd";
+    customQuickRolls.hidden = ruleset !== "custom";
+    const rulesetChanged = ruleset !== lastRuleset;
+    if (rulesetChanged) {
+      lastRuleset = ruleset;
     }
+    syncSelect(system, meta.systemOptions, 0);
+    if (rulesetChanged) {
+      system.value = meta.defaultSystem;
+      if (
+        document.activeElement !== expr &&
+        (!expr.value || expr.value === "1d20" || expr.value === "1d100")
+      ) {
+        expr.value = meta.defaultExpr;
+      }
+      if (
+        document.activeElement !== macroExpr &&
+        (!macroExpr.value ||
+          macroExpr.value === "1d20" ||
+          macroExpr.value === "1d100")
+      ) {
+        macroExpr.value = meta.defaultExpr;
+      }
+    }
+    expr.placeholder = meta.exprPlaceholder;
+    target.placeholder = meta.targetPlaceholder;
+    attribute.placeholder = meta.attrPlaceholder;
+    st.placeholder = meta.stPlaceholder;
+    keyInput.placeholder = meta.keyPlaceholder;
+    sourceInput.placeholder = meta.sourcePlaceholder;
+    combatSec.heading.textContent = meta.combatHeading;
+    combatRuleHint.textContent = meta.combatHint;
+    combatRuleHint.hidden = !meta.combatHint;
+    autoInitBtn.textContent =
+      ruleset === "coc"
+        ? "为所有单位代掷先攻（1d100）"
+        : "为所有单位代掷先攻（1d20）";
+    rosterSec.heading.textContent = meta.rosterHeading;
+    templateFillBtn.hidden = !meta.templateLabel;
+    if (meta.templateLabel) templateFillBtn.textContent = meta.templateLabel;
+    const resourceChanged = syncSelect(resource, meta.resourceOptions, 0);
     updateDiceRule();
 
     const cardOptions = cards.filter((c) => c.core).map((c) => [c.id, c.name]);
@@ -1214,7 +1558,7 @@ export function renderGame(container, ctx) {
       syncSelect(recipientSelect, seatOptions);
       settleWrap.hidden = !rolls.length;
       if (rolls.length) syncSelect(settleRoll, rollOptions);
-      updateShortcuts(!cardToolsInitialized || cardChanged);
+      updateShortcuts(!cardToolsInitialized || cardChanged || resourceChanged);
       cardToolsInitialized = true;
     } else {
       cardToolsInitialized = false;
@@ -1291,6 +1635,8 @@ export function renderGame(container, ctx) {
       latestView.game,
       latestView.archived,
       latestView.kind,
+      latestView.ruleset,
+      latestView.settings?.ruleset,
       latestView.settings?.rule,
       latestView.me,
       (latestView.seats || []).map((s) => [s.id, s.name]),

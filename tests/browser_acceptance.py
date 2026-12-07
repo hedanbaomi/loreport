@@ -91,10 +91,18 @@ def acceptance(base, browser, screenshots=None):
     expect(player.get_by_role("heading", name="我的房间")).to_be_visible()
     verify_width(player, 320)
     player.set_viewport_size({"width": 1440, "height": 950})
+    expect(host.get_by_role("button", name="体验新版界面")).to_be_visible()
     host.get_by_label("房间名称").fill("雾港调查")
-    host.get_by_label("规则系统").fill("CoC")
+    host.get_by_label("规则系统").select_option("coc")
     host.locator("#create-form").get_by_role("button", name="创建房间").click()
     expect(host.locator("[data-room-name]")).to_have_text("雾港调查")
+    expect(host.locator("[data-room-ruleset]")).to_have_attribute("data-ruleset", "coc")
+    expect(host.get_by_role("button", name="体验新版界面")).to_be_visible()
+    # CoC ruleset strictly filters out D&D-only controls.
+    expect(host.locator("[data-game] [data-ruleset-only='coc']")).to_be_visible()
+    expect(host.locator("[data-game] [data-ruleset-only='dnd']")).to_be_hidden()
+    expect(host.locator("[data-game]").get_by_label("奖惩骰")).to_be_visible()
+    expect(host.locator("[data-game]").get_by_label("优势或劣势")).to_be_hidden()
     tabs = host.locator(".room-tabs")
     for width in (320, 800, 801, 820, 821, 1024, 1440):
         verify_width(host, width)
@@ -164,12 +172,21 @@ def acceptance(base, browser, screenshots=None):
     expect(workspace).to_be_visible()
 
     host.get_by_role("button", name="房间设置").click()
+    expect(host.locator("[data-dnd-dc-field]")).to_be_hidden()
+    host.get_by_label("规则系统").select_option("dnd")
+    expect(host.locator("[data-dnd-dc-field]")).to_be_visible()
     host.get_by_label("规则名称").fill("D&D")
     host.get_by_label("D&D 默认难度").fill("16")
     host.get_by_role("button", name="保存设置").click()
     expect(host.get_by_role("dialog")).to_have_count(0)
     settings = host_context.request.get(room_path).json()["settings"]
     assert settings["rule"] == "D&D" and settings["dndDC"] == 16
+    expect(host.locator("[data-room-ruleset]")).to_have_attribute("data-ruleset", "dnd")
+    # D&D ruleset strictly filters out CoC-only controls.
+    expect(host.locator("[data-game] [data-ruleset-only='dnd']")).to_be_visible()
+    expect(host.locator("[data-game] [data-ruleset-only='coc']")).to_be_hidden()
+    expect(host.locator("[data-game]").get_by_label("优势或劣势")).to_be_visible()
+    expect(host.locator("[data-game]").get_by_label("奖惩骰")).to_be_hidden()
 
     host.locator("[data-members]").get_by_role("button", name="示例调查员").click()
     host.get_by_label("跑团职能").select_option("assistant")

@@ -137,10 +137,41 @@ label {
   color: var(--c-body-strong);
 }
 
-label input {
+label input,
+label select {
   display: block;
   margin-top: 7px;
   font-weight: 400;
+}
+
+.action-block select {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-md);
+  background: var(--c-surface-elevated);
+  color: var(--c-ink);
+  padding: 0 12px;
+  font-size: 14px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.action-block select:focus {
+  border-color: var(--c-primary);
+  box-shadow: 0 0 0 3px var(--c-primary-ring);
+  outline: none;
+}
+
+.ruleset-preview {
+  margin: 10px 0 14px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  background: var(--c-canvas);
+  border: 1px solid var(--c-hairline);
+  color: var(--c-muted);
+  font-size: 12px;
+  line-height: 1.55;
 }
 
 label span {
@@ -734,6 +765,31 @@ label span {
   background: var(--c-surface-dark-elevated);
 }
 
+.ui-switch-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--r-md);
+  background: var(--c-surface-elevated);
+  color: var(--c-ink);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ui-switch-button:hover {
+  background: var(--c-surface-card);
+  border-color: var(--c-primary);
+  color: var(--c-primary-active);
+}
+
+.ui-switch-short {
+  display: none;
+}
+
 .header-account .text-button {
   color: var(--c-muted);
   padding: 6px 8px;
@@ -967,6 +1023,46 @@ label span {
   min-width: 0;
   flex-direction: column;
   gap: 5px;
+}
+
+.room-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ruleset-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--c-surface-card);
+  color: var(--c-body);
+  border: 1px solid var(--c-hairline);
+}
+
+.ruleset-badge.ruleset-coc {
+  background: rgba(93, 184, 166, 0.14);
+  border-color: rgba(93, 184, 166, 0.36);
+  color: #2c6d60;
+}
+
+.ruleset-badge.ruleset-dnd {
+  background: rgba(204, 120, 92, 0.14);
+  border-color: rgba(204, 120, 92, 0.36);
+  color: #8f432c;
+}
+
+.ruleset-badge.ruleset-custom {
+  background: var(--c-surface-card);
+  border-color: var(--c-hairline);
+  color: var(--c-muted);
 }
 
 .room-detail strong {
@@ -1372,9 +1468,11 @@ label span {
 
 @media (max-width: 480px) {
   .lobby-header {
-    height: 58px;
-    gap: 8px;
-    padding: 0 14px;
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 8px 12px;
   }
 
   .lobby-wordmark {
@@ -1392,22 +1490,36 @@ label span {
   }
 
   .header-account {
-    gap: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 
   .account-name {
-    max-width: 82px;
-    padding: 4px 8px;
-    font-size: 12px;
+    max-width: 72px;
+    padding: 4px 7px;
+    font-size: 11px;
   }
 
   .header-account:has(.lobby-admin-link) .account-name {
     display: none;
   }
 
+  .ui-switch-button {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .ui-switch-full {
+    display: none;
+  }
+
+  .ui-switch-short {
+    display: inline;
+  }
+
   .lobby-admin-link {
-    padding: 5px 9px;
-    font-size: 12px;
+    padding: 4px 8px;
+    font-size: 11px;
   }
 
   .lobby-main {

@@ -92,6 +92,58 @@ const opts = (list, value) =>
 
 const isTemplate = (kind) => kind === "npc" || kind === "monster";
 const moduleType = { module: "模组", npc: "NPC 模板", monster: "怪物模板" };
+const ROOM_RULESET_META = {
+  coc: {
+    short: "CoC",
+    badge: "CoC 规则",
+    workspaceEyebrow: "TABLE TOOLS · CoC",
+    workspaceTitle: "调查员桌面",
+    defaultRule: "CoC",
+    panels: ["game", "scenes", "library", "review"],
+  },
+  dnd: {
+    short: "D&D",
+    badge: "D&D 规则",
+    workspaceEyebrow: "TABLE TOOLS · D&D",
+    workspaceTitle: "冒险者桌面",
+    defaultRule: "D&D",
+    panels: ["game", "scenes", "library", "review"],
+  },
+  custom: {
+    short: "自定义",
+    badge: "自定义规则",
+    workspaceEyebrow: "TABLE TOOLS · 自定义",
+    workspaceTitle: "游戏桌面",
+    defaultRule: "通用",
+    panels: ["game", "scenes", "library", "review"],
+  },
+};
+
+function inferRoomRuleset(ruleValue) {
+  const raw = String(ruleValue || "").trim().toLowerCase();
+  if (!raw) return "custom";
+  if (/^(coc|coc7|coc7e|call of cthulhu)$|克苏鲁|克蘇魯|\bcoc\b/.test(raw))
+    return "coc";
+  if (
+    /^(dnd|d&d|dnd5e|5e|dungeons & dragons)$|龙与地下城|龍與地下城|\bdnd\b|d&d/.test(
+      raw,
+    )
+  )
+    return "dnd";
+  return "custom";
+}
+
+function resolveRoomRuleset(view) {
+  const explicit = String(
+    view?.ruleset || view?.settings?.ruleset || "",
+  )
+    .trim()
+    .toLowerCase();
+  if (explicit === "coc" || explicit === "dnd" || explicit === "custom") {
+    return explicit;
+  }
+  return inferRoomRuleset(view?.settings?.rule);
+}
 
 function templateRow(type, value = {}) {
   const remove =
@@ -188,7 +240,7 @@ export function mountRoom(root, ctx) {
   };
   const audio = new Audio();
   audio.preload = "metadata";
-  root.innerHTML = `<div class="room-shell"><header class="room-header"><div><span class="room-eyebrow">LOREPORT / 跑团工作台</span><h1 data-room-name>房间</h1></div><div class="room-header-actions"><button class="room-icon-button" type="button" data-action="full-chat" aria-pressed="false">聊天全屏</button><span class="room-live"><i></i> <span data-room-state>实时房间</span></span><button class="room-icon-button" data-action="archive" data-archive>结团封存</button><button class="room-icon-button" data-action="freeze" data-freeze>冻结 AI</button><button class="room-icon-button" data-action="invite">邀请</button><button class="room-icon-button" data-action="settings">房间设置</button><button class="room-icon-button" data-action="leave">离开</button></div></header><div class="room-layout"><aside class="room-sidebar"><div data-navigation></div><div data-members></div><div data-audio></div></aside><main class="room-main"><div class="room-main-top"><div><span class="room-eyebrow">ROOM CHANNEL</span><h2 data-channel-title>场内叙事</h2><p data-channel-hint></p></div><button class="room-icon-button" data-action="thread">＋ 新建私聊</button></div><div class="room-messages" data-messages></div><div data-composer></div></main><div class="room-divider" role="separator" tabindex="0" aria-label="调整聊天和工具区宽度" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="38"></div><aside class="room-workspace"><div class="room-workspace-head"><div><span class="room-eyebrow">TABLE TOOLS</span><h2>游戏桌面</h2></div><button class="room-icon-button" data-action="expand" title="展开工具区">↗</button></div><div class="room-tabs"><button data-panel="game">战斗与角色</button><button data-panel="scenes">地图与线索</button><button data-panel="library">模组与 NPC</button><button data-panel="review">草稿与记录</button></div><div class="room-workspace-content"><div data-game></div><div data-scenes hidden></div><div data-library hidden></div><div data-review hidden></div></div></aside></div><div data-modal></div></div>`;
+  root.innerHTML = `<div class="room-shell"><header class="room-header"><div><span class="room-eyebrow">LOREPORT / 跑团工作台</span><div class="room-title-row"><h1 data-room-name>房间</h1><span class="room-ruleset-badge" data-room-ruleset hidden></span></div></div><div class="room-header-actions"><button class="room-icon-button" type="button" data-action="full-chat" aria-pressed="false">聊天全屏</button><span class="room-live"><i></i> <span data-room-state>实时房间</span></span><button class="room-icon-button" data-action="archive" data-archive>结团封存</button><button class="room-icon-button" data-action="freeze" data-freeze>冻结 AI</button><button class="room-icon-button" data-action="invite">邀请</button><button class="room-icon-button" data-action="settings">房间设置</button><button class="room-icon-button room-switch-v2" type="button" data-action="switch-v2" aria-label="体验新版界面">体验新版 ↗</button><button class="room-icon-button" data-action="leave">离开</button></div></header><div class="room-layout"><aside class="room-sidebar"><div data-navigation></div><div data-members></div><div data-audio></div></aside><main class="room-main"><div class="room-main-top"><div><span class="room-eyebrow">ROOM CHANNEL</span><h2 data-channel-title>场内叙事</h2><p data-channel-hint></p></div><button class="room-icon-button" data-action="thread">＋ 新建私聊</button></div><div class="room-thinking-banner" data-thinking-banner role="status" aria-live="polite" hidden><span class="room-thinking-dot" aria-hidden="true"></span><span data-thinking-text></span></div><div class="room-messages-wrap"><div class="room-messages" data-messages tabindex="0" aria-label="聊天消息流"></div><button class="room-jump-bottom" type="button" data-action="scroll-bottom" data-jump-bottom hidden aria-label="回到底部"><span class="room-jump-icon" aria-hidden="true">↓</span><span data-jump-label>回到底部</span><span class="room-jump-badge" data-jump-count hidden>0</span></button></div><div data-composer></div></main><div class="room-divider" role="separator" tabindex="0" aria-label="调整聊天和工具区宽度" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" aria-valuenow="38"></div><aside class="room-workspace"><div class="room-workspace-head"><div><span class="room-eyebrow" data-workspace-eyebrow>TABLE TOOLS</span><h2 data-workspace-title>游戏桌面</h2></div><button class="room-icon-button" data-action="expand" title="展开工具区">↗</button></div><div class="room-tabs"><button data-panel="game">战斗与角色</button><button data-panel="scenes">地图与线索</button><button data-panel="library">模组与 NPC</button><button data-panel="review">草稿与记录</button></div><div class="room-workspace-content"><div data-game></div><div data-scenes hidden></div><div data-library hidden></div><div data-review hidden></div></div></aside></div><div data-modal></div></div>`;
   const q = (s) => root.querySelector(s);
   const shell = q(".room-shell");
   const layout = q(".room-layout");
@@ -458,6 +510,9 @@ export function mountRoom(root, ctx) {
       );
       btn.type = "button";
       btn.dataset.channel = id;
+      if (id === "ooc" && view.kind !== "lounge") {
+        btn.title = "场外闲聊不会打断正在场内思考的 AI";
+      }
       btn.append(dom("span", "", icon), dom("span", "", name));
       return btn;
     };
@@ -675,7 +730,7 @@ export function mountRoom(root, ctx) {
             "场外闲聊",
             view.archived
               ? "本团已封存，可以继续在这里复盘与闲聊。"
-              : "讨论规则、分享想法，以团友的身份聊天。",
+              : "讨论规则、自由闲聊，不会打断正在场内思考的 AI；如需唤起某位 AI，请使用 @点名。",
           ];
     if (channel === "system")
       return ["系统记录", "骰点、裁决与游戏状态的变化。"];
@@ -690,8 +745,139 @@ export function mountRoom(root, ctx) {
     ];
   };
 
+  const thinkingBanner = q("[data-thinking-banner]");
+  const thinkingText = q("[data-thinking-text]");
+  const renderThinkingBanner = () => {
+    const thinkingAIs = seats().filter(
+      (s) => s.kind === "ai" && s.status === "thinking",
+    );
+    if (!thinkingAIs.length) {
+      thinkingBanner.hidden = true;
+      return;
+    }
+    const names = thinkingAIs.map((s) => s.name || "AI").join("、");
+    const isActiveCampaignOoc =
+      channel === "ooc" && view.kind !== "lounge" && !view.archived;
+    const text = isActiveCampaignOoc
+      ? `AI 思考中：${names} · 场外闲聊不会打断场内思考；若 @点名将在其当前回复后排队处理`
+      : `AI 思考中：${names} · 正在生成回复，期间可安全浏览历史或在左侧场外闲聊`;
+    if (thinkingText.textContent !== text) thinkingText.textContent = text;
+    thinkingBanner.hidden = false;
+  };
+
   // Keyed incremental message & terminal receipt renderer.
   const messagesBox = q("[data-messages]");
+  const jumpBtn = q("[data-jump-bottom]");
+  const jumpLabel = q("[data-jump-label]");
+  const jumpCount = q("[data-jump-count]");
+  const BOTTOM_THRESHOLD = 96;
+  let stickToBottom = true;
+  let unreadWhileScrolledUp = 0;
+  let jumpScrollPending = false;
+  let jumpScrollTimer = null;
+  let lastMessagesScrollTop = 0;
+  let channelHydrated = false;
+
+  const distanceFromBottom = () =>
+    Math.max(
+      0,
+      messagesBox.scrollHeight -
+        messagesBox.scrollTop -
+        messagesBox.clientHeight,
+    );
+  const isNearBottom = () => distanceFromBottom() <= BOTTOM_THRESHOLD;
+  const hasMessagesOverflow = () =>
+    messagesBox.scrollHeight - messagesBox.clientHeight > 40;
+  const updateJumpButton = () => {
+    const show = hasMessagesOverflow() && !isNearBottom() && !jumpScrollPending;
+    jumpBtn.hidden = !show;
+    if (unreadWhileScrolledUp > 0) {
+      const badgeText =
+        unreadWhileScrolledUp > 99 ? "99+" : String(unreadWhileScrolledUp);
+      if (jumpLabel.textContent !== "跳到最新")
+        jumpLabel.textContent = "跳到最新";
+      if (jumpCount.textContent !== badgeText)
+        jumpCount.textContent = badgeText;
+      jumpCount.hidden = false;
+      jumpBtn.setAttribute(
+        "aria-label",
+        `跳到最新，有 ${unreadWhileScrolledUp} 条新消息`,
+      );
+    } else {
+      if (jumpLabel.textContent !== "回到底部")
+        jumpLabel.textContent = "回到底部";
+      jumpCount.hidden = true;
+      jumpBtn.setAttribute("aria-label", "回到底部");
+    }
+  };
+  const scrollMessagesToBottom = (smooth = false) => {
+    unreadWhileScrolledUp = 0;
+    stickToBottom = true;
+    clearTimeout(jumpScrollTimer);
+    const useSmooth =
+      smooth &&
+      distanceFromBottom() <= 1200 &&
+      !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches &&
+      typeof messagesBox.scrollTo === "function";
+    if (useSmooth) {
+      jumpScrollPending = true;
+      jumpBtn.hidden = true;
+      messagesBox.scrollTo({
+        top: messagesBox.scrollHeight,
+        behavior: "smooth",
+      });
+      jumpScrollTimer = setTimeout(() => {
+        jumpScrollPending = false;
+        stickToBottom = isNearBottom();
+        updateJumpButton();
+      }, 650);
+    } else {
+      jumpScrollPending = false;
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+      lastMessagesScrollTop = messagesBox.scrollTop;
+      updateJumpButton();
+    }
+  };
+  const onMessagesScroll = () => {
+    const currentTop = messagesBox.scrollTop;
+    if (jumpScrollPending && currentTop < lastMessagesScrollTop - 2) {
+      jumpScrollPending = false;
+      clearTimeout(jumpScrollTimer);
+    }
+    lastMessagesScrollTop = currentTop;
+    const near = isNearBottom();
+    if (near) {
+      stickToBottom = true;
+      unreadWhileScrolledUp = 0;
+      if (jumpScrollPending) {
+        jumpScrollPending = false;
+        clearTimeout(jumpScrollTimer);
+      }
+    } else if (!jumpScrollPending) {
+      stickToBottom = false;
+    }
+    updateJumpButton();
+  };
+  const onJumpMouseDown = (event) => {
+    // Preserve composer focus if the user clicks jump-to-bottom while typing.
+    if (document.activeElement?.matches?.(".room-composer textarea")) {
+      event.preventDefault();
+    }
+  };
+  messagesBox.addEventListener("scroll", onMessagesScroll, { passive: true });
+  jumpBtn.addEventListener("mousedown", onJumpMouseDown);
+  const messagesResizeObserver =
+    typeof ResizeObserver === "function"
+      ? new ResizeObserver(() => {
+          if (stickToBottom && !jumpScrollPending) {
+            messagesBox.scrollTop = messagesBox.scrollHeight;
+            lastMessagesScrollTop = messagesBox.scrollTop;
+          }
+          updateJumpButton();
+        })
+      : null;
+  messagesResizeObserver?.observe(messagesBox);
+
   const emptyMessagesNode = dom("div", "room-empty");
   emptyMessagesNode.append(
     dom("span", "", "✦"),
@@ -793,25 +979,30 @@ export function mountRoom(root, ctx) {
       return;
     }
 
+    const initialRender = renderedChannel === null || !channelHydrated;
     const switchedChannel = channel !== renderedChannel;
-    const nearBottom =
-      messagesBox.scrollHeight -
-        messagesBox.scrollTop -
-        messagesBox.clientHeight <
-      100;
+    const shouldFollow =
+      switchedChannel || initialRender || stickToBottom || isNearBottom();
 
     renderedChannel = channel;
+    if (receivedView) channelHydrated = true;
     lastEventsRef = view.events;
     lastControlsSig = controlsSig;
     lastMsgMetaSig = msgMetaSig;
 
     const list = (view.events || []).filter((e) => e.channel === channel);
     let mutated = switchedChannel;
+    let appendedCount = 0;
+    let selfAppended = false;
 
     if (switchedChannel) {
       eventNodes.clear();
       receiptNodes.clear();
       messagesBox.replaceChildren();
+      unreadWhileScrolledUp = 0;
+      stickToBottom = true;
+      jumpScrollPending = false;
+      clearTimeout(jumpScrollTimer);
     }
 
     if (!list.length && !receipts.length) {
@@ -823,7 +1014,8 @@ export function mountRoom(root, ctx) {
         messagesBox.append(emptyMessagesNode);
         mutated = true;
       }
-      if (mutated) messagesBox.scrollTop = messagesBox.scrollHeight;
+      if (mutated) scrollMessagesToBottom(false);
+      else updateJumpButton();
       return;
     }
 
@@ -856,6 +1048,10 @@ export function mountRoom(root, ctx) {
         entry = { el: article, sig };
         eventNodes.set(key, entry);
         mutated = true;
+        if (!switchedChannel && !initialRender) {
+          appendedCount++;
+          if (event.seat === myId()) selfAppended = true;
+        }
       } else if (entry.sig !== sig) {
         populateEventArticle(entry.el, event, manageable, archived);
         entry.sig = sig;
@@ -888,6 +1084,7 @@ export function mountRoom(root, ctx) {
         entry = { el: article, sig };
         receiptNodes.set(key, entry);
         mutated = true;
+        if (!switchedChannel && !initialRender) appendedCount++;
       } else if (entry.sig !== sig) {
         populateReceiptArticle(entry.el, c, bodyText);
         entry.sig = sig;
@@ -910,8 +1107,16 @@ export function mountRoom(root, ctx) {
       }
     }
 
-    if (mutated && (nearBottom || switchedChannel)) {
-      messagesBox.scrollTop = messagesBox.scrollHeight;
+    if (switchedChannel || initialRender) {
+      scrollMessagesToBottom(false);
+    } else if (mutated && (shouldFollow || selfAppended)) {
+      scrollMessagesToBottom(false);
+    } else if (appendedCount > 0) {
+      unreadWhileScrolledUp += appendedCount;
+      stickToBottom = false;
+      updateJumpButton();
+    } else {
+      updateJumpButton();
     }
   };
 
@@ -960,6 +1165,15 @@ export function mountRoom(root, ctx) {
     controlUnavailableEl,
   );
   let composerChannel = null;
+  const channelDrafts = new Map();
+  const onComposerInput = () => {
+    if (composerChannel) {
+      if (composerTextarea.value)
+        channelDrafts.set(composerChannel, composerTextarea.value);
+      else channelDrafts.delete(composerChannel);
+    }
+  };
+  composerTextarea.addEventListener("input", onComposerInput);
 
   const composer = () => {
     const terminalStandby = isStandby(terminalSeat());
@@ -993,6 +1207,11 @@ export function mountRoom(root, ctx) {
     ]);
     if (composerBox.dataset.signature === signature) return;
     const sameChannel = composerChannel === channel;
+    if (!sameChannel && composerChannel) {
+      if (composerTextarea.value)
+        channelDrafts.set(composerChannel, composerTextarea.value);
+      else channelDrafts.delete(composerChannel);
+    }
     composerChannel = channel;
     composerBox.dataset.channel = channel;
     composerBox.dataset.signature = signature;
@@ -1024,9 +1243,10 @@ export function mountRoom(root, ctx) {
       composerBox.replaceChildren(composerForm);
     }
     if (!sameChannel) {
-      composerTextarea.value = "";
+      composerTextarea.value = channelDrafts.get(channel) || "";
       asSelect.value = "";
-      mentionSelect.value = mention;
+      mention = "";
+      mentionSelect.value = "";
     }
     const showAliases = aliases.length > 0 && channel === "ic";
     asLabel.hidden = !showAliases;
@@ -1054,9 +1274,11 @@ export function mountRoom(root, ctx) {
     const placeholder =
       channel === "ic"
         ? "写下行动、台词，或一段故事…"
-        : channel.startsWith("terminal/")
-          ? "向 AI 管理员终端发送消息…"
-          : "输入消息…";
+        : channel === "ooc" && view.kind !== "lounge" && !view.archived
+          ? "场外闲聊（不会打断场内 AI 思考）…"
+          : channel.startsWith("terminal/")
+            ? "向 AI 管理员终端发送消息…"
+            : "输入消息…";
     if (composerTextarea.placeholder !== placeholder)
       composerTextarea.placeholder = placeholder;
     controlBtn.hidden = !controlAvailable;
@@ -1230,6 +1452,15 @@ export function mountRoom(root, ctx) {
   };
 
   const panels = () => {
+    const ruleset = resolveRoomRuleset(view);
+    const allowed =
+      ROOM_RULESET_META[ruleset]?.panels || ROOM_RULESET_META.custom.panels;
+    root.querySelectorAll("[data-panel]").forEach((b) => {
+      b.hidden = !allowed.includes(b.dataset.panel);
+    });
+    if (!allowed.includes(panel)) {
+      panel = allowed[0] || "game";
+    }
     root
       .querySelectorAll("[data-panel]")
       .forEach((b) => b.classList.toggle("active", b.dataset.panel === panel));
@@ -1243,9 +1474,30 @@ export function mountRoom(root, ctx) {
   const render = () => {
     if (destroyed) return;
     const lounge = view.kind === "lounge";
-    q(".room-shell").classList.toggle("room-lounge", lounge);
+    const ruleset = lounge ? "custom" : resolveRoomRuleset(view);
+    const rulesetMeta =
+      ROOM_RULESET_META[ruleset] || ROOM_RULESET_META.custom;
+    shell.classList.toggle("room-lounge", lounge);
+    shell.dataset.ruleset = ruleset;
+    workspace.dataset.ruleset = ruleset;
     fullChat.hidden = lounge;
     q("[data-room-name]").textContent = view.name || "未命名房间";
+    const rulesetBadgeEl = q("[data-room-ruleset]");
+    if (rulesetBadgeEl) {
+      rulesetBadgeEl.hidden = lounge;
+      rulesetBadgeEl.dataset.ruleset = ruleset;
+      rulesetBadgeEl.className = `room-ruleset-badge ruleset-${ruleset}`;
+      const ruleText = String(view.settings?.rule || "").trim();
+      const showRuleSuffix =
+        ruleText &&
+        ruleText.toLowerCase() !== rulesetMeta.short.toLowerCase() &&
+        ruleText !== "通用";
+      rulesetBadgeEl.textContent = showRuleSuffix
+        ? `${rulesetMeta.short} · ${ruleText}`
+        : rulesetMeta.badge;
+    }
+    q("[data-workspace-eyebrow]").textContent = rulesetMeta.workspaceEyebrow;
+    q("[data-workspace-title]").textContent = rulesetMeta.workspaceTitle;
     q("[data-room-state]").textContent = view.siteArchived
       ? "站点已封存 · 只读"
       : lounge
@@ -1266,6 +1518,7 @@ export function mountRoom(root, ctx) {
     nav();
     members();
     audioPanel();
+    renderThinkingBanner();
     renderMessages();
     composer();
     library();
@@ -1293,6 +1546,7 @@ export function mountRoom(root, ctx) {
   }
   const settingsModal = () => {
     const s = view.settings || {};
+    const ruleset = resolveRoomRuleset(view);
     if (mySeat()?.role !== "kp") {
       showModal(
         `${modalHead("房间设置")}<p class="room-dialog-intro">房间设置由主持人管理。房主可使用顶部冻结按钮暂停 AI。</p>`,
@@ -1300,7 +1554,14 @@ export function mountRoom(root, ctx) {
       return;
     }
     showModal(
-      `${modalHead("房间设置")}<form data-form="settings" class="room-form"><label>私聊旁听<select name="listen">${opts(
+      `${modalHead("房间设置")}<form data-form="settings" class="room-form"><label>规则系统<select name="ruleset">${opts(
+        [
+          ["coc", "CoC（克苏鲁的呼唤）"],
+          ["dnd", "D&D（龙与地下城）"],
+          ["custom", "自定义（完整功能）"],
+        ],
+        ruleset,
+      )}</select></label><label>私聊旁听<select name="listen">${opts(
         [
           ["read", "主持人只读旁听"],
           ["intervene", "主持人可介入"],
@@ -1313,7 +1574,7 @@ export function mountRoom(root, ctx) {
           ["fuzzy", "模糊伤势"],
         ],
         s.teamHP,
-      )}</select></label><div class="room-form-row"><label>规则名称<input name="rule" maxlength="48" required value="${esc(s.rule || "通用")}"></label><label>D&amp;D 默认难度<input name="dndDC" type="number" min="1" max="40" required value="${esc(s.dndDC ?? 10)}"></label></div><div class="room-form-row"><label>公屏 AI 连续回复上限<input type="number" name="publicLimit" min="0" max="100" value="${esc(s.publicLimit ?? 3)}"></label><label>私聊 AI 连续回复上限<input type="number" name="privateLimit" min="0" max="100" value="${esc(s.privateLimit ?? 3)}"></label></div><label class="room-check"><input type="checkbox" name="cardApproval" ${s.cardApproval ? "checked" : ""}> 玩家角色卡修改需审核</label><label class="room-check"><input type="checkbox" name="map_move_approval" ${s.map_move_approval ? "checked" : ""}> 玩家移动棋子需审核</label><label class="room-check"><input type="checkbox" name="frozen" ${s.frozen ? "checked" : ""}> 冻结所有 AI 自动响应</label><button class="room-primary">保存设置</button></form>`,
+      )}</select></label><div class="room-form-row"><label>规则名称<input name="rule" maxlength="48" required value="${esc(s.rule || "通用")}"></label><label data-dnd-dc-field ${ruleset === "coc" ? "hidden" : ""}>D&amp;D 默认难度<input name="dndDC" type="number" min="1" max="40" required value="${esc(s.dndDC ?? 10)}"></label></div><div class="room-form-row"><label>公屏 AI 连续回复上限<input type="number" name="publicLimit" min="0" max="100" value="${esc(s.publicLimit ?? 3)}"></label><label>私聊 AI 连续回复上限<input type="number" name="privateLimit" min="0" max="100" value="${esc(s.privateLimit ?? 3)}"></label></div><label class="room-check"><input type="checkbox" name="cardApproval" ${s.cardApproval ? "checked" : ""}> 玩家角色卡修改需审核</label><label class="room-check"><input type="checkbox" name="map_move_approval" ${s.map_move_approval ? "checked" : ""}> 玩家移动棋子需审核</label><label class="room-check"><input type="checkbox" name="frozen" ${s.frozen ? "checked" : ""}> 冻结所有 AI 自动响应</label><button class="room-primary">保存设置</button></form>`,
     );
   };
   const seatModal = (s) => {
@@ -1506,6 +1767,15 @@ export function mountRoom(root, ctx) {
     )
       closeModal();
     else if (action === "leave") ctx.leave?.();
+    else if (action === "switch-v2") {
+      if (ctx.switchToV2) ctx.switchToV2();
+      else {
+        try {
+          localStorage.setItem("loreport_ui_version", "v2");
+        } catch {}
+        location.assign(`/v2/${location.hash}`);
+      }
+    } else if (action === "scroll-bottom") scrollMessagesToBottom(true);
     else if (action === "full-chat")
       toggleChat(!shell.classList.contains("room-chat-only"));
     else if (action === "expand")
@@ -1804,26 +2074,44 @@ export function mountRoom(root, ctx) {
         sending = true;
         try {
           await run("chat.send", payload);
+          channelDrafts.delete(sentChannel);
           const current = q("[data-composer] textarea");
           if (channel === sentChannel && current?.value.trim() === text)
             current.value = "";
+          if (channel === sentChannel) {
+            mention = "";
+            mentionSelect.value = "";
+            scrollMessagesToBottom(false);
+          }
         } finally {
           sending = false;
         }
         return;
       }
-      if (type === "settings")
-        await run("room.settings", {
+      if (type === "settings") {
+        const parsedDc = Number(data.dndDC);
+        const settingsPayload = {
           listen: data.listen,
           teamHP: data.teamHP,
           rule: data.rule,
-          dndDC: Number(data.dndDC),
+          dndDC:
+            Number.isInteger(parsedDc) && parsedDc >= 1 && parsedDc <= 40
+              ? parsedDc
+              : Number(view.settings?.dndDC ?? 10),
           cardApproval: f.has("cardApproval"),
           map_move_approval: f.has("map_move_approval"),
           publicLimit: Number(data.publicLimit),
           privateLimit: Number(data.privateLimit),
           frozen: f.has("frozen"),
-        });
+        };
+        if (
+          data.ruleset &&
+          (view.ruleset !== undefined || view.settings?.ruleset !== undefined)
+        ) {
+          settingsPayload.ruleset = data.ruleset;
+        }
+        await run("room.settings", settingsPayload);
+      }
       else if (type === "add-ai") {
         await createAI(data);
         return;
@@ -1945,6 +2233,20 @@ export function mountRoom(root, ctx) {
     }
   };
   const onChange = async (e) => {
+    if (e.target.matches('[data-form="settings"] [name="ruleset"]')) {
+      const form = e.target.form;
+      const nextRuleset = e.target.value;
+      const dcField = form.querySelector("[data-dnd-dc-field]");
+      if (dcField) dcField.hidden = nextRuleset === "coc";
+      const ruleInput = form.querySelector('[name="rule"]');
+      if (ruleInput) {
+        const cur = ruleInput.value.trim();
+        if (!cur || ["CoC", "D&D", "通用"].includes(cur)) {
+          ruleInput.value =
+            ROOM_RULESET_META[nextRuleset]?.defaultRule || "通用";
+        }
+      }
+    }
     if (e.target.matches('[data-form="control"] [name="seat"]'))
       q("[data-control-status]").textContent = "";
     if (e.target.matches('[data-form="module"] [name="kind"]')) {
@@ -2014,6 +2316,12 @@ export function mountRoom(root, ctx) {
     destroy() {
       destroyed = true;
       clearOnboarding();
+      clearTimeout(jumpScrollTimer);
+      messagesResizeObserver?.disconnect();
+      messagesBox.removeEventListener("scroll", onMessagesScroll);
+      jumpBtn.removeEventListener("mousedown", onJumpMouseDown);
+      composerTextarea.removeEventListener("input", onComposerInput);
+      channelDrafts.clear();
       if (replayTimer) clearInterval(replayTimer);
       audio.pause();
       audio.removeAttribute("src");

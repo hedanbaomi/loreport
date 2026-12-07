@@ -61,9 +61,10 @@ def acceptance(base, browser):
     register(late, base, '新团友<img src=x onerror="window.__xss=1">')
 
     host.get_by_label("房间名称").fill("前端增量渲染验收")
-    host.get_by_label("规则系统").fill("CoC")
+    host.get_by_label("规则系统").select_option("coc")
     host.locator("#create-form").get_by_role("button", name="创建房间").click()
     expect(host.locator("[data-room-name]")).to_have_text("前端增量渲染验收")
+    expect(host.locator("[data-room-ruleset]")).to_have_attribute("data-ruleset", "coc")
 
     host.get_by_role("button", name="邀请", exact=True).click()
     invite = host.locator(".room-credential").input_value()
@@ -250,6 +251,209 @@ def acceptance(base, browser):
         "src", map_requests[0].removeprefix(base.rstrip("/"))
     )
     assert len(map_requests) == initial_map_count + 1, map_requests
+
+    # 5. Chat internal scrolling, jump-to-bottom button, unread badge & non-hijacking scroll.
+    host.get_by_role("button", name="战斗与角色").click()
+    for idx in range(18):
+        resp = player_ctx.request.post(
+            room_action,
+            data={
+                "op": "chat.send",
+                "data": {"channel": "ic", "text": f"长历史消息 #{idx}：" + ("雾港钟声回荡在潮湿的码头。" * 5)},
+                "id": str(uuid4()),
+            },
+        )
+        assert resp.ok
+    expect(host.locator("[data-messages]")).to_contain_text("长历史消息 #17")
+    scroll_box = host.evaluate("""() => {
+        const el = document.querySelector("[data-messages]");
+        return {
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+            innerHeight: window.innerHeight,
+            distFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight,
+        };
+    }""")
+    assert scroll_box["scrollHeight"] > scroll_box["clientHeight"] + 150, scroll_box
+    assert scroll_box["clientHeight"] < scroll_box["innerHeight"], scroll_box
+    assert scroll_box["distFromBottom"] <= 40, scroll_box
+    expect(host.locator("[data-jump-bottom]")).to_be_hidden()
+
+    # Focus composer, scroll up via mouse wheel -> button appears and incoming messages must NOT hijack scroll.
+    composer_box.focus()
+    composer_box.fill("阅读历史期间保留草稿")
+    msg_rect = host.locator("[data-messages]").bounding_box()
+    host.mouse.move(msg_rect["x"] + msg_rect["width"] / 2, msg_rect["y"] + msg_rect["height"] / 2)
+    host.mouse.wheel(0, -1400)
+    host.wait_for_function("""() => {
+        const el = document.querySelector("[data-messages]");
+        return (el.scrollHeight - el.scrollTop - el.clientHeight) > 180;
+    }""")
+    expect(host.locator("[data-jump-bottom]")).to_be_visible()
+    expect(host.locator("[data-jump-label]")).to_have_text("回到底部")
+    expect(host.locator("[data-jump-count]")).to_be_hidden()
+
+    before_new_top = host.evaluate("() => document.querySelector('[data-messages]').scrollTop")
+    for extra in range(2):
+        resp = player_ctx.request.post(
+            room_action,
+            data={
+                "op": "chat.send",
+                "data": {"channel": "ic", "text": f"上翻期间的新消息 {extra}"},
+                "id": str(uuid4()),
+            },
+        )
+        assert resp.ok
+    expect(host.locator("[data-messages]")).to_contain_text("上翻期间的新消息 1")
+    expect(host.locator("[data-jump-label]")).to_have_text("跳到最新")
+    expect(host.locator("[data-jump-count]")).to_be_visible()
+    expect(host.locator("[data-jump-count]")).to_have_text("2")
+    reading_state = host.evaluate("""() => {
+        const el = document.querySelector("[data-messages]");
+        const ta = document.querySelector('[data-form="chat"] textarea');
+        return {
+            scrollTop: el.scrollTop,
+            focused: document.activeElement === ta,
+            draft: ta.value,
+        };
+    }""")
+    assert abs(reading_state["scrollTop"] - before_new_top) < 60, (reading_state, before_new_top)
+    assert reading_state["focused"] and reading_state["draft"] == "阅读历史期间保留草稿", reading_state
+
+    # Clicking jump-to-bottom scrolls cleanly to latest, clears unread badge, and preserves composer focus.
+    host.locator("[data-jump-bottom]").click()
+    host.wait_for_function("""() => {
+        const el = document.querySelector("[data-messages]");
+        return (el.scrollHeight - el.scrollTop - el.clientHeight) <= 96;
+    }""")
+    expect(host.locator("[data-jump-bottom]")).to_be_hidden()
+    after_jump = host.evaluate("""() => {
+        const el = document.querySelector("[data-messages]");
+        const ta = document.querySelector('[data-form="chat"] textarea');
+        return {
+            distFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight,
+            focused: document.activeElement === ta,
+            draft: ta.value,
+        };
+    }""")
+    assert after_jump["distFromBottom"] <= 96, after_jump
+    assert after_jump["focused"] and after_jump["draft"] == "阅读历史期间保留草稿", after_jump
+
+    # 6. Idle chat (ooc) preserves unsent IC draft, resets mention after sending,
+    # and renders non-disruptive AI thinking banner without stealing focus.
+    host.locator("[data-navigation]").get_by_role("button", name="场外闲聊").click()
+    expect(composer_box).to_have_value("")
+    host.locator('[data-form="chat"] select[name="mention"]').select_option(index=1)
+    send(host, "场外闲聊测试消息")
+    expect(host.locator('[data-form="chat"] select[name="mention"]')).to_have_value("")
+
+    # Verify live AI thinking banner renders cleanly while typing in OOC without stealing focus.
+    ai_resp = host_ctx.request.post(
+        room_action,
+        data={"op": "seat.add", "data": {"name": "守夜人AI", "role": "pl"}, "id": str(uuid4())},
+    )
+    assert ai_resp.ok
+    ai_payload = ai_resp.json()
+    ai_seat_id = ai_payload["seat"]
+    ai_cred = ai_payload["credential"]
+    ident = host_ctx.request.post(f"{base}api/bridge/identify", data={"credential": ai_cred})
+    assert ident.ok
+    conn = host_ctx.request.post(
+        f"{base}api/bridge/connect",
+        data={"credential": ai_cred, "manifest": ident.json()},
+    )
+    assert conn.ok
+    expect(host.locator("[data-members]")).to_contain_text("守夜人AI")
+    composer_box.focus()
+    composer_box.fill("AI思考时我在场外聊天")
+    wake_resp = host_ctx.request.post(
+        room_action,
+        data={"op": "ai.wake", "data": {"seat": ai_seat_id}, "id": str(uuid4())},
+    )
+    assert wake_resp.ok
+    expect(host.locator("[data-thinking-banner]")).to_be_visible()
+    expect(host.locator("[data-thinking-banner]")).to_contain_text("AI 思考中：守夜人AI")
+    expect(host.locator("[data-thinking-banner]")).to_contain_text("不会打断场内思考")
+    ooc_focus_ok = host.evaluate("""() => {
+        const ta = document.querySelector('[data-form="chat"] textarea');
+        return document.activeElement === ta && ta.value === "AI思考时我在场外聊天";
+    }""")
+    assert ooc_focus_ok
+
+    host.locator("[data-navigation]").get_by_role("button", name="场内叙事").click()
+    expect(composer_box).to_have_value("阅读历史期间保留草稿")
+
+    # 7. Ruleset filtering & quick-roll actions across CoC, D&D, and Custom rooms.
+    coc_resources = host.locator('[data-game] select[aria-label="资源类型"] option').all_text_contents()
+    assert any("SAN" in opt for opt in coc_resources) and not any("法术位" in opt for opt in coc_resources), coc_resources
+    coc_systems = host.locator('[data-game] select[aria-label="规则"] option').all_text_contents()
+    assert any("CoC" in opt for opt in coc_systems) and not any("D&D" in opt for opt in coc_systems), coc_systems
+    host.locator("[data-game]").get_by_role("button", name="1d100 技能").click()
+    expect(host.locator("[data-game] .game-list")).to_contain_text("CoC 技能检定")
+
+    host.get_by_role("button", name="离开", exact=True).click()
+    me_rooms = host_ctx.request.get(f"{base}api/me").json()["rooms"]
+    coc_summary = next(r for r in me_rooms if r["id"] == room_id)
+    if coc_summary.get("ruleset") == "coc":
+        expect(host.locator(".room-row").filter(has_text="前端增量渲染验收")).to_contain_text("CoC")
+    else:
+        expect(
+            host.locator(".room-row").filter(has_text="前端增量渲染验收").locator(".ruleset-badge")
+        ).to_be_visible()
+
+    # Custom ruleset keeps full toolset (generic + CoC + D&D systems and all 6 resources).
+    host.get_by_label("房间名称").fill("自定义完整工具验收")
+    host.get_by_label("规则系统").select_option("custom")
+    host.locator("#create-form").get_by_role("button", name="创建房间").click()
+    expect(host.locator("[data-room-name]")).to_have_text("自定义完整工具验收")
+    expect(host.locator("[data-room-ruleset]")).to_have_attribute("data-ruleset", "custom")
+    custom_systems = host.locator('[data-game] select[aria-label="规则"] option').all_text_contents()
+    assert any("CoC" in opt for opt in custom_systems) and any("D&D" in opt for opt in custom_systems), custom_systems
+    host.locator("[data-game]").get_by_placeholder("角色名").fill("旅人")
+    host.locator("[data-game]").get_by_role("button", name="创建我的角色卡").click()
+    expect(host.locator(".game-card")).to_have_count(1)
+    custom_resources = host.locator('[data-game] select[aria-label="资源类型"] option').all_text_contents()
+    assert any("SAN" in opt for opt in custom_resources) and any("法术位" in opt for opt in custom_resources), custom_resources
+    host.get_by_role("button", name="离开", exact=True).click()
+
+    host.get_by_label("房间名称").fill("DND规则验收")
+    host.get_by_label("规则系统").select_option("dnd")
+    host.locator("#create-form").get_by_role("button", name="创建房间").click()
+    expect(host.locator("[data-room-name]")).to_have_text("DND规则验收")
+    expect(host.locator("[data-room-ruleset]")).to_have_attribute("data-ruleset", "dnd")
+    expect(host.locator("[data-game] [data-ruleset-only='dnd']")).to_be_visible()
+    expect(host.locator("[data-game] [data-ruleset-only='coc']")).to_be_hidden()
+    expect(host.locator("[data-game]").get_by_label("优势或劣势")).to_be_visible()
+    expect(host.locator("[data-game]").get_by_label("奖惩骰")).to_be_hidden()
+    dnd_systems = host.locator('[data-game] select[aria-label="规则"] option').all_text_contents()
+    assert any("D&D" in opt for opt in dnd_systems) and not any("CoC" in opt for opt in dnd_systems), dnd_systems
+    host.locator("[data-game]").get_by_placeholder("角色名").fill("圣武士")
+    host.locator("[data-game]").get_by_role("button", name="创建我的角色卡").click()
+    expect(host.locator(".game-card")).to_have_count(1)
+    dnd_resources = host.locator('[data-game] select[aria-label="资源类型"] option').all_text_contents()
+    assert any("法术位" in opt for opt in dnd_resources) and not any("SAN" in opt for opt in dnd_resources), dnd_resources
+    host.locator("[data-game]").get_by_role("button", name="优势 d20").click()
+    expect(host.locator("[data-game] .game-list")).to_contain_text("D&D 优势检定")
+
+    # 8. Classic -> V2 switcher sets localStorage and preserves current room hash.
+    dnd_room_id = host.url.rsplit("/", 1)[-1]
+    v2_nav = []
+
+    def intercept_v2(route):
+        v2_nav.append(route.request.url)
+        route.fulfill(status=200, content_type="text/html; charset=utf-8", body="<html><body>v2 stub</body></html>")
+
+    host.route("**/v2/**", intercept_v2)
+    host.get_by_role("button", name="体验新版界面").click()
+    expect(host.locator("body")).to_contain_text("v2 stub")
+    assert v2_nav and "/v2/" in v2_nav[0], v2_nav
+    assert host.url.endswith(f"/v2/#room/{dnd_room_id}"), host.url
+    assert host.evaluate("() => localStorage.getItem('loreport_ui_version')") == "v2"
+
+    # Returning via ?ui=classic persists classic preference and stays on Classic.
+    host.goto(f"{base}?ui=classic#room/{dnd_room_id}")
+    expect(host.locator("[data-room-name]")).to_have_text("DND规则验收")
+    assert host.evaluate("() => localStorage.getItem('loreport_ui_version')") == "classic"
 
     assert not errors, errors
     host_ctx.close()
