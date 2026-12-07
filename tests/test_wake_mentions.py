@@ -290,6 +290,125 @@ class WakeMentionTests(unittest.TestCase):
         event = self.send("@Echo current assignment")
         self.assert_wake(lease, "mention", event)
 
+    def test_ooc_idle_chat_does_not_interrupt_or_retrigger_multi_agent_ic_thinking(self):
+        alpha = self.seat("Alpha", wake="free")
+        beta = self.seat("Beta", wake="free")
+        gamma = self.seat("Gamma", wake="free")
+        lease_a, lease_b, lease_g = map(self.connect, (alpha, beta, gamma))
+        self.act("room.settings", publicLimit=2)
+
+        seed = self.send("我们在钟楼下汇合。", "ic")
+        jobs_all = [self.jobs(lease) for lease in (lease_a, lease_b, lease_g)]
+        active_pairs = [
+            (lease, jobs[0])
+            for lease, jobs in zip((lease_a, lease_b, lease_g), jobs_all)
+            if jobs
+        ]
+        idle_leases = [
+            lease
+            for lease, jobs in zip((lease_a, lease_b, lease_g), jobs_all)
+            if not jobs
+        ]
+        self.assertEqual(len(active_pairs), 2)
+        self.assertEqual(len(idle_leases), 1)
+        for _, job in active_pairs:
+            self.assertEqual(job["channel"], "ic")
+            self.assertEqual(job["event"]["id"], seed)
+
+        # Use left-side OOC idle chat while two agents are thinking in IC (without bridge.status="thinking").
+        self.send("哈哈先去倒杯水，等AI想完", "ooc")
+        self.send("顺便聊聊刚才的线索", "ooc")
+
+        # Neither active IC agent is interrupted; idle wake="free" agent is not dragged into OOC.
+        for lease, job in active_pairs:
+            (current,) = self.jobs(lease)
+            self.assertEqual(current["id"], job["id"])
+            self.assertEqual(current["channel"], "ic")
+        for lease in idle_leases:
+            self.assertEqual(self.jobs(lease), [])
+
+        # Both thinking IC agents submit cleanly without 403 and without re-triggering each other.
+        for idx, (lease, job) in enumerate(active_pairs, start=1):
+            receipt = self.reply(lease, job["id"], f"场内回复 {idx}")
+            self.assertIn("eventId", receipt)
+        for lease in (lease_a, lease_b, lease_g):
+            self.assertEqual(self.jobs(lease), [])
+
+    def test_ooc_mention_queues_behind_active_multi_agent_ic_job_without_cancelling(self):
+        speaker = self.seat("Speaker")
+        echo = self.seat("Echo", wake="free")
+        idle = self.seat("IdleBot")
+        lease_s, lease_e, lease_i = map(self.connect, (speaker, echo, idle))
+        self.act("room.settings", publicLimit=3)
+
+        # AI-to-AI mention in IC starts Echo thinking (bridge does not call bridge.status="thinking").
+        # Budget fills to publicLimit=3: speaker wake (1) + tool chat.send (2) + Echo mention wake (3).
+        self.act("ai.wake", seat=speaker["seat"])
+        (speaker_job,) = self.jobs(lease_s)
+        ai_event = self.bridge(
+            lease_s, "chat.send", speaker_job["id"], channel="ic", text="@Echo 你先检查锁孔"
+        )["id"]
+        echo_ic = self.assert_wake(lease_e, "mention", ai_event, channel="ic", actor="ai")
+
+        # Human uses left-side OOC idle chat to mention both busy Echo and idle IdleBot.
+        ooc_echo = self.send("@Echo 场外问个问题", "ooc")
+        ooc_idle = self.send("@IdleBot 场外陪我聊聊", "ooc")
+
+        # Echo's in-flight IC job MUST remain intact (never cancelled/replaced by OOC).
+        self.assertEqual(self.jobs(lease_e)[0]["id"], echo_ic["id"])
+        self.assertEqual(self.jobs(lease_e)[0]["channel"], "ic")
+        # Speaker's in-flight IC job ALSO remains intact.
+        self.assertEqual(self.jobs(lease_s)[0]["id"], speaker_job["id"])
+        # IdleBot can answer in OOC immediately without disrupting IC agents.
+        idle_job = self.assert_wake(lease_i, "mention", ooc_idle, channel="ooc")
+
+        # All active IC jobs finish cleanly without 403 or re-output.
+        self.reply(lease_s, speaker_job["id"], "主持继续推进。")
+        self.reply(lease_e, echo_ic["id"], "我伏低身子检查锁孔。")
+        self.reply(lease_i, idle_job["id"], "场外随时在。")
+
+        # Only AFTER Echo finishes its IC turn does the queued OOC mention activate.
+        queued_ooc = self.assert_wake(lease_e, "mention", ooc_echo, channel="ooc")
+        self.reply(lease_e, queued_ooc["id"], "场外回答你的问题。")
+        self.assertEqual(self.jobs(lease_e), [])
+        self.assertEqual(self.jobs(lease_s), [])
+        self.assertEqual(self.jobs(lease_i), [])
+
+    def test_dm_create_and_dm_mention_do_not_interrupt_active_ic_agents(self):
+        alpha = self.seat("Alpha", wake="free")
+        beta = self.seat("Beta", wake="free")
+        lease_a, lease_b = map(self.connect, (alpha, beta))
+
+        seed = self.send("推开地下室铁门。", "ic")
+        job_a = self.assert_wake(lease_a, "free", seed, channel="ic")
+        job_b = self.assert_wake(lease_b, "free", seed, channel="ic")
+        before_access = self.user.api(f"/api/rooms/{self.rid}")["accessRevision"]
+
+        dm = self.thread(alpha)
+        after_access = self.user.api(f"/api/rooms/{self.rid}")["accessRevision"]
+        self.assertEqual(after_access, before_access)
+
+        dm_event = self.send("@Alpha 私聊同步一条秘密", dm)
+        # Active IC turns stay untouched.
+        self.assertEqual(self.jobs(lease_a)[0]["id"], job_a["id"])
+        self.assertEqual(self.jobs(lease_b)[0]["id"], job_b["id"])
+
+        self.reply(lease_a, job_a["id"], "Alpha 场内行动。")
+        self.reply(lease_b, job_b["id"], "Beta 场内行动。")
+        queued_dm = self.assert_wake(lease_a, "mention", dm_event, channel=dm)
+        self.reply(lease_a, queued_dm["id"], "Alpha 私聊收到。")
+        self.assertEqual(self.jobs(lease_a), [])
+        self.assertEqual(self.jobs(lease_b), [])
+
+    def test_archived_campaign_keeps_free_wake_in_ooc(self):
+        bot = self.seat("Echo", wake="free")
+        lease = self.connect(bot)
+        self.act("room.archive", archived=True)
+        ooc = self.send("结团后大家复盘聊聊", "ooc")
+        job = self.assert_wake(lease, "free", ooc, channel="ooc")
+        self.reply(lease, job["id"], "这场冒险很精彩。")
+        self.assertEqual(self.jobs(lease), [])
+
 
 if __name__ == "__main__":
     unittest.main()

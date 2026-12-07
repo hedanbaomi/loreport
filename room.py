@@ -28,6 +28,41 @@ from storage import (
 
 ROLES = {"pl", "kp", "assistant", "observer"}
 PAIRING_SECONDS = 10 * 60
+RULESETS = ("coc", "dnd", "custom")
+RULESET_LABELS = {
+    "coc": "CoC",
+    "dnd": "D&D",
+    "custom": "通用",
+}
+_RULESET_ALIASES = {
+    "coc": "coc",
+    "coc7": "coc",
+    "coc7e": "coc",
+    "coc 7e": "coc",
+    "call of cthulhu": "coc",
+    "克苏鲁": "coc",
+    "克苏鲁的呼唤": "coc",
+    "克蘇魯": "coc",
+    "克蘇魯的呼喚": "coc",
+    "dnd": "dnd",
+    "d&d": "dnd",
+    "dnd5e": "dnd",
+    "d&d 5e": "dnd",
+    "d&d5e": "dnd",
+    "5e": "dnd",
+    "dungeons & dragons": "dnd",
+    "dungeons and dragons": "dnd",
+    "龙与地下城": "dnd",
+    "龍與地下城": "dnd",
+    "custom": "custom",
+    "generic": "custom",
+    "free": "custom",
+    "通用": "custom",
+    "自定义": "custom",
+    "自定義": "custom",
+    "自由叙事": "custom",
+    "自由敘事": "custom",
+}
 PERMISSIONS = {
     "chat",
     "combat",
@@ -50,6 +85,45 @@ def string(value, label, limit=160, empty=False):
     ):
         raise ValueError(f"{label}无效（最多 {limit} 个字符）")
     return value.strip()
+
+
+def parse_ruleset(value):
+    if not isinstance(value, str):
+        raise ValueError("规则类型无效（仅支持 coc、dnd、custom）")
+    cleaned = " ".join(value.strip().lower().split())
+    canonical = _RULESET_ALIASES.get(cleaned)
+    if canonical is None:
+        raise ValueError("规则类型无效（仅支持 coc、dnd、custom）")
+    return canonical
+
+
+def infer_ruleset(rule):
+    if not isinstance(rule, str) or not rule.strip():
+        return "custom"
+    low = rule.strip().lower()
+    if any(token in low for token in ("coc", "call of cthulhu", "克苏鲁", "克蘇魯")):
+        return "coc"
+    if any(
+        token in low
+        for token in ("dnd", "d&d", "dungeons", "龙与地下城", "龍與地下城")
+    ):
+        return "dnd"
+    return "custom"
+
+
+def resolve_ruleset(ruleset, rule=None):
+    if isinstance(ruleset, str) and ruleset.strip():
+        cleaned = " ".join(ruleset.strip().lower().split())
+        if cleaned in _RULESET_ALIASES:
+            return _RULESET_ALIASES[cleaned]
+    return infer_ruleset(rule)
+
+
+def room_ruleset(room):
+    if room.get("kind") == "lounge":
+        return "custom"
+    settings = room.get("settings") or {}
+    return resolve_ruleset(settings.get("ruleset"), settings.get("rule"))
 
 
 def allow(value, message="当前身份无权执行此操作"):
@@ -105,6 +179,18 @@ def make_ai_seat(room, actor, name, role, persona=None):
 
 def create(con, user, data):
     name = string(data.get("name"), "房间名称", 80)
+    raw_ruleset = data.get("ruleset")
+    raw_rule = data.get("rule")
+    if raw_ruleset is not None and (
+        not isinstance(raw_ruleset, str) or raw_ruleset.strip()
+    ):
+        ruleset = parse_ruleset(raw_ruleset)
+    else:
+        ruleset = infer_ruleset(raw_rule if isinstance(raw_rule, str) else None)
+    if raw_rule is not None and (not isinstance(raw_rule, str) or raw_rule.strip()):
+        rule = string(raw_rule, "规则", 48)
+    else:
+        rule = RULESET_LABELS[ruleset]
     seat = make_seat(user["id"], user["name"], "kp")
     rid, invite = uid(), secrets.token_urlsafe(12)
     room = {
@@ -125,12 +211,13 @@ def create(con, user, data):
             "publicLimit": 4,
             "privateLimit": 3,
             "cardApproval": True,
-            "rule": string(data.get("rule") or "通用", "规则", 48),
+            "rule": rule,
+            "ruleset": ruleset,
         },
     }
     insert_room(con, room, invite)
     con.execute("INSERT INTO members VALUES(?,?,?)", (rid, user["id"], seat["id"]))
-    return {"id": rid}
+    return {"id": rid, "ruleset": ruleset}
 
 
 LOUNGE = "0" * 24
@@ -158,6 +245,7 @@ def join_lounge(con, user):
                 "publicLimit": 3,
                 "privateLimit": 3,
                 "cardApproval": True,
+                "ruleset": "custom",
             },
         }
         insert_room(con, room, room["invite"])
@@ -416,6 +504,8 @@ def project(con, room, seat, since=None, with_events=True):
                 activities = scheduler.seat_activities(room)
             item["status"] = activities.get(item["id"], item["status"])
         seatlist.append(item)
+    ruleset = room_ruleset(room)
+    settings = dict(room["settings"], ruleset=ruleset)
     return {
         "id": room["id"],
         "name": room["name"],
@@ -423,13 +513,14 @@ def project(con, room, seat, since=None, with_events=True):
         "revision": room["revision"],
         "accessRevision": room.get("accessRevision", 0),
         "kind": room.get("kind", "campaign"),
+        "ruleset": ruleset,
         "archived": room.get("archived", False),
         "invite": room["invite"]
         if human(seat) and (seat["owner"] == room["owner"] or seat["role"] == "kp")
         else "",
         "me": dict(seat),
         "seats": seatlist,
-        "settings": room["settings"],
+        "settings": settings,
         "events": events(con, room, seat, since) if with_events else [],
         "threads": [
             t
@@ -576,6 +667,11 @@ class Commands:
             elif (
                 candidate.get("wake") == "free"
                 and combat_state(room).get("mode") != "combat"
+                and (
+                    channel != "ooc"
+                    or room.get("archived")
+                    or room.get("kind") == "lounge"
+                )
             ):
                 eligible[sid] = "free"
         scheduler.on_event(room, event, eligible)
@@ -774,29 +870,43 @@ class Commands:
                 s["role"] == "kp"
                 or (human(s) and s["owner"] == room["owner"] and set(d) == {"frozen"})
             )
+            updates = {}
             for key, val in d.items():
                 if (
                     key in ("frozen", "cardApproval", "map_move_approval")
                     and type(val) is bool
                 ):
-                    pass
+                    updates[key] = val
                 elif (
                     key in ("privateLimit", "publicLimit")
                     and type(val) is int
                     and 0 <= val <= 100
                 ):
-                    pass
+                    updates[key] = val
                 elif key == "listen" and val in ("off", "read", "intervene"):
-                    pass
+                    updates[key] = val
                 elif key == "teamHP" and val in ("fuzzy", "exact"):
-                    pass
-                elif key == "rule" and isinstance(val, str) and 0 < len(val) <= 48:
-                    pass
+                    updates[key] = val
+                elif (
+                    key == "rule"
+                    and isinstance(val, str)
+                    and 0 < len(val) <= 48
+                    and val.strip()
+                ):
+                    updates[key] = val.strip()
+                elif key == "ruleset":
+                    updates[key] = parse_ruleset(val)
                 elif key == "dndDC" and type(val) is int and 1 <= val <= 40:
-                    pass
+                    updates[key] = val
                 else:
                     raise ValueError("房间设置无效")
-                room["settings"][key] = val
+            if (
+                "ruleset" in updates
+                and "rule" not in updates
+                and room["settings"].get("rule") in (None, "", *RULESET_LABELS.values())
+            ):
+                updates["rule"] = RULESET_LABELS[updates["ruleset"]]
+            room["settings"].update(updates)
             if d.get("frozen"):
                 scheduler.freeze(room)
                 for entry in private_records(con, room["id"]).values():

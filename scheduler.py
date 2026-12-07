@@ -270,11 +270,32 @@ def wake(room, seat_id, event, manual=False, *, reason=None):
     return _wake(room, seat_id, event, manual, "manual" if manual else reason)
 
 
+def _active_ic(state):
+    return any(
+        work["channel"] == "ic"
+        for lane in ("jobs", "drafts")
+        for work in state.get(lane, {}).values()
+    )
+
+
+def _human_ooc_mention(job):
+    return (
+        job.get("channel") == "ooc"
+        and job.get("wakeReason") == "mention"
+        and job.get("wakeBy") == "human"
+    )
+
+
 def _activate(room, state, job, manual=False):
     channel = job["channel"]
     chain = _chain(state, channel, reset=manual)
     if not manual and chain["count"] >= _limit(room, channel):
-        return False
+        if not (
+            _human_ooc_mention(job)
+            and not _campaign_closed(room)
+            and _limit(room, channel) > 0
+        ):
+            return False
     chain["count"] += 1
     job["epoch"] = chain["epoch"]
     state["jobs"][job["id"]] = job
@@ -303,6 +324,7 @@ def _wake(room, seat_id, event, manual, reason):
     replace_background = (
         is_human_mention
         and active
+        and (channel == active["channel"] or active["channel"] != "ic")
         and (
             active_reason in ("free", "direct")
             or (active_reason == "mention" and active.get("wakeBy") == "ai")
@@ -416,7 +438,12 @@ def on_event(room, event, targets):
     source = room["seats"].get(event.get("seat"), {})
     state = _clean(room)
     if source.get("kind") == "human":
-        _chain(state, channel, reset=True)
+        if (
+            channel != "ooc"
+            or _campaign_closed(room)
+            or (targets and not _active_ic(state))
+        ):
+            _chain(state, channel, reset=True)
     elif source.get("kind") == "ai":
         # Replies reserve their slot when scheduled; tool sends need a slot too.
         sending = state.get("sending")
@@ -604,6 +631,7 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
         del state["jobs"][job_id]
         if not _has_reviewer(room, seat, draft):
             _release_handoff(room, job)
+            _clean(room)
             return {"discarded": True, "reason": "no_reviewer"}
         state["drafts"][job_id] = draft
         return
@@ -618,6 +646,7 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
         commit_intent(seat, archive_intent["op"], archive_intent["data"])
     state["jobs"].pop(job_id, None)
     _release_handoff(room, job)
+    _clean(room)
     return result
 
 
@@ -651,6 +680,7 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
     if not approve:
         del state["drafts"][draft_id]
         _release_handoff(room, draft)
+        _clean(room)
         return
     if _closed(room, draft["channel"]):
         raise PermissionError("当前无法发送草稿")
@@ -669,6 +699,7 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
             commit_intent(seat, intent["op"], copy.deepcopy(intent["data"]))
     state["drafts"].pop(draft_id, None)
     _release_handoff(room, draft)
+    _clean(room)
     return result
 
 

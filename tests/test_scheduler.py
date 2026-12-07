@@ -410,6 +410,52 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             scheduler.check_intent(self.room, self.alpha, "game.roll", {})
 
+    def test_ooc_chat_preserves_active_ic_jobs_and_epoch_for_multi_agent_rooms(self):
+        self.room["settings"]["publicLimit"] = 2
+        scheduler.on_event(
+            self.room,
+            self.event(channel="ic", text="open door"),
+            {self.alpha["id"]: "free", self.beta["id"]: "free"},
+        )
+        alpha_ic = scheduler.jobs(self.room, self.alpha["id"])[0]
+        beta_ic = scheduler.jobs(self.room, self.beta["id"])[0]
+        epoch_before = self.room["scheduler"]["chains"]["public"]["epoch"]
+
+        # Unmentioned OOC chat must not reset the public chain epoch or count.
+        scheduler.on_event(self.room, self.event(channel="ooc", text="idle banter"), {})
+        self.assertEqual(
+            self.room["scheduler"]["chains"]["public"]["epoch"], epoch_before
+        )
+        # Explicit OOC mention must queue behind active IC job instead of replacing it.
+        scheduler.on_event(
+            self.room,
+            self.event(channel="ooc", text="@Alpha quick ooc question"),
+            {self.alpha["id"]: "mention"},
+        )
+        self.assertEqual(
+            scheduler.jobs(self.room, self.alpha["id"])[0]["id"], alpha_ic["id"]
+        )
+        self.assertEqual(
+            scheduler.jobs(self.room, self.beta["id"])[0]["id"], beta_ic["id"]
+        )
+
+        # Both active IC replies finish cleanly without 403; Alpha then receives queued OOC.
+        self.submit(self.beta, beta_ic["id"], "beta ic")
+        self.submit(self.alpha, alpha_ic["id"], "alpha ic")
+        alpha_ooc = scheduler.jobs(self.room, self.alpha["id"])[0]
+        self.assertEqual(alpha_ooc["channel"], "ooc")
+        self.submit(self.alpha, alpha_ooc["id"], "alpha ooc")
+        self.assertEqual(scheduler.jobs(self.room, self.alpha["id"]), [])
+        self.assertEqual(scheduler.jobs(self.room, self.beta["id"]), [])
+        self.assertEqual(
+            self.sent,
+            [
+                (self.beta["id"], "ic", "beta ic"),
+                (self.alpha["id"], "ic", "alpha ic"),
+                (self.alpha["id"], "ooc", "alpha ooc"),
+            ],
+        )
+
 
 class SchedulerRouteTests(unittest.TestCase):
     def setUp(self):
