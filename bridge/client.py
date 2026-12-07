@@ -14,9 +14,11 @@ import ipaddress
 import json
 import math
 import os
+import re
 import stat
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,8 +30,24 @@ MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
 MAX_MAP = 8 * 1024 * 1024
 MAX_STEPS = 3
+HEARTBEAT_INTERVAL = 15
+HEARTBEAT_TIMEOUT = 10
 IDENTITY_KEYS = ("room", "seat", "persona", "owner")
 BUSINESS_REFUSALS = (400, 403, 404, 409)
+MODEL_RESPONSE_KEYS = frozenset({"text", "aside", "intents", "memory", "continue"})
+STRUCTURED_RESPONSE_KEYS = frozenset({"aside", "intents", "memory", "continue"})
+_LEADING_THINK_RE = re.compile(
+    r"^(?:\s*<think>.*?</think>\s*)+", re.IGNORECASE | re.DOTALL
+)
+_OUTER_FENCE_OPEN_RE = re.compile(
+    r"^(`{3,}|~{3,})[ \t]*(?:json)?[ \t]*(?:\r?\n|[ \t]*(?=\{))",
+    re.IGNORECASE,
+)
+_FENCE_LINE_RE = re.compile(
+    r"(?:^|\r?\n)[ \t]*(`{3,}|~{3,})[ \t]*(?:json)?[ \t]*(?:\r?\n|[ \t]*(?=\{))",
+    re.IGNORECASE,
+)
+_ANY_FENCE_RE = re.compile(r"(?:^|\r?\n)[ \t]*(?:`{3,}|~{3,})")
 
 
 class BridgeError(Exception):
@@ -610,6 +628,21 @@ class Server:
                 return result
         raise BridgeError("room access changed while syncing events; retry")
 
+    def heartbeat(self, since=None, *, timeout=HEARTBEAT_TIMEOUT):
+        lease = self.lease
+        if not lease:
+            return None
+        query = (
+            ""
+            if since is None
+            else "?since=" + urllib.parse.quote(str(since), safe="")
+        )
+        return request_json(
+            self.base + "/api/bridge/state" + query,
+            token=lease,
+            timeout=timeout,
+        )
+
     def action(self, op, data, identifier, job=None, *, timeout=30):
         payload = {"op": op, "data": data, "id": identifier}
         if job is not None:
@@ -873,10 +906,159 @@ class FileAdapter:
                 remove_file(path)
 
 
+@contextlib.contextmanager
+def heartbeat_keepalive(server, cursor=None, *, interval=None, timeout=None):
+    """Send periodic presence heartbeats while a blocking operation runs."""
+    heartbeat = getattr(server, "heartbeat", None)
+    has_heartbeat = callable(heartbeat)
+    if has_heartbeat:
+        ping = heartbeat
+    else:
+        state = getattr(server, "state", None)
+        if not callable(state):
+            yield
+            return
+        ping = state
+    wait = HEARTBEAT_INTERVAL if interval is None else interval
+    if wait <= 0:
+        yield
+        return
+    req_timeout = HEARTBEAT_TIMEOUT if timeout is None else timeout
+    stop = threading.Event()
+
+    def run():
+        current_cursor = cursor
+        while not stop.wait(wait):
+            try:
+                if has_heartbeat and (timeout is not None or isinstance(server, Server)):
+                    response = ping(current_cursor, timeout=req_timeout)
+                else:
+                    response = ping(current_cursor)
+            except HTTPFailure as exc:
+                if exc.status == 401:
+                    return
+            except BridgeError:
+                pass
+            else:
+                if isinstance(response, dict) and type(response.get("cursor")) is int:
+                    current_cursor = response["cursor"]
+
+    thread = threading.Thread(target=run, name="bridge-heartbeat", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=max(1.0, float(req_timeout) + 1.0))
+
+
+def _valid_structured_response(parsed):
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str):
+        return False
+    if not set(parsed) <= MODEL_RESPONSE_KEYS:
+        return False
+    if not (set(parsed) & STRUCTURED_RESPONSE_KEYS):
+        return False
+    if (
+        "aside" in parsed
+        and parsed["aside"] is not None
+        and not isinstance(parsed["aside"], str)
+    ):
+        return False
+    if "continue" in parsed and type(parsed["continue"]) is not bool:
+        return False
+    if "intents" in parsed:
+        intents = parsed["intents"]
+        if not isinstance(intents, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("op"), str)
+            for item in intents
+        ):
+            return False
+    if "memory" in parsed and parsed["memory"] is not None:
+        memory = parsed["memory"]
+        if not isinstance(memory, dict) or not set(memory) <= {"campaign", "persona"}:
+            return False
+    return True
+
+
+def _strip_outer_fence(text):
+    match = _OUTER_FENCE_OPEN_RE.match(text)
+    if not match:
+        return None
+    fence = match.group(1)
+    fence_char = fence[0]
+    fence_len = len(fence)
+    rest = text[match.end() :]
+    close = re.search(
+        rf"(?:\r?\n)?[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$",
+        rest,
+    )
+    if not close:
+        return None
+    return rest[: close.start()].strip()
+
+
+def _extract_fenced_structured_json(text):
+    decoder = json.JSONDecoder()
+    for match in _FENCE_LINE_RE.finditer(text):
+        fence = match.group(1)
+        fence_char = fence[0]
+        fence_len = len(fence)
+        start = match.end()
+        while start < len(text) and text[start] in " \t\r\n":
+            start += 1
+        if start >= len(text) or text[start] != "{":
+            continue
+        try:
+            parsed, end = decoder.raw_decode(text, start)
+        except ValueError:
+            continue
+        tail = text[end:]
+        close = re.match(
+            rf"[ \t\r\n]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*(?:\r?\n|$)",
+            tail,
+        )
+        if not close:
+            continue
+        prefix = text[: match.start()]
+        suffix = text[end + close.end() :]
+        if _ANY_FENCE_RE.search(prefix) or _ANY_FENCE_RE.search(suffix):
+            return None
+        if _valid_structured_response(parsed):
+            return parsed
+        return None
+    return None
+
+
+def parse_model_response(text):
+    """Parse a model reply into a structured dict, stripping Markdown code fences."""
+    candidate = text.lstrip("\ufeff").strip()
+    candidate = _LEADING_THINK_RE.sub("", candidate).strip()
+    if candidate:
+        try:
+            parsed = json.loads(candidate)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
+            return parsed
+        fenced = _strip_outer_fence(candidate)
+        if fenced is not None:
+            try:
+                parsed = json.loads(fenced)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
+                return parsed
+        extracted = _extract_fenced_structured_json(candidate)
+        if extracted is not None:
+            return extracted
+    return {"text": text}
+
+
 class HTTPAdapter:
     """OpenAI-style chat completion endpoint on loopback; no tools are supplied."""
 
-    def __init__(self, endpoint, model):
+    def __init__(self, endpoint, model, *, timeout=120):
         p = urllib.parse.urlsplit(endpoint)
         if (
             p.scheme != "http"
@@ -890,7 +1072,7 @@ class HTTPAdapter:
             raise BridgeError(
                 "inference endpoint must be an unauthenticated loopback HTTP URL"
             )
-        self.endpoint, self.model = endpoint, model
+        self.endpoint, self.model, self.timeout = endpoint, model, timeout
 
     def respond(self, job, context):
         prompt = {
@@ -918,7 +1100,7 @@ class HTTPAdapter:
                 ],
                 "stream": False,
             },
-            timeout=120,
+            timeout=self.timeout,
             limit=MAX_FILE,
         )
         try:
@@ -927,13 +1109,7 @@ class HTTPAdapter:
                 raise TypeError()
         except (KeyError, IndexError, TypeError) as e:
             raise BridgeError("invalid inference response") from e
-        try:
-            parsed = json.loads(text)
-        except ValueError:
-            parsed = None
-        if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
-            return parsed
-        return {"text": text}
+        return parse_model_response(text)
 
 
 class HostPolicy:
@@ -1388,8 +1564,9 @@ def append_model_memory(memory, job, result):
         memory.shared.remember_public(public_entries)
 
 
-def process_once(server, memory, adapter, admin, policy):
+def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=None):
     state = server.state(load_json(memory.root / "sync.json", {}).get("cursor"))
+    cursor = state.get("cursor")
     view = state.get("view", {})
     synced_access = view.get("accessRevision")
     manifest = memory.manifest()
@@ -1473,12 +1650,15 @@ def process_once(server, memory, adapter, admin, policy):
                     else "Previous execution interrupted; outcome unknown. Inspect locally before issuing a new request."
                 )
             else:
-                if op.startswith(("memory.", "persona.")):
-                    result = memory_control(
-                        memory, control, admin, policy.confirm, revalidate
-                    )
-                else:
-                    result = policy.execute(control, admin, revalidate)
+                with heartbeat_keepalive(
+                    server, cursor, interval=heartbeat_interval
+                ):
+                    if op.startswith(("memory.", "persona.")):
+                        result = memory_control(
+                            memory, control, admin, policy.confirm, revalidate
+                        )
+                    else:
+                        result = policy.execute(control, admin, revalidate)
         except TransportError:
             raise
         except HTTPFailure as exc:
@@ -1523,7 +1703,14 @@ def process_once(server, memory, adapter, admin, policy):
                     {"_bridge_pending_generation": True, "attempts": attempts + 1},
                 )
             try:
-                result = adapter.respond(job, memory.context())
+                with (
+                    contextlib.nullcontext()
+                    if isinstance(adapter, FileAdapter)
+                    else heartbeat_keepalive(
+                        server, cursor, interval=heartbeat_interval
+                    )
+                ):
+                    result = adapter.respond(job, memory.context())
                 if result is not None and "aside" in result:
                     result = dict(
                         result, text=render_speech(result.get("text"), result["aside"])
@@ -1543,7 +1730,7 @@ def process_once(server, memory, adapter, admin, policy):
         if result.get("_bridge_reply_denials", 0) >= 3:
             continue
         if isinstance(server, Server):
-            latest = server.state(state.get("cursor"))
+            latest = server.state(cursor)
             current_job = next(
                 (
                     item
@@ -1563,7 +1750,8 @@ def process_once(server, memory, adapter, admin, policy):
                 discard_turn(memory, job)
                 continue
             # Refresh file and source provenance before replaying actions or memory proposals.
-            memory.sync(latest_view, latest.get("cursor"))
+            cursor = latest.get("cursor")
+            memory.sync(latest_view, cursor)
             synced_access = latest_view.get("accessRevision")
         intents = result.get("intents", [])
         if not isinstance(intents, list) or len(intents) > 20:

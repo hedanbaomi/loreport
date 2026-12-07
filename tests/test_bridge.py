@@ -20,7 +20,9 @@ from bridge.client import (
     archive_hash,
     atomic_json,
     directory_lock,
+    heartbeat_keepalive,
     memory_control,
+    parse_model_response,
     process_once,
     sync_cards,
 )
@@ -622,6 +624,272 @@ class BridgeTests(unittest.TestCase):
                 if d
             )
         )
+
+    def test_background_heartbeat_fires_during_blocking_http_adapter(self):
+        identity = dict(self.identity, admin="admin")
+        lock = threading.Lock()
+        model_started = threading.Event()
+        heartbeats_ready = threading.Event()
+        model_finished = threading.Event()
+        in_flight_heartbeats = []
+        post_finish_states = []
+        actions = []
+
+        class SlowModelAndServer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, value):
+                body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/connect"):
+                    self.answer(200, dict(identity, lease="lease-hb"))
+                elif self.path.endswith("/action"):
+                    with lock:
+                        actions.append(data)
+                    self.answer(200, {})
+                elif self.path == "/v1/chat/completions":
+                    model_started.set()
+                    released = heartbeats_ready.wait(timeout=5)
+                    model_finished.set()
+                    reply = (
+                        "slow thinking reply" if released else "timed out waiting"
+                    )
+                    self.answer(200, {"choices": [{"message": {"content": reply}}]})
+                else:
+                    self.answer(404, {"error": "not found"})
+
+            def do_GET(self):
+                if model_started.is_set() and not model_finished.is_set():
+                    with lock:
+                        in_flight_heartbeats.append(
+                            (self.path, self.headers.get("Authorization"))
+                        )
+                        count = len(in_flight_heartbeats)
+                    if count == 1:
+                        # A single transient server error must not stop subsequent heartbeats.
+                        self.answer(503, {"error": "temporary"})
+                        return
+                    if count >= 3:
+                        heartbeats_ready.set()
+                    self.answer(
+                        200,
+                        {
+                            "view": {"events": [], "eventsComplete": True},
+                            "jobs": [{"id": "slow-job", "channel": "ic"}],
+                            "control": [],
+                            "cursor": count,
+                        },
+                    )
+                    return
+                if model_finished.is_set():
+                    with lock:
+                        post_finish_states.append(self.path)
+                self.answer(
+                    200,
+                    {
+                        "view": {"events": [], "eventsComplete": True},
+                        "jobs": [{"id": "slow-job", "channel": "ic"}],
+                        "control": [],
+                        "cursor": 1,
+                    },
+                )
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), SlowModelAndServer)
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+
+        base = f"http://127.0.0.1:{http.server_port}"
+        server = Server(base)
+        server.connect("credential", self.memory.manifest())
+        adapter = HTTPAdapter(base + "/v1/chat/completions", "thinking-model")
+        process_once(
+            server,
+            self.memory,
+            adapter,
+            "admin",
+            HostPolicy({}),
+            heartbeat_interval=0.03,
+        )
+        self.assertTrue(heartbeats_ready.is_set())
+        self.assertGreaterEqual(len(in_flight_heartbeats), 3)
+        self.assertTrue(
+            all(auth == "Bearer lease-hb" for _, auth in in_flight_heartbeats)
+        )
+        self.assertEqual(in_flight_heartbeats[0][0], "/api/bridge/state?since=1")
+        self.assertEqual(in_flight_heartbeats[2][0], "/api/bridge/state?since=2")
+        self.assertTrue(
+            any(
+                a.get("op") == "bridge.reply"
+                and a.get("data", {}).get("text") == "slow thinking reply"
+                for a in actions
+            )
+        )
+        # Verify the heartbeat thread stopped cleanly before process_once returned.
+        after_count = len(post_finish_states)
+        time.sleep(0.12)
+        self.assertEqual(len(post_finish_states), after_count)
+
+    def test_heartbeat_keepalive_stops_on_401_and_exception(self):
+        pings = []
+
+        class RevokedServer:
+            def heartbeat(self, since=None):
+                pings.append(since)
+                raise HTTPFailure(401)
+
+        with heartbeat_keepalive(RevokedServer(), cursor=7, interval=0.02):
+            time.sleep(0.12)
+        self.assertEqual(pings, [7])
+
+        pings_after_error = []
+
+        class CountingServer:
+            def heartbeat(self, since=None):
+                pings_after_error.append(since)
+                return {"cursor": 9}
+
+        with self.assertRaisesRegex(BridgeError, "model failed"):
+            with heartbeat_keepalive(CountingServer(), cursor=3, interval=0.02):
+                time.sleep(0.06)
+                raise BridgeError("model failed")
+        count = len(pings_after_error)
+        self.assertGreaterEqual(count, 1)
+        time.sleep(0.08)
+        self.assertEqual(len(pings_after_error), count)
+
+    def test_parse_model_response_handles_fences_thinking_and_nested_backticks(self):
+        payload = {
+            "text": "我推开了门。",
+            "aside": "心跳加速",
+            "intents": [{"op": "game.roll", "data": {"expression": "1d100"}}],
+            "memory": {"campaign": [{"text": "门没锁", "event": "e1"}]},
+            "continue": False,
+        }
+        raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
+        cases = [
+            f"```json\n{raw_json}\n```",
+            f"```JSON\n{raw_json}\n```",
+            f"```\n{raw_json}\n```",
+            f"\ufeff  \r\n```json   \r\n{raw_json}\r\n```  \r\n",
+            f"````json\n{raw_json}\n````",
+            f"~~~json\n{raw_json}\n~~~",
+            f"```json {json.dumps(payload, ensure_ascii=False)} ```",
+            f"<think>\n先决定要不要骰点，再组织回复。\n</think>\n\n```json\n{raw_json}\n```",
+            f"<think>思考中</think>\n{json.dumps(payload, ensure_ascii=False)}",
+            f"好的，这是我的行动：\n```json\n{raw_json}\n```\n祝好运。",
+        ]
+        for sample in cases:
+            with self.subTest(sample=sample[:40]):
+                self.assertEqual(parse_model_response(sample), payload)
+
+        nested_payload = {
+            "text": "终端显示：\n```python\nprint('clue')\n```\n请查看。",
+            "aside": "找到线索了",
+            "intents": [{"op": "game.roll", "data": {"expression": "1d20"}}],
+            "memory": {"campaign": [{"text": "终端有线索", "event": "e1"}]},
+        }
+        nested_raw = json.dumps(nested_payload, ensure_ascii=False, indent=2)
+        self.assertEqual(
+            parse_model_response(f"```json\n{nested_raw}\n```"),
+            nested_payload,
+        )
+        self.assertEqual(
+            parse_model_response(f"以下是结构化回复：\n```json\n{nested_raw}\n```"),
+            nested_payload,
+        )
+
+    def test_parse_model_response_fallbacks_for_plain_text_and_invalid_json(self):
+        fallbacks = [
+            "普通纯文本回复。",
+            '```json\n{"text": "missing closing quote}\n```',
+            '```json\n{"foo": "bar"}\n```',
+            '```json\n{"text": 123}\n```',
+            '```json\n["not", "an", "object"]\n```',
+            '```python\n{"text": "code example"}\n```',
+            '```json\n{"text": "unclosed fence"}',
+            'She checks the terminal:\n```json\n{"text": "ACCESS DENIED"}\n```\nThen she runs.',
+            'Log output:\n```json\n{"text": "err", "code": 500, "intents": []}\n```',
+            '```json\n{"text": "one", "aside": "a"}\n```\n```json\n{"text": "two", "aside": "b"}\n```',
+            '<think>unclosed thinking\n{"text": "hi"}',
+        ]
+        for sample in fallbacks:
+            with self.subTest(sample=sample[:40]):
+                self.assertEqual(parse_model_response(sample), {"text": sample})
+
+    def test_http_adapter_fenced_json_end_to_end_preserves_aside_intents_memory(self):
+        fenced_reply = (
+            "<think>先检定再记笔记</think>\n"
+            "```json\n"
+            + json.dumps(
+                {
+                    "text": "我仔细检查了书架后的暗格。",
+                    "aside": "希望这次别大失败",
+                    "intents": [{"op": "game.roll", "data": {"expression": "1d100"}}],
+                    "memory": {
+                        "campaign": [{"text": "书架后有暗格", "event": "e1"}]
+                    },
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n```"
+        )
+
+        class FencedModelHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.dumps(
+                    {"choices": [{"message": {"content": fenced_reply}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), FencedModelHandler)
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+
+        class MemoryServer(FakeServer):
+            def state(self, since=None):
+                result = super().state(since)
+                result["view"]["events"][0]["channel"] = "ic"
+                return result
+
+        server = MemoryServer()
+        adapter = HTTPAdapter(
+            f"http://127.0.0.1:{http.server_port}/v1/chat/completions", "qwen-thinking"
+        )
+        process_once(server, self.memory, adapter, "admin", HostPolicy({}))
+        self.assertEqual([item[0] for item in server.actions], ["game.roll", "bridge.reply"])
+        self.assertEqual(server.actions[0][1], {"expression": "1d100"})
+        reply_text = server.actions[1][1]["text"]
+        self.assertEqual(reply_text, "我仔细检查了书架后的暗格。（希望这次别大失败）")
+        self.assertNotIn("```", reply_text)
+        self.assertNotIn("<think>", reply_text)
+        campaign = json.loads(
+            (self.memory.root / "campaign.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual([fact["text"] for fact in campaign["facts"]], ["书架后有暗格"])
 
 
 if __name__ == "__main__":

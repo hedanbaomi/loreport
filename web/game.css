@@ -9,9 +9,60 @@
 
 .game-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.game-heading-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.game-ruleset-badge.ruleset-coc {
+  background: rgba(93, 184, 166, 0.14);
+  border-color: rgba(93, 184, 166, 0.36);
+  color: #2c6d60;
+}
+
+.game-ruleset-badge.ruleset-dnd {
+  background: rgba(204, 120, 92, 0.14);
+  border-color: rgba(204, 120, 92, 0.36);
+  color: #8f432c;
+}
+
+.game-quick-rolls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 0 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--c-surface-soft, #f5f0e8);
+  border: 1px solid var(--c-hairline-soft, #ebe6df);
+}
+
+.game-quick-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--c-muted, #6c6a64);
+  margin-right: 4px;
+}
+
+.game-quick-rolls button {
+  padding: 4px 9px !important;
+  font-size: 11px !important;
+  background: #ffffff !important;
+}
+
+.game-quick-rolls button:hover:not(:disabled) {
+  border-color: var(--c-primary, #cc785c) !important;
+  color: var(--c-primary-active, #a9583e) !important;
 }
 
 .game-heading h2 {
@@ -49,6 +100,7 @@
 .game-section[hidden],
 .game-group[hidden],
 .game-resource[hidden],
+.game-quick-rolls[hidden],
 .game-panel [hidden] {
   display: none !important;
 }

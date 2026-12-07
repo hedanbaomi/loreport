@@ -60,10 +60,46 @@ ADMIN_FILES = {
     "/admin.js": "admin.js",
     "/admin.css": "admin.css",
 }
+V2_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
 ROOM_ROUTE = re.compile(
     r"/api/rooms/([0-9a-f]+)(?:/(action|export|maps/[^/]+|audio/[0-9a-f]{64}))?"
 )
 ADMIN_ACCOUNT = re.compile(r"/api/admin/users/([0-9a-f]{24})(?:/(password|sessions))?")
+
+
+def _resolve_v2_asset(path):
+    sub = path.removeprefix("/v2/")
+    if not sub:
+        sub = "index.html"
+    if "\\" in sub or "\x00" in sub or sub.startswith("/") or "//" in sub:
+        raise LookupError()
+    parts = sub.split("/")
+    if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+        raise LookupError()
+    mime = V2_MIME_TYPES.get(Path(sub).suffix.lower())
+    if not mime:
+        raise LookupError()
+    v2_root = (WEB / "v2").resolve()
+    if not v2_root.is_dir():
+        raise LookupError()
+    file = (v2_root / sub).resolve()
+    if not file.is_relative_to(v2_root) or not file.is_file():
+        raise LookupError()
+    return file, mime
 
 
 @lru_cache(maxsize=1)
@@ -445,7 +481,7 @@ class App:
                         result = cmd.run(op, data)
         else:
             result = cmd.run(op, data)
-        if op in ("room.settings", "seat.update", "thread.create", "timeline.edit"):
+        if op in ("room.settings", "seat.update", "timeline.edit"):
             state["accessRevision"] = state["revision"] + 1
         if not isinstance(result, dict):
             result = {}
@@ -632,6 +668,19 @@ class Handler:
         if not path.startswith("/api/"):
             if post:
                 raise LookupError()
+            if path == "/v2":
+                query = urlsplit(self.path).query
+                location = "/v2/" + (
+                    "?" + query
+                    if query and "\r" not in query and "\n" not in query
+                    else ""
+                )
+                return self.send(
+                    302, b"", "text/plain; charset=utf-8", {"Location": location}
+                )
+            if path.startswith("/v2/"):
+                file, mime = _resolve_v2_asset(path)
+                return self.send(200, file.read_bytes(), mime)
             if path in ADMIN_FILES:
                 with app.db.transaction() as con:
                     admin.require_admin(app.user(con, session))
@@ -879,13 +928,20 @@ class Handler:
                     if user:
                         for row in con.execute(
                             """SELECT r.id,r.name,r.owner,r.kind,r.seat_count,r.updated,
-                                      r.archived,s.role,sa.room IS NOT NULL AS site_locked
+                                      r.archived,s.role,sa.room IS NOT NULL AS site_locked,
+                                      json_extract(r.body,'$.settings.ruleset') AS ruleset,
+                                      json_extract(r.body,'$.settings.rule') AS rule
                                FROM rooms r JOIN members m ON r.id=m.room
                                JOIN room_seats s ON s.room=m.room AND s.seat=m.seat
                                LEFT JOIN site_archives sa ON sa.room=r.id
                                WHERE m.user=? ORDER BY r.updated DESC""",
                             (user["id"],),
                         ):
+                            ruleset = (
+                                "custom"
+                                if row["kind"] == "lounge"
+                                else rooms.resolve_ruleset(row["ruleset"], row["rule"])
+                            )
                             listed.append(
                                 {
                                     "id": row["id"],
@@ -897,6 +953,9 @@ class Handler:
                                     or bool(row["site_locked"]),
                                     "siteArchived": bool(row["site_locked"]),
                                     "type": row["kind"],
+                                    "ruleset": ruleset,
+                                    "rule": row["rule"]
+                                    or rooms.RULESET_LABELS[ruleset],
                                     "isOwner": user["id"] == row["owner"],
                                 }
                             )
