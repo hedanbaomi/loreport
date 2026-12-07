@@ -5,6 +5,7 @@ import hashlib
 import io
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import room
+import room_runtime
 from bridge import client
 from bridge.client import (
     BridgeError,
@@ -584,6 +586,104 @@ class LiveBridgeTests(unittest.TestCase):
         self.assertEqual(self.server.state()["view"]["game"]["rolls"], [])
         self.human("ai.draft", {"id": drafts[0]["id"], "approve": True})
         self.assertEqual(len(self.server.state()["view"]["game"]["rolls"]), 1)
+
+    def test_long_thinking_http_model_stays_online_past_presence_ttl(self):
+        model_started = threading.Event()
+        release_model = threading.Event()
+        fenced_reply = (
+            "```json\n"
+            + json.dumps(
+                {
+                    "text": "我掀开帷幕查看。",
+                    "aside": "希望别触发机关",
+                    "intents": [{"op": "game.roll", "data": {"expression": "1d100"}}],
+                },
+                ensure_ascii=False,
+            )
+            + "\n```"
+        )
+
+        class LongThinkingModel(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers["Content-Length"]))
+                model_started.set()
+                release_model.wait(timeout=5)
+                body = json.dumps(
+                    {"choices": [{"message": {"content": fenced_reply}}]},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        model = ThreadingHTTPServer(("127.0.0.1", 0), LongThinkingModel)
+        model_thread = threading.Thread(target=model.serve_forever, daemon=True)
+        model_thread.start()
+        self.addCleanup(model_thread.join, 5)
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+
+        def seat_status():
+            view = self.browser.api(f"/api/rooms/{self.room_id}")
+            return next(
+                item["status"] for item in view["seats"] if item["id"] == self.seat
+            )
+
+        with patch.object(room_runtime, "PRESENCE_TTL", 0.35):
+            room_state = self.app.runtime.rooms
+            with room_state._lock:
+                room_state._presence.clear()
+                room_state._next_purge = 0
+            # Re-establish presence under the short TTL before waking the AI seat.
+            self.server.state()
+            self.wake()
+            adapter = HTTPAdapter(
+                f"http://127.0.0.1:{model.server_port}/v1/chat/completions",
+                "qwen-thinking",
+            )
+            errors = []
+
+            def run_turn():
+                try:
+                    process_once(
+                        self.server,
+                        self.memory,
+                        adapter,
+                        self.owner["id"],
+                        self.policy,
+                        heartbeat_interval=0.08,
+                    )
+                except BaseException as exc:
+                    errors.append(exc)
+
+            worker = threading.Thread(target=run_turn, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(model_started.wait(timeout=5))
+                # Wait past PRESENCE_TTL while the model is still thinking.
+                time.sleep(0.55)
+                self.assertEqual(seat_status(), "thinking")
+            finally:
+                release_model.set()
+                worker.join(timeout=5)
+            self.assertEqual(errors, [])
+            self.assertEqual(seat_status(), "online")
+            view = self.browser.api(f"/api/rooms/{self.room_id}")
+            self.assertEqual(len(view["game"]["rolls"]), 1)
+            self.assertTrue(
+                any(
+                    event.get("text") == "我掀开帷幕查看。（希望别触发机关）"
+                    for event in view["events"]
+                )
+            )
+            # Once the bridge stops sending heartbeats, presence still expires normally.
+            time.sleep(0.45)
+            self.assertEqual(seat_status(), "offline")
 
 
 if __name__ == "__main__":
