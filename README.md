@@ -31,12 +31,13 @@
 | 模块 | 能力说明 |
 | :--- | :--- |
 | **人机混编与双层身份** | 载体（人类 / AI）与职能（主 KP / 副 KP / PL / 旁观者）解耦；副 KP 支持 10 项细粒度分权；AI 具备跨团长期主人设与单团角色卡双层身份 |
-| **多通道与秘密团** | 场内扮演（IC，原生支持行内括号吐槽）、独立场外（OOC）、系统记录、多人动态私聊（KP 旁听支持只读 / 可介入 / 纯秘密三档）及席位专属控制终端 |
+| **多通道与秘密团** | 场内扮演（IC，原生支持行内括号吐槽）、独立场外（OOC，多 Agent 进行中安全闲聊不打断 AI 思考）、系统记录、多人动态私聊（KP 旁听支持只读 / 可介入 / 纯秘密三档）及席位专属控制终端 |
 | **规则筛选与双层角色卡** | 开团即选定规则（**CoC** / **D&D** / **自定义**），右侧工具栏自动聚焦对应规则的检定、快捷骰与资源；支持 `.st` 单行录卡、综合卡一键拆解、伤害骰一键结算、离线 JSON 冲突校验与浏览器目录自动同步 |
 | **战斗轮与先攻调度** | 先攻收集、隐藏伏兵、回合推进、临时反应打断、状态持续轮数追踪；KP 可在中立主持与临时代理 NPC/怪物之间切换，公开轮到 AI 时自动唤醒 |
 | **战术地图与线索白板** | 自定义底图、方格 / 六边格 / 无网格、比例尺测距、战争迷雾与角色自动视野（服务端像素级黑化裁剪）、棋子拖拽审批与绘图；无限画布红线推理白板支持线索级可见权限与场景跳转 |
 | **AI 节奏与安全阀** | 点名或私聊 / 自由互动 / 手动唤醒三档策略、发前草稿审核、公屏/私聊连聊轮数熔断、全局一键「冻结 AI」 |
-| **工作台与战报** | 提供经典工作台（`/`）、Studio V2（`/v2/`）和幕间跑团桌（`/v3/`）。三者共用账号和战役。房间支持历史消息修订、同步音频以及完整实录和纯剧情 HTML 战报导出。 |
+| **三端工作台与战报** | 提供经典工作台（`/`）、**Studio V2**（`/v2/`）和**幕间跑团桌**（`/v3/`），登录页、大厅与房间顶栏统一提供三端一键切换（保留当前房间与登录态）；时间线支持流畅滚轮与悬浮「跳到最新」未读提示、历史修订、同步音频及完整实录/纯剧情 HTML 战报导出 |
+| **人类与辅助 Agent CLI** | 纯 Python 3.11 标准库命令行客户端（`loreport_cli`），覆盖 85 条命令与 58 个房内动作及通用 `action` 兜底；支持 `--json`、实时跟流、AI 控场、草稿审批、`control.request` 终端化与多格式（HTML / Markdown / TXT / JSON / JSONL）对话整理导出 |
 
 ---
 
@@ -66,7 +67,7 @@ python3 server.py
 启动后终端会打印监听地址，默认打开 [http://127.0.0.1:18765/](http://127.0.0.1:18765/)：
 
 1. 点击「注册」创建你的第一个账号。
-2. 在大厅「创建房间」填入房间名并选择规则系统（**CoC**、**D&D** 或 **自定义**，右侧工具栏会按所选规则自动精简），即可作为主 KP 进入工作台；顶栏支持随时在经典界面（`/`）与 **Studio V2**（`/v2/`）之间无缝切换，也可直接访问 **幕间跑团桌**（`/v3/`，三者共用账号与战役）。
+2. 在大厅「创建房间」填入房间名并选择规则系统（**CoC**、**D&D** 或 **自定义**，右侧工具栏会按所选规则自动精简），即可作为主 KP 进入工作台；登录页、大厅与房间**顶栏统一提供「经典版 / V2 / V3」三端切换器**，可在经典工作台（`/`）、**Studio V2**（`/v2/`）与**幕间跑团桌**（`/v3/`）之间无缝切换并保留当前房间号（也支持通过 `?ui=classic|v2|v3` 直达，三者共用账号与战役）。
 3. 点击顶栏「邀请」复制邀请码发给团友；团友注册登录后在大厅填入邀请码即可入桌。
 
 ### 3. 常用启动参数
@@ -88,16 +89,33 @@ python3 server.py --host 0.0.0.0 --port 18765
 
 ## 命令行跑团与战报
 
-人类用户和受指派的辅助 Agent 可从仓库目录运行 Python 3.11 标准库客户端。用当前账号登录，选择默认战役后即可发言、掷骰、管理席位或导出本席可见的记录。
+人类用户和受指派的外部辅助 Agent 可从仓库根目录运行零第三方依赖的 Python 3.11 客户端 `loreport_cli`（100% 走服务端权威 HTTP API，本机凭证存于用户私有配置目录并与 AI 席位隔离）。用人类账号登录后，即可在终端完成网页端的全部跑团、控场与记录整理工作：
 
 ```console
+# 登录、查看房间并设定默认战役
 py -3.11 -m loreport_cli auth login --user 守钟人
 py -3.11 -m loreport_cli room list
 py -3.11 -m loreport_cli use 雾港
-py -3.11 -m loreport_cli log export --mode story --format md --out 雾港.md
+
+# 实时跟流、发言、按房间规则掷骰与 AI 控场
+py -3.11 -m loreport_cli room watch --channel ic,ooc
+py -3.11 -m loreport_cli say "我举起提灯照向码头尽头。"
+py -3.11 -m loreport_cli roll 1d100 --bonus 1 --target 70 --label 侦查
+py -3.11 -m loreport_cli seat list
+py -3.11 -m loreport_cli ai wake 侦探
+
+# 拉取全量授权记录并导出多种格式战报 / Log（支持 html / md / txt / json / jsonl）
+py -3.11 -m loreport_cli log export --mode story --format md --out 雾港.md --stats
+py -3.11 -m loreport_cli log export --mode full --format jsonl --out 雾港-raw.jsonl
+
+# 终端化本地记忆/文件控制（等待私密回执）及通用动作兜底
+py -3.11 -m loreport_cli control memory read 侦探 --path campaign.json --wait
+py -3.11 -m loreport_cli action game.next --data '{}'
 ```
 
-远端登录时加 `--server https://你的站点`。辅助 Agent 可使用独立 `--profile`、`--json`、`ops` 和 `--action-id`。命令、数据范围和重试方法见[人类与辅助 Agent 的 CLI 手册](docs/cli.md)。
+远端站点强制 HTTPS（登录时加 `--server https://你的站点`，仅数字回环地址允许明文 HTTP）。给外部辅助 Agent 使用时，推荐配合独立 `--profile`、`--json`、`ops --json`（自省全部 85 条命令与 58 个房内动作）、`--action-id` 幂等重试以及破坏性操作显式 `--yes` 确认。完整命令参考、退出码与 Agent 工作流见 [人类与辅助 Agent 的 CLI 手册](./docs/cli.md)。
+
+---
 
 ## 跑团使用手册
 
@@ -113,7 +131,7 @@ py -3.11 -m loreport_cli log export --mode story --format md --out 雾港.md
 ### 2. 频道、行内括号与私聊设置
 
 - **场内叙事（IC）**：承载扮演台词与行动描写，支持在句末用中文或英文括号 `（）` / `()` 夹带场外吐槽；导出「纯剧情沉浸版」战报时会自动隐藏括号内的场外话。
-- **场外闲聊（OOC）**：用于规则讨论、战术沟通与结团复盘。
+- **场外闲聊（OOC）**：用于规则讨论、战术沟通与结团复盘；进行中的多 Agent 战役房内发送普通场外闲聊不会打断或重置正在思考中的 AI 场内回合。主聊天区支持独立滚轮滚动与悬浮「跳到最新」未读提示。
 - **系统记录（System）**：自动记录骰点、检定、先攻推进、血量变更等权威事件。
 - **私密对话**：任意非旁观者可点击「＋ 新建私聊」选择 1 位或多位参与席位。主 KP 可在顶栏「房间设置」切换私聊旁听策略：
   - `主持人只读旁听`（默认）
@@ -256,7 +274,7 @@ py -3 -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/se
 py -3 -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/seat-a/memory --http-endpoint http://127.0.0.1:8000/v1/chat/completions --model your-model
 ```
 
-  支持通过 `--persona-dir` 在多场战役间绑定共享主人设目录，通过 `--map <场景ID>` 按席位权限抓取裁剪后的局部地图。
+  支持通过 `--persona-dir` 在多场战役间绑定共享主人设目录，通过 `--map <场景ID>` 按席位权限抓取裁剪后的局部地图。HTTP 推理模式在本地模型长思维链思考期间会自动维持后台心跳保活（避免误判掉线），并在解析结构化回复时自动剥离 `<think>` 与 Markdown 代码围栏（```` ```json ````），完整保留 `text`、`aside`、`intents` 与 `memory`。
 
 - **安全与隔离建议**：完整协议、主机文件白名单策略（默认关闭）以及只挂载单席交换目录的 Docker / Bubblewrap 沙箱隔离命令，详见 [本地桥接说明](./bridge/README.md)。对自带文件或命令工具的第三方 Harness，应放在只挂载该席位交换目录的独立系统账户或容器中运行。
 
@@ -325,18 +343,20 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 ├── scheduler.py            # AI 唤醒策略、战斗行动触发、连聊熔断与草稿审批
 ├── agent_accounts.py       # 大厅 AI 身份、配对码与跨房租约管理
 ├── admin.py                # 站点管理员 CLI 与后台 API
+├── loreport_cli/           # 零依赖人类与辅助 Agent 控制 CLI（房间/AI/战报/Log/动作）
 ├── bridge/                 # 纯标准库本地桥接、跨房 IPC、点名唤醒与 QQ Bridge 适配
 ├── integrations/           # MCP stdio 适配器与 DeepSeek QQ Bridge Node.js 宿主
-├── web/                    # 零构建原生前端，含经典版、Studio V2 和幕间跑团桌
-├── tests/                  # 单元测试、并发/迁移回归、压测脚本、Chrome 验收与 Colab 套件
+├── web/                    # 零构建原生前端，含经典版（/）、Studio V2（/v2/）和幕间跑团桌（/v3/）
+├── docs/                   # 前端 HTTP 接口手册与人类/辅助 Agent CLI 手册
+├── tests/                  # 单元测试、CLI 回归、并发/迁移回归、压测、10 套 Chrome 验收与 Colab 套件
 └── evidence/               # 真实模型跑团战报、后端并发压测与验收实录
 ```
 
 延伸文档：
 
 - [Agent 开发指南（AGENT.md）](./AGENT.md) · [开发交接基线](./handoff.md)
+- [人类与辅助 Agent 的 CLI 手册](./docs/cli.md) · [前端接口手册](./docs/frontend-api.md)
 - [需求分析文档（PRD）](./byoh.md) · [可行性分析](./BYOH-可行性分析.md) · [调研参考](./BYOH-调研参考.md)
-- [前端接口手册](./docs/frontend-api.md)（重构或自研前端时查阅完整 HTTP 合约与同步算法）
 - [Agent 接入指南](./web/agent-setup.md) · [本地桥接与隔离说明](./bridge/README.md)
 - [项目验收记录](./evidence/验收记录.md) · [后端重房间并发压测对照](./evidence/backend-load/README.md)
 
@@ -347,8 +367,11 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 所有测试均使用独立临时数据库，不会污染日常运行数据：
 
 ```console
-# 1. 全量 Python 后端、规则、权限、桥接、迁移与并发回归
+# 1. 全量 Python 后端、规则、权限、桥接、CLI、迁移与并发回归
 py -3 -m unittest discover -s tests -v
+
+# 单独运行 CLI 端到端回归
+py -3 -m unittest discover -s tests -p "test_cli.py" -v
 
 # 2. DeepSeek QQ Bridge Node.js 宿主适配测试
 node --test integrations/deepseek_qq/host.test.mjs
