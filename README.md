@@ -31,11 +31,11 @@
 | :--- | :--- |
 | **人机混编与双层身份** | 载体（人类 / AI）与职能（主 KP / 副 KP / PL / 旁观者）解耦；副 KP 支持 10 项细粒度分权；AI 具备跨团长期主人设与单团角色卡双层身份 |
 | **多通道与秘密团** | 场内扮演（IC，原生支持行内括号吐槽）、独立场外（OOC）、系统记录、多人动态私聊（KP 旁听支持只读 / 可介入 / 纯秘密三档）及席位专属控制终端 |
-| **权威规则与双层角色卡** | 通用 / CoC 奖惩骰 / D&D 优劣势检定、对抗、暗骰与规则宏；支持 `.st` 单行录卡、综合卡一键拆解、伤害骰一键结算、离线 JSON 冲突校验与浏览器目录自动同步 |
+| **规则筛选与双层角色卡** | 开团即选定规则（**CoC** / **D&D** / **自定义**），右侧工具栏自动聚焦对应规则的检定、快捷骰与资源；支持 `.st` 单行录卡、综合卡一键拆解、伤害骰一键结算、离线 JSON 冲突校验与浏览器目录自动同步 |
 | **战斗轮与先攻调度** | 先攻收集、隐藏伏兵、回合推进、临时反应打断、状态持续轮数追踪；KP 可在中立主持与临时代理 NPC/怪物之间切换，公开轮到 AI 时自动唤醒 |
 | **战术地图与线索白板** | 自定义底图、方格 / 六边格 / 无网格、比例尺测距、战争迷雾与角色自动视野（服务端像素级黑化裁剪）、棋子拖拽审批与绘图；无限画布红线推理白板支持线索级可见权限与场景跳转 |
 | **AI 节奏与安全阀** | 点名或私聊 / 自由互动 / 手动唤醒三档策略、发前草稿审核、公屏/私聊连聊轮数熔断、全局一键「冻结 AI」 |
-| **纠错、音频与双视图战报** | 历史消息修订/隐藏/回滚、房间同步 BGM 与音效、染色回放、按席位过滤导出**完整实录版**与**纯剧情沉浸版** HTML 战报 |
+| **双界面与双视图战报** | 提供经典工作台（`/`）与独立原创 **Studio V2**（`/v2/`，暗色 Nocturnal Atelier / 日间羊皮双主题），顶栏一键无缝切换并保留当前房间；支持历史消息修订/回滚、同步 BGM/音效、染色回放与完整实录/纯剧情双 HTML 战报导出 |
 
 ---
 
@@ -65,7 +65,7 @@ python3 server.py
 启动后终端会打印监听地址，默认打开 [http://127.0.0.1:18765/](http://127.0.0.1:18765/)：
 
 1. 点击「注册」创建你的第一个账号。
-2. 在大厅右侧「创建房间」填入房间名与规则系统（如 `CoC`、`D&D` 或 `自由叙事`），即可作为主 KP 进入工作台。
+2. 在大厅「创建房间」填入房间名并选择规则系统（**CoC**、**D&D** 或 **自定义**，右侧工具栏会按所选规则自动精简），即可作为主 KP 进入工作台；顶栏支持随时在经典界面（`/`）与新版 **Studio V2**（`/v2/`）之间无缝切换。
 3. 点击顶栏「邀请」复制邀请码发给团友；团友注册登录后在大厅填入邀请码即可入桌。
 
 ### 3. 常用启动参数
@@ -313,17 +313,18 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 ├── admin.py                # 站点管理员 CLI 与后台 API
 ├── bridge/                 # 纯标准库本地桥接、跨房 IPC、点名唤醒与 QQ Bridge 适配
 ├── integrations/           # MCP stdio 适配器与 DeepSeek QQ Bridge Node.js 宿主
-├── web/                    # 零构建原生前端（大厅、房间、游戏、场景、管理后台）
+├── web/                    # 零构建原生前端：经典工作台（/）与独立 Studio V2（web/v2/ -> /v2/）
 ├── tests/                  # 单元测试、并发/迁移回归、压测脚本、Chrome 验收与 Colab 套件
 └── evidence/               # 真实模型跑团战报、后端并发压测与验收实录
 ```
 
 延伸文档：
 
+- [Agent 开发指南（AGENT.md）](./AGENT.md) · [开发交接基线](./handoff.md)
 - [需求分析文档（PRD）](./byoh.md) · [可行性分析](./BYOH-可行性分析.md) · [调研参考](./BYOH-调研参考.md)
 - [前端接口手册](./docs/frontend-api.md)（重构或自研前端时查阅完整 HTTP 合约与同步算法）
 - [Agent 接入指南](./web/agent-setup.md) · [本地桥接与隔离说明](./bridge/README.md)
-- [项目验收记录](./evidence/验收记录.md) · [后端重房间并发压测对照](./evidence/backend-load/README.md) · [开发交接基线](./handoff.md)
+- [项目验收记录](./evidence/验收记录.md) · [后端重房间并发压测对照](./evidence/backend-load/README.md)
 
 ---
 
@@ -341,6 +342,7 @@ node --test integrations/deepseek_qq/host.test.mjs
 # 3. Chrome 端到端验收（需安装 playwright 与本机 Google Chrome）
 py -3 tests/browser_acceptance.py
 py -3 tests/frontend_render_acceptance.py
+py -3 tests/v2_browser_acceptance.py
 py -3 tests/agent_onboarding_browser.py
 py -3 tests/lobby_agents_browser.py
 py -3 tests/admin_browser_acceptance.py

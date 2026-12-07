@@ -1,6 +1,6 @@
 # BYOH 前端重构接口手册
 
-适用于重写登录、大厅、跑团房间及管理后台的前端开发者。本文按 **2026-11-19 仓库中的可执行实现**整理。所有路径相对当前站点，默认本地地址为 `http://127.0.0.1:18765`。字段名、枚举和大小写均按实际 HTTP 格式书写。表中的 `?` 表示字段可省略，路径中花括号内的名称表示路径参数。
+适用于重写登录、大厅、跑团房间及管理后台的前端开发者。本文按 **2026-12-07 仓库中的可执行实现**整理。所有路径相对当前站点，默认本地地址为 `http://127.0.0.1:18765`。字段名、枚举和大小写均按实际 HTTP 格式书写。表中的 `?` 表示字段可省略，路径中花括号内的名称表示路径参数。
 
 **从页面找到接口**
 
@@ -23,7 +23,12 @@
 - 正常成功是 HTTP 200，JSON 直接是下文所列对象。异常为 HTTP 状态码和 `{"error":"可展示的消息"}`。400 涵盖输入、规则校验和部分身份表单错误，401 表示需重新认证，403 表示权限或来源校验失败，404 表示路径或资源不可用，500 表示服务端异常。先判断 `response.ok` 再解包。地图、音轨和导出成功返回文件，失败时仍可能是 JSON。
 - **三类 ID 不可混用。** `user.id` 标识登录账户，`room.owner`、`seat.owner`、`seat.admin` 均引用账户 ID。`seat.id` 标识房内席位，供私聊成员、点名、角色绑定使用。事件的 `id` 为整数，房间的 `revision` 为版本游标，二者分别用于合并和轮询。房间、账户、席位、卡片等实体 ID 按不透明字符串处理。
 - 站点角色 `admin | member` 控制后台。房间角色 `kp | assistant | pl | observer` 分别为主 KP、副 KP、玩家、旁观者；`kind: human | ai` 描述操作者。同一账号在不同房间可有不同角色。主 KP 具备房内功能授权，副 KP 按 `me.permissions` 分项授权，可取 `chat, combat, cards, map, scenes, modules, ledger, secrets, drafts, npc`。席位管理员是该 AI 席位的 `admin` 指定的人类账户。控制项应结合具体操作及当前投影判断，服务端始终重新校验。
-- 当前页面路由是大厅 `/`、房间 `/#room/{rid}`、后台 `/admin` 或 `/admin/`。Python 服务按 `PUBLIC_FILES`、`ADMIN_FILES` 白名单提供静态资源，后台入口、`/admin.js` 和 `/admin.css` 均受会话检查。引入构建工具或 history 路由时，同步调整静态文件映射或同源代理，并保留后台入口和资源的服务端鉴权。现有 CSP 限制脚本来源为同源。
+- **页面路由、双前端静态分发与切换约定。** 经典前端默认服务于 `/`（大厅 `/`、房间 `/#room/{rid}`），管理后台服务于 `/admin` 或 `/admin/`；Python 按 `PUBLIC_FILES`、`ADMIN_FILES` 白名单提供资源，后台入口、`/admin.js` 和 `/admin.css` 均受会话检查。独立新版前端（`web/v2/`）由服务端提供以下静态路由：
+  - `GET /v2` → `302` 重定向至 `/v2/`（保留原查询串）。
+  - `GET /v2/` → 返回 `web/v2/index.html`（`text/html; charset=utf-8`）。
+  - `GET /v2/<subpath>` → 返回 `web/v2/` 下白名单后缀文件（`.html, .css, .js, .mjs, .json, .svg, .png, .jpg, .jpeg, .webp, .ico, .woff, .woff2`），强制路径穿越与隐藏文件拦截，并以显式 MIME 返回（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 `X-Content-Type-Options: nosniff`）。
+  - 服务端 CSP 为 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:`，所有脚本、样式与字体须同源自托管，不得引用外部 CDN。
+  - **Classic ↔ V2 切换约定**：持久化使用 `localStorage` 键 `loreport_ui_version`（取值 `"classic"` | `"v2"`），查询串支持 `?ui=classic` 或 `?ui=v2` 覆盖并同步写入 `localStorage`；房间上下文统一通过 `#room/${encodeURIComponent(rid)}` 传递。经典切 V2 时写入 `"v2"` 并跳转 `/v2/${location.hash}`；V2 切经典时写入 `"classic"` 并跳转 `/${location.hash}`。访问 `/`（非 `/admin`）时：若带 `?ui=classic` 则落盘并留在经典版；若带 `?ui=v2` 或 `loreport_ui_version === "v2"` 则跳往 `/v2/${location.hash}`；空 `localStorage` 的首次访问默认停留在经典版。访问 `/v2/` 时仅在显式携带 `?ui=classic` 时跳回 `/${location.hash}`。
 
 路由、请求解析、响应头与页面入口见 [server.py](../server.py)、[web/app.js](../web/app.js)。
 
@@ -37,11 +42,11 @@
 | `POST /api/login` | `{name,password}` | `{user}` 并设置会话。可再次读取 `/api/me` 取得房间列表 |
 | `POST /api/logout` | `{}` | `{}`，会话撤销，清除 Cookie |
 | `POST /api/password-reset` | `{token,password}` | `{}`，一次性凭证已消费，用户使用新密码登录 |
-| `POST /api/rooms` | `{name,rule?}` | `{id}`，创建战役房并给创建者分配人类 KP 席。名称最多 80 字符，规则最多 48 字符，默认“通用” |
+| `POST /api/rooms` | `{name,ruleset?,rule?}` | `{id,ruleset}`，创建战役房并给创建者分配人类 KP 席。`name` 最多 80 字符；`ruleset` 规范值为 `"coc"` \| `"dnd"` \| `"custom"`（默认 `"custom"`），兼容不区分大小写的中英文常见别名（如 `coc7`/`coc7e`/`call of cthulhu`/`克苏鲁`/`克苏鲁的呼唤` → `"coc"`；`d&d`/`dnd5e`/`5e`/`dungeons & dragons`/`龙与地下城` → `"dnd"`；`generic`/`free`/`通用`/`自定义`/`自由叙事` → `"custom"`），非空非法值返回 400。传 `ruleset` 且省略 `rule` 时，展示名 `settings.rule` 默认为 `"CoC"` / `"D&D"` / `"通用"`；省略 `ruleset` 时按 `rule` 推断（默认 `"custom"`） |
 | `POST /api/join` | `{invite,name?}` | `{id}`，用邀请码加入，首次获得人类 PL 席，`name` 是可选席位名。同一账号重新加入沿用原席 |
 | `POST /api/lounge` | `{}` | `{id}`，进入或加入公共闲聊房。按返回 ID 与房间 `kind` 渲染 |
 
-`user` 的字段为 `{id,name,siteRole,isAdmin}`。账户名去首尾空白后 1–48 字符，新密码 8–256 字符。`settings` 为 `{siteName,registrationsOpen}`。大厅的 `rooms[]` 每项为 `{id,name,role,isOwner,seats,updated,archived,siteArchived,type}`，`isOwner` 标记本账号是否房主，`seats` 是**数量**，`updated` 是 Unix 毫秒，`type` 为 `campaign | lounge`。列表按最近更新排序。路由中的 `rid` 取 `id`，邀请码只用于加入。
+`user` 的字段为 `{id,name,siteRole,isAdmin}`。账户名去首尾空白后 1–48 字符，新密码 8–256 字符。`settings` 为 `{siteName,registrationsOpen}`。大厅的 `rooms[]` 每项为 `{id,name,role,isOwner,seats,updated,archived,siteArchived,type,ruleset,rule}`，`isOwner` 标记本账号是否房主，`seats` 是**数量**，`updated` 是 Unix 毫秒，`type` 为 `campaign | lounge`，`ruleset` 为 `"coc" | "dnd" | "custom"`（`lounge` 固定 `"custom"`，旧库按 `settings.rule` 自动推断），`rule` 为展示规则名。列表按最近更新排序。路由中的 `rid` 取 `id`，邀请码只用于加入。
 
 <a id="lobby-agents"></a>
 ### 大厅 AI 身份和跨房活动
@@ -73,7 +78,7 @@
 
 | 字段 | 含义 |
 | --- | --- |
-| `id,name,owner,kind,archived,siteArchived,invite` | `kind` 为 `campaign` 或 `lounge`。`invite` 对可分享的人类房主或 KP 提供，其余返回空串。`archived` 包括站点级封存 |
+| `id,name,owner,kind,ruleset,archived,siteArchived,invite` | `kind` 为 `campaign` 或 `lounge`。`ruleset` 为 `"coc" \| "dnd" \| "custom"`（同时镜像在 `settings.ruleset`，`lounge` 为 `"custom"`），前端应按此裁剪右侧规则面板。`invite` 对可分享的人类房主或 KP 提供，其余返回空串。`archived` 包括站点级封存 |
 | `revision,accessRevision,eventsDelta,events[]` | 房间版本、访问条件变化的版本、此次事件是否增量、可见事件。事件以外的字段每次均为当前值 |
 | `me,seats[]` | 当前席位和房间席位列表。席位包含 `id,owner,admin,name,role,kind,persona,permissions,draft,wake,status,generation`。展示 AI 在线状态优先用 `seats[]` 中的计算值 |
 | `settings,threads[]` | 房间设置及当前席位可读取的私聊。线程为 `{id,name,members:[seatId,…]}` |
@@ -105,7 +110,7 @@ function applyRoomView(previous, view) {
 
 普通发言回执形如 `{"id":42}`。回执供定位、打开新对象或显示一次性凭证；房间共享状态仍由轮询刷新。部分游戏命令重放时如原结果已对本席不可见，仅返回 `{"accepted":true}`。`seat.add` 和 `seat.key` 的持久回执移除了 `credential`，重放不能找回密钥。终端消息和本地控制请求仅在内存保留期内去重。
 
-**复用现有面板的接入点。** 大厅在 `enterRoom` 中调用 `mountRoom(root, {user,roomId,act,notify,leave,assetUrl})`。`await act(op,data)` 取得操作回执，`instance.update(view)` 接收已合并时间线的房间对象，卸载调用 `instance.destroy()`。房间再将 `view` 和 `act` 传给游戏与场景面板。新的页面可以替换其中任一层，共用同一个会话、游标和发送函数。[页面调度](../web/app.js) · [房间外壳](../web/room.js) · [游戏面板](../web/game.js) · [场景面板](../web/scenes.js)
+**复用现有面板与多前端接入点。** 经典前端大厅在 `enterRoom` 中调用 `mountRoom(root, {user,roomId,act,notify,leave,assetUrl})`；`await act(op,data)` 取得操作回执，`instance.update(view)` 接收已合并时间线的房间对象，卸载调用 `instance.destroy()`。独立新版前端 [web/v2/](../web/v2/index.html) 基于同一套 HTTP 合约、长轮询与合并算法独立实现。新页面可替换任一层或独立接入，共用同一会话、游标和发送协议。[页面调度](../web/app.js) · [房间外壳](../web/room.js) · [游戏面板](../web/game.js) · [场景面板](../web/scenes.js) · [Studio V2 入口](../web/v2/js/main.js)
 
 <a id="room-actions"></a>
 ## 4. 聊天、房间、席位与媒体操作
@@ -122,8 +127,8 @@ function applyRoomView(previous, view) {
 
 | 频道 | 展示与写入规则 |
 | --- | --- |
-| `ic`、`ooc`、`system` | 场内、场外、系统。旁观者可写 OOC，系统记录由服务端产生。系统频道也可能包含限定知情人的结果，应只消费本席收到的事件 |
-| `dm/{threadId}` | 成员可读，非旁观成员可写。非成员 KP 或有 `secrets` 的副 KP 由 `settings.listen` 决定：`off` 关闭，`read` 只读，`intervene` 可介入。历史事件还要符合消息产生时的知情范围 |
+| `ic`、`ooc`、`system` | 场内、场外、系统。旁观者可写 OOC，系统记录由服务端产生。系统频道也可能包含限定知情人的结果，应只消费本席收到的事件。**多 Agent 场外防打断规则**：在未封存战役房中，`ooc`/`dm/` 绝不取消或替换 AI 在途的 `ic` 任务（对正在思考 `ic` 的 AI 的显式人类 `@` 点名会自动排队，待当前 `ic` 结束后执行）；未点名的 `ooc` 不自动唤醒空闲 `wake:"free"` AI，且存在在途 `ic` 任务/草稿时不重置公屏连聊计数（`lounge` 与已封存房保留原自由 OOC 唤醒）。前端应按频道保留未发送草稿、发送或切频道后重置点名下拉框，并依据 `seats[]` 中 `kind==="ai" && status==="thinking"` 展示非打断式「AI 思考中」提示 |
+| `dm/{threadId}` | 成员可读，非旁观成员可写。非成员 KP 或有 `secrets` 的副 KP 由 `settings.listen` 决定：`off` 关闭，`read` 只读，`intervene` 可介入。历史事件还要符合消息产生时的知情范围。新建私聊（`thread.create`）不抬高 `accessRevision`，不会打断其他 AI 的在途回合 |
 | `terminal/{aiSeatId}` | 只供该 AI 与指定人类席位管理员。发言回执的 ID 形如 `local-…`，渲染来源是 `controls[]`，单独于持久时间线；终端消息通常保留一小时 |
 
 普通事件字段为 `{id,seat,name,speakerId,kind,identity,portrayal,channel,text,at,version,revision,hidden,knowers?}`。`name` 是席位名，`identity` 是本次显示身份，`speakerId` 是人类账号或 AI 席位 ID。`portrayal` 可取 `persona | character | host | npc | system`。`at` 为 Unix 毫秒，`version` 随修订增长，隐藏后 `text` 为空。有 `knowers` 时其元素是知情席位 ID。身份别名不适合作为消息主键或权限标识。
@@ -149,7 +154,7 @@ function applyRoomView(previous, view) {
 | `listen`、`teamHP` | 私聊监听 `off / read / intervene`；队友生命展示 `fuzzy / exact` |
 | `publicLimit`、`privateLimit` | 公频与私聊的 AI 连续响应上限，各为 0–100 的整数 |
 | `frozen`、`cardApproval`、`map_move_approval` | 布尔值，分别控制 AI 冻结、角色卡审批、地图移动审批。使用服务端实际键名 |
-| `rule`、`dndDC` | 规则名称 1–48 字符；默认 D&D 难度 1–40 的整数 |
+| `ruleset`、`rule`、`dndDC` | `ruleset` 为 `"coc"` / `"dnd"` / `"custom"`（支持同建房别名）；`rule` 为规则展示名称 1–48 字符；`dndDC` 为默认 D&D 难度 1–40 的整数 |
 
 ### 将席位交给 Agent
 
@@ -225,7 +230,7 @@ function applyRoomView(previous, view) {
 | `visibility`, `audience` | 省略或 `public` 且无 `audience` 时公开。`self_gm` 默认开启暗骰，`audience?:string[]` 指定额外知情席位；普通席位也会被自动加入自己的暗骰。任意有效 `audience` 数组（包括 `[]`）会走暗骰路径，公开表单应省略该字段。`kp_only` 仅主主持可用，范围为主主持，覆盖传入的 `audience`。隐藏卡骰点必须用暗骰，`gm` 宏只准对主持团队暗骰。 |
 | `initiative` | 严格布尔值 `true` 且正在收集时，把总点录入首个 `unit.seat` 等于操作者的单位；暗骰仅可录入隐藏单位。 |
 
-骰点 `detail` 按分支读。通用为多项 `{sign,dice,values}` 或 `{modifier}`，CoC 为 `[{ones,tens,candidates,bonus}]`，D&D 检定为 `[{dice,values,chosen,modifier}]`。页面按 `settings.rule` 推断初始规则选择，每次请求显式传 `system`。页面暗骰表单只选一个额外知情席位，API 的 `audience` 支持多个。 [掷骰实现](../game.py#L751) · [战斗规则](../game.py#L908) · [先攻与掷骰表单](../web/game.js#L217) · [幂等回执可见性](../server.py#L200)
+骰点 `detail` 按分支读。通用为多项 `{sign,dice,values}` 或 `{modifier}`，CoC 为 `[{ones,tens,candidates,bonus}]`，D&D 检定为 `[{dice,values,chosen,modifier}]`。`game.roll` 的 `data.system` 仍保持 `"generic" | "coc" | "dnd"`（当房间 `ruleset === "custom"` 时映射为 `"generic"`）；前端应按 `view.ruleset` 过滤右侧规则面板及快捷检定按钮，并在每次掷骰请求中显式传 `system`。页面暗骰表单只选一个额外知情席位，API 的 `audience` 支持多个。 [掷骰实现](../game.py#L751) · [战斗规则](../game.py#L908) · [先攻与掷骰表单](../web/game.js#L217) · [幂等回执可见性](../server.py#L200)
 
 ### 角色卡、审核与离线档案操作
 
@@ -380,4 +385,4 @@ await act("game.card_sync", {
 | 房内结团、导出 full/story，再从后台封存、恢复 | 两份 HTML 可下载且不包含私聊或终端；房内结团可发 OOC，站点封存后房间 action 被拒绝，解除站点封存后按原战役状态展示 |
 | 在临时账号上签发重置凭证、重置密码、撤销会话 | 凭证只显示一次、用后失效，旧会话不能继续读取；管理页面及时清除敏感视图 |
 
-本地可从 `python -m unittest discover -s tests -v` 运行现有服务端回归。前端联调有两份浏览器脚本，分别启动临时服务和数据库，使用条件见各脚本。房间、后台鉴权和投影的可执行样例见 [房间 HTTP 测试](../tests/test_room.py)、[后台 HTTP 测试](../tests/test_admin.py)、[游戏规则测试](../tests/test_game.py)、[场景测试](../tests/test_scenes.py)、[房间浏览器验收](../tests/browser_acceptance.py) 和 [后台浏览器验收](../tests/admin_browser_acceptance.py)。
+本地可从 `python -m unittest discover -s tests -v` 运行现有服务端回归。前端联调包含多套浏览器脚本，均启动独立临时服务和数据库，使用条件见各脚本。房间、后台鉴权、规则裁剪和双前端切换的可执行样例见 [房间 HTTP 测试](../tests/test_room.py)、[后台 HTTP 测试](../tests/test_admin.py)、[游戏规则测试](../tests/test_game.py)、[场景测试](../tests/test_scenes.py)、[房间浏览器验收](../tests/browser_acceptance.py)、[增量渲染与规则裁剪验收](../tests/frontend_render_acceptance.py)、[Studio V2 浏览器验收](../tests/v2_browser_acceptance.py) 和 [后台浏览器验收](../tests/admin_browser_acceptance.py)。

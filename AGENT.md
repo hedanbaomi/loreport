@@ -6,23 +6,23 @@
 
 | 路径 | 职责 |
 | :--- | :--- |
-| `server.py` | HTTP 路由、Cookie 会话、`Origin/Host` 校验、静态文件白名单（`PUBLIC_FILES` / `ADMIN_FILES`）与 `/agent/byoh-agent.pyz` 打包分发 |
+| `server.py` | HTTP 路由、Cookie 会话、`Origin/Host` 校验、静态白名单（`PUBLIC_FILES` / `ADMIN_FILES`）、`/v2/` 静态安全分发（`_resolve_v2_asset` / `V2_MIME_TYPES`）与 `/agent/byoh-agent.pyz` 打包分发 |
 | `async_http.py` | `asyncio` + `h11` 异步 HTTP/1.1 服务、长连接保活与业务线程池（默认 `WORKERS = 8`，请求体上限 `9 MiB`） |
 | `storage.py` | SQLite WAL 单写连接 + 只读连接池（`READ_POOL_SIZE = 16`）、热冷分表（`game`/`scenes`/`modules`）、LRU 投影缓存与旧库单事务迁移 |
 | `runtime_bus.py` | 按房间/席位/凭证/账号索引的异步通知总线与登录限流，负责长轮询唤醒 |
 | `room_runtime.py` | 进程内易失状态层（控制终端记录、私密控制回执、在线心跳 `PRESENCE_TTL = 45s`），按 TTL 过期且不落盘 |
-| `room.py` | 房间命令分发、频道与副 KP 分权校验、按席位实时事件投影与双视图战报导出 |
+| `room.py` | 房间命令分发、规则类型规范化（`ruleset`: `coc`/`dnd`/`custom`）、频道与副 KP 分权校验、按席位实时事件投影与双视图战报导出 |
 | `game.py` | 权威骰点/检定（通用 / CoC / D&D）、先攻队列、战斗轮调度、双层角色卡、审核申请与变动台账 |
 | `scenes.py` | 战术网格地图（Pillow 迷雾像素裁剪与 AI 局部裁图）与无限画布线索白板 |
-| `scheduler.py` | AI 唤醒策略（点名/自由/手动）、战斗行动决策触发、公/私屏连聊熔断、草稿审批与桥接任务生命周期 |
+| `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发与活动席位租约管理 |
 | `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`）与 `/api/admin/*` 后台接口 |
-| `bridge/` | 纯标准库本机桥接：`client.py`（房间桥接/文件交换/HTTP 推理）、`portable.py`（跨房桥接/IPC）、`agent_setup.py`（安装器入口）、`wake.py` / `wake_transports.py`（点名与 Webhook/Codex 唤醒）、`deepseek_qq.py` / `qq_install.py`（QQ Bridge 共享会话） |
+| `bridge/` | 纯标准库本机桥接：`client.py`（房间桥接/文件交换/HTTP 推理、15s 后台心跳保活与围栏 JSON 解析）、`portable.py`（跨房桥接/IPC）、`agent_setup.py`（安装器入口）、`wake.py` / `wake_transports.py`（点名与 Webhook/Codex 唤醒）、`deepseek_qq.py` / `qq_install.py`（QQ Bridge 共享会话） |
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
-| `web/` | 经典零构建前端：`index.html`、`app.js`（登录/大厅）、`agents.js`（大厅 AI）、`room.js`（房间外壳）、`game.js`（规则/角色卡/战斗）、`scenes.js`（地图/白板）、`lobby-events.js`（事件合并）、`admin.js`（独立鉴权后台）、`agent-setup.md` |
-| `web/v2/` | 独立新版零构建前端（引入后挂载于 `/v2/`，与经典前端完全解耦、共享同一 HTTP API） |
-| `docs/frontend-api.md` | 前端 HTTP 接口、字段枚举、长轮询同步算法与权限投影的单一事实来源 |
-| `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、Chrome Playwright 验收与 Colab 套件 |
+| `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
+| `web/v2/` | 独立原创 Studio V2 零构建前端（挂载于 `/v2/`）：`index.html`、`css/{tokens,base,layout,timeline,panels}.css`、`js/{main,contract,dom,api,auth,lobby,room,timeline,idle-chat,dice-panel,sheet-panel,combat-panel,scenes-panel,studio-panel}.js` |
+| `docs/frontend-api.md` | 前端 HTTP 接口、规则/切换合约、长轮询同步算法与权限投影的单一事实来源 |
+| `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、6 套 Chrome Playwright 验收（含 `tests/v2_browser_acceptance.py`）与 Colab 套件 |
 | `evidence/` | 真实模型跑团战报、后端并发压测原始数据与验收记录 |
 
 核心读写路径：浏览器通过 `GET /api/rooms/{rid}` 与长轮询 `GET /api/rooms/{rid}?after={revision}&wait=15` 同步视图，通过 `POST /api/rooms/{rid}/action`（`{id, op, data}`）提交房内写操作；大厅 AI 走 `/api/agents*`，桥接走 `/api/bridge/*`，站点后台走 `/api/admin/*`。
@@ -42,22 +42,29 @@
    - 角色卡、场景和模组按冷数据分表存储，热路径（聊天、轮询、调度）不得回退为每次全量反序列化冷数据。
    - 新增房间字段或表结构变更必须兼容旧版 SQLite 自动单事务迁移，不破坏 `tests/test_storage_upgrade.py` 与 `tests/test_previous_release.py`。
 
-3. **前端增量渲染与状态保活**
+3. **前端增量渲染、规则裁剪与状态保活**
    - 房间消息流、席位、模组、草稿、音频与游戏面板必须按稳定 ID 增量更新 DOM，禁止在轮询时整块覆写 `innerHTML`。
-   - 所有不可信用户/AI 文本必须使用 `textContent` 等安全节点 API 渲染，防止 XSS。
-   - 聊天与表单输入容器须持久化保活，轮询刷新不得丢失焦点或打断中文 IME 输入；`mergeEvents` 保留空增量短路与按整数 ID 覆盖语义，权限/游标失效（`eventsDelta: false`）时整表替换时间线。
+   - 所有不可信用户/AI 文本必须使用 `textContent` 等安全节点 API 渲染（`web/v2/` 零 `innerHTML`/`outerHTML`/`insertAdjacentHTML`），防止 XSS。
+   - 聊天时间线须具备有界内部滚动容器、底部附近智能吸底（回看历史绝不抢滚动）与浮动跳到最新/未读计数入口；输入表单按频道（`ic` ↔ `ooc`）保活草稿与中文 IME 焦点，发送或切换后重置点名选择器。`mergeEvents` 保留空增量短路与按整数 ID 覆盖语义，`eventsDelta: false` 时整表替换时间线。
+   - 房间按 `ruleset`（`coc` / `dnd` / `custom`，旧库由 `json_extract` + `resolve_ruleset` 无缝推断）严格裁剪右侧功能区：`coc` 隐藏 D&D 控件，`dnd` 隐藏 CoC 控件，`custom` 提供完整工具集。
    - 隐藏场景延迟渲染，地图 PNG 使用确定性版本键并复用已加载 `<img>`，避免 `?v=Date.now()` 导致无变化重复拉图与闪烁。
    - 房内所有 `POST /api/rooms/{rid}/action` 写入须携带幂等操作 `id`，网络不确定重试时复用原 `id`。
 
-4. **双前端约定（Classic + V2）**
-   - `web/` 经典前端继续默认服务于 `/`，保持既有页面路由（`/`、`/#room/{rid}`、`/admin`）和浏览器验收选择器向后兼容。
-   - 独立新版前端置于 `web/v2/`，由 `server.py` 在 `/v2` / `/v2/<subpath>` 提供带路径穿越防护与正确 MIME 类型的同源静态文件服务，遵循同源 CSP 且零构建运行。
-   - 两套前端互不引用彼此源码，共同遵守 `docs/frontend-api.md` 的同一套 API 与同步合约，并提供保留当前房间上下文的界面切换机制（路由与持久化键落地后同步更新到本文与 `docs/frontend-api.md`）。
+4. **多 Agent 场外闲聊防打断不变量**
+   - 非 `ic` 频道（`ooc` / `dm/`）绝不得通过 `replace_background` 取消或替换在途的 `ic` 任务；对正在思考 `ic` 的 AI 的显式人类 `@` 点名排队于 `state["mentions"]`，待 `ic` 完成后由 `_clean()` 顺延执行。
+   - 未封存战役房中，未点名的 `ooc` 消息不得自动唤醒空闲 `wake="free"` 席位，且存在在途 `ic` 任务或草稿时不得重置 `chains["public"]`（`lounge` 与已封存房间保留原有自由 OOC 节奏）。
+   - `thread.create` 不得抬高 `accessRevision`，防止打开新私聊时迫使桥接端重置交换目录并打断其他 AI 的在途生成。
 
-5. **BYOH 桥接与本机隔离边界**
+5. **双前端约定（Classic + Studio V2）**
+   - 经典前端（`web/`）继续默认服务于 `/`，保持既有页面路由（`/`、`/#room/{rid}`、`/admin`）和所有既有浏览器验收兼容。
+   - 独立新版前端（`web/v2/`）由 `server.py` 提供 `GET /v2` → `302 /v2/`（保留查询串）与 `GET /v2/<subpath>` 静态服务，执行严格路径穿越、隐藏文件与扩展名白名单校验及显式 UTF-8 MIME（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 Windows `nosniff`）；遵循同源 CSP，禁止引入外部 CDN 资源。
+   - 两套前端完全解耦、共享 `docs/frontend-api.md` HTTP 合约。双向切换统一使用 `localStorage["loreport_ui_version"]`（`"classic"` | `"v2"`）、查询串覆盖 `?ui=classic|v2` 以及 `#room/<rid>` 房间上下文传递；首次访问 `/` 默认停留在经典版，访问 `/v2/` 仅在显式携带 `?ui=classic` 时跳回经典版。
+
+6. **BYOH 桥接与本机隔离边界**
    - 服务端不绑定模型、不保存模型密钥、不托管 AI 长期主人设与战役笔记；`agent_download()` 打包的 `.pyz` 仅依赖 Python 3.11+ 标准库（新增/调整 `bridge/` 文件时同步检查打包清单）。
-   - 席位连接校验租约与代次（`generation`），房间切换或降权后立即拒收过期任务。
-   - 本地记忆目录校验 `room/seat/persona/owner`，未命中时强制挂起为待交接，禁止空白记忆覆盖续聊。
+   - 阻塞式本地推理（`HTTPAdapter.respond()`）与本机控制执行期间，必须由后台只读心跳线程（`heartbeat_keepalive()`，`HEARTBEAT_INTERVAL = 15s`）调用 `Server.heartbeat()` 维持在线态，防止长思考模型误触 `PRESENCE_TTL`（45s）假掉线；遇 HTTP 401 主动退出且断连仍正常离线。
+   - `HTTPAdapter.respond()` 经 `parse_model_response()` 剥离 `<think>...</think>` 与 Markdown 代码围栏后解析结构化 JSON（保留 `text`/`aside`/`intents`/`memory`/`continue`），普通文本与非法 JSON 安全回退为纯文本。
+   - 席位连接校验租约与代次（`generation`），房间切换或降权后立即拒收过期任务；本地记忆目录校验 `room/seat/persona/owner`，未命中时强制挂起待交接防失忆。
    - 远程桥接必须使用 HTTPS，本机 HTTP 端点与 Webhook 仅允许数字回环地址、不跟随重定向；宿主文件白名单操作默认关闭且高危写入/删除须本机交互确认。
 
 ## 开发、测试与验收命令
@@ -73,6 +80,7 @@
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
 | QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |
+| Chrome Studio V2 前端验收 | `py -3.11 tests/v2_browser_acceptance.py` |
 | Chrome 接入、大厅 AI 与后台验收 | `py -3.11 tests/agent_onboarding_browser.py`；`py -3.11 tests/lobby_agents_browser.py`；`py -3.11 tests/admin_browser_acceptance.py` |
 | 旧版升级兼容性复测 | 设置 `BYOH_PREVIOUS_SOURCE` 为可信旧版源码目录后运行 `py -3.11 -m unittest discover -s tests -p "test_previous_release.py" -v` |
 | 重房间混合压测（需 `psutil`） | `py -3.11 tests/room_load.py --mixed --seconds 20 --rooms 8 --seats 8` |

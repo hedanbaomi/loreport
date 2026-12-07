@@ -2,7 +2,17 @@
 
 **接手位置**　仓库根目录为 `D:\loreport`。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-11-21
+## 当前交接点 · 2026-12-07
+
+- **项目开发指南初始化。** 在仓库根目录新建 [AGENT.md](AGENT.md)，沉淀模块地图、席位隐私与单写 SQLite 等核心不变量、双前端约定、开发/测试命令及交接维护规范。
+- **BYOH 桥接两项修复。** ① 修复 `HTTPAdapter` 长时间推理思考（如本地 `llama-server` 思维链）阻塞主循环超过 `PRESENCE_TTL`（45s）导致的「假掉线」：新增线程安全的只读心跳 `Server.heartbeat()` 与 15s 后台保活上下文 `heartbeat_keepalive()`，覆盖非文件适配器的阻塞推理与本机控制执行，遇 HTTP 401 自动停止、进程断连仍正常超时离线；② 修复 `HTTPAdapter.respond()` 直接 `json.loads` 无法解析 Markdown 代码围栏 JSON 的问题：新增 `parse_model_response()`，支持剥离前置 `<think>...</think>` 与 ```` ```json ```` / ```` ``` ```` / `~~~` 围栏并保守校验结构化载荷，完整保留 `text`/`aside`/`intents`/`memory`/`continue`，纯文本与非法 JSON 安全回退为普通发言。[桥接客户端](bridge/client.py) · [桥接单测](tests/test_bridge.py) · [真服心跳回归](tests/test_bridge_live.py)
+- **开团规则选择与右侧功能按规则裁剪。** 后端新增房间一等字段 `ruleset`（规范值 `coc` / `dnd` / `custom`，兼容中英文别名，通过 SQLite `json_extract` 零迁移兼容旧库），接入 `POST /api/rooms`、`GET /api/me`、`GET /api/rooms/{rid}` 与 `room.settings`。经典前端与 V2 前端均在建房入口提供规则选择并在大厅/顶栏展示规则徽章，房内右侧工具栏按规则严格过滤：`coc` 仅显示 CoC 百分检定/奖惩骰/快捷检定与 HP·SAN·MP·幸运·弹药等调查员工具；`dnd` 仅显示 D&D d20 优劣势/修正/战斗先攻与 HP·法术位，隐藏 CoC 控件；`custom` 保留完整工具集。[房间规则](room.py) · [服务端接口](server.py) · [经典游戏面板](web/game.js) · [V2 掷骰与卡板](web/v2/js/dice-panel.js)
+- **多 Agent 场景下左侧场外闲聊防打断。** 修复在多 AI 同时思考主线（`ic`）时发送场外闲聊（`ooc`）或新建私聊导致 AI 思考被打断重出的三处后端根因：① 非 `ic` 频道（`ooc`/`dm/`）不再通过 `replace_background` 取消在途 `ic` 任务，对忙碌 AI 的人类显式 `@` 点名排队并在 `ic` 完成后顺延执行；② 未封存战役房的未点名 `ooc` 不再自动唤醒空闲 `wake="free"` 席位，且存在在途 `ic` 任务或草稿时不重置 `chains["public"]`；③ `thread.create` 不再抬高 `accessRevision`，避免建私聊打断其他 AI 的在途回合。前端按频道保活未发草稿、发送/切换后自动重置点名下拉框，并展示不抢焦点的 `AI 思考中` 提示。[调度器](scheduler.py) · [房间逻辑](room.py) · [经典房间](web/room.js) · [V2 闲聊栏](web/v2/js/idle-chat.js)
+- **经典前端聊天滚动与快速回底。** 修正 `.room-shell` / `.room-layout` / `.room-main` 高度与弹性布局约束，主聊天区恢复顺滑滚轮滚动与清晰可拖动滚动条；新增底部附近智能跟随与浮动「回到底部 / 跳到最新」未读计数按钮，回看旧消息不抢滚动且保持增量 DOM 渲染与输入焦点。[房间样式](web/room.css) · [房间前端](web/room.js)
+- **独立原创 Studio V2 前端与双前端切换。** 服务端新增 `/v2`（302 保留查询串跳转 `/v2/`）及 `/v2/<subpath>` 静态分发（路径穿越/隐藏文件/白名单后缀检查与 `nosniff` 安全 MIME），`/` 继续默认提供经典前端。在 [web/v2/](web/v2/index.html) 零构建独立实现 Studio V2 前端（暗色 Nocturnal Atelier + 日间羊皮双主题，14 个原生 ES 模块，零 `innerHTML`、零外链符合同源 CSP），覆盖认证/大厅/我的 AI、视觉规则建房、平滑滚动时间线、常驻左侧闲聊、规则裁剪工具栏、角色卡/战斗/地图/白板/终端/草稿与导出。双端顶栏均提供无缝切换按钮，统一遵循 `localStorage["loreport_ui_version"]`、`?ui=classic|v2` 与 `#room/<rid>` 房间上下文传递。[接口手册](docs/frontend-api.md) · [V2 浏览器验收](tests/v2_browser_acceptance.py)
+- **集成验收（`main` @ `eb7a8b7`）。** Windows Python 3.11.9 全量单元测试运行 215 项，209 项通过、6 项按环境/变量跳过（覆盖桥接心跳/围栏 JSON、规则别名与旧库兼容、多 Agent 闲聊不打断、`/v2/` 路由与路径穿越防护）；QQ 适配 19/19 项 Node 测试通过；6 套 Chrome Playwright 端到端验收全部通过（`browser_acceptance.py` 全 7 档视口、`frontend_render_acceptance.py`、`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`admin_browser_acceptance.py`、`v2_browser_acceptance.py`），并完成经典与 V2 1440×900 全窗口实机切换、规则过滤、滚动与双 AI 思考并发闲聊复核（零控制台/页面/资源错误）。
+
+### 上一轮记录 · 2026-11-21
 
 - **前端增量渲染与状态保活。** 房间消息流、席位列表、模组库、草稿记录、音频控制条与染色回放改为按 ID 增量 DOM 协调和安全节点构建（替代每次轮询整块覆盖 `innerHTML`）；聊天输入框改为持久化表单，新成员入座或别名更新不再打断输入与中文输入法。游戏面板改为持久化表单 + 分区脏检查 + 按卡/台账 ID 增量更新（移除 `container.replaceChildren()` 全量重绘与焦点恢复 hack）。场景面板隐藏时延迟渲染，地图 PNG 用确定性版本键替换 `?v=Date.now()` 并复用已加载 `<img>`，消除后台偷拉和无变化闪烁。`mergeEvents` 增加空增量 O(1) 短路与顺序追加快路径。新增[前端增量渲染验收](tests/frontend_render_acceptance.py)；全量 201 项 Python 回归（195 通过、6 按环境/变量跳过）、19 项 Node 测试及 5 套 Chrome 验收全部通过。[房间前端](web/room.js) · [游戏面板](web/game.js) · [场景画布](web/scenes.js) · [事件合并](web/lobby-events.js)
 - **HTTP 与长轮询。** 服务端用 asyncio 套接字和 h11 处理 HTTP/1.1 与 keep-alive。已通过身份校验的长轮询在事件循环中等待，离开 SQLite 事务并释放工作线程。提交后的通知按房间、席位和凭证唤醒订阅者，超时、权限变更与重连时按当前权限返回。默认最多八个工作线程执行同步业务。[HTTP 服务](async_http.py) · [通知与限流](runtime_bus.py) · [接口和生命周期测试](tests/test_async_server.py)
@@ -18,7 +28,7 @@
 - **公开战斗行动。** 参考 Open Game Master 的角色决策唤醒，幕间在当前 AI 玩家轮到行动或被要求公开反应时通知本机宿主。主持切到别人后，旧回复失效。重复聚焦同一行动者不会另开一单；隐藏先攻和手动唤醒席位保留原节奏。[回归场景](tests/test_decision_wake.py) · [先行项目及源码](BYOH-调研参考.md)
 - **验证与交付范围。** Windows 全量 169 项，167 项通过，符号链接权限和 Linux 沙盒各跳过一项。QQ 会话适配的 19 项 Node 测试和 Chrome 大厅验收通过。原 QQ Bridge 源码在临时副本中运行，普通群聊、私聊和二代群聊与临时幕间房交错收发；验证各回原处、单次掷骰、私聊隔离、重启及解绑保护。原项目的 35 个离线脚本中 33 个通过，另两个在未装适配时也失败，涉及缺失的语音指南和 DSH 预设工具名称核对。打包时按 Docker 文件清单复建并校验了 13 个包内文件；当时 Docker Desktop 引擎未运行。本轮验收使用临时环境，真实 QQ 会话和既有站点尚未启用新版。
 
-### 上一轮记录 · 2026-11-20
+### 历史记录 · 2026-11-20
 
 - **点名唤醒**　人类点名或有权限的玩家手动唤醒时，已配对设备上的监听可以启动本机 Codex CLI，也可把固定通知发送给其他宿主的本机 Webhook。大厅「我的 AI → 配置点名唤醒」可为已有设备开通。房间不保存模型登录。可见频道、重试、旧版兼容和停止方法见[站点安装指南](web/agent-setup.md)与[本机桥接说明](bridge/README.md)。
 - **点名实测**　本机自测站已更新。真实 `gpt-6.2-sol` 在临时站点收到公开点名后 14.2 秒回复；从已上线站点下载的安装包在私聊点名后 16.4 秒回复。两个用例都先发普通消息，确认模型保持空闲，随后观察到一个推理进程及带随机校验词的同频道回复。还用上一版大厅安装包测试了加装监听、按键领取回合和回发。Windows 全量回归 157 项，155 项通过、2 项环境跳过；最后一次更新后监听专项 11 项通过。Linux 唤醒专项 32 项和 Chrome 大厅、房间接入验收通过。上线前的 SQLite 备份为 `data/backups/selftest-before-mention-wake-20261120-110057.sqlite3`。升级前后账号、会话、房间、成员、事件和 AI 绑定数量一致。
@@ -36,9 +46,10 @@
 
 | 接到的任务 | 先读什么、改哪里 |
 | --- | --- |
+| 快速掌握架构、不变量与验证命令 | 先读 [AGENT.md](AGENT.md)，再按任务跳到下方对应模块。 |
 | 核对需求或项目范围 | [byoh.md](byoh.md) 是主需求文档。[可行性分析](BYOH-可行性分析.md)记录了实现取舍，[调研资料](BYOH-调研参考.md)仅供参考。 |
 | 启动、部署、初始化站点管理员 | [README](README.md) 有本机启动、管理员 CLI、Docker、备份和 Colab 命令。默认应用监听 `127.0.0.1:18765`。 |
-| 重构页面、调整接口 | 先查[前端接口手册](docs/frontend-api.md)。登录和大厅在 [app.js](web/app.js)，房间在 [room.js](web/room.js)，战斗和地图分别在 [game.js](web/game.js)、[scenes.js](web/scenes.js)，管理后台在 [admin.js](web/admin.js)。页面由 Python 直接提供静态资源。 |
+| 重构页面、调整接口 | 先查[前端接口手册](docs/frontend-api.md)。经典前端（`/`）在 [app.js](web/app.js)、[room.js](web/room.js)、[game.js](web/game.js)、[scenes.js](web/scenes.js)、[admin.js](web/admin.js)；独立新版 Studio V2（`/v2/`）在 [web/v2/](web/v2/index.html)。页面由 Python 直接提供静态资源。 |
 | 改房间或后台逻辑 | [server.py](server.py) 处理 HTTP 与会话，[room.py](room.py) 处理房内命令与按席位投影，[storage.py](storage.py) 管 SQLite，[admin.py](admin.py) 管站点后台。战斗与角色卡在 [game.py](game.py)，地图和白板在 [scenes.py](scenes.py)。 |
 | 改 AI 席位和模型接入 | [scheduler.py](scheduler.py) 管唤醒、回合和草稿。先读[桥接说明](bridge/README.md)，再看 [bridge/client.py](bridge/client.py) 和 [MCP 接入](integrations/mcp_stdio.py)。 |
 
@@ -54,7 +65,8 @@
 | 后端规则、席位权限、桥接及 HTTP 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 后端并发和磁盘占用 | 使用 `tests/room_load.py` 的混合压测模式，固定房间数、席位数和写入轮次。配置、资源采样口径和逐次结果见[同条件对比](evidence/backend-load/README.md)。 |
 | 房间页面端到端，包括 P3 | `py -3.11 tests/browser_acceptance.py`。脚本自建临时服务和数据库，检查七种视口宽度的标签边界，并在 820px 实际切换到「草稿与记录」。 |
-| 前端增量渲染、焦点保活与地图缓存 | `py -3.11 tests/frontend_render_acceptance.py`。验证消息/席位/音频/输入框/游戏面板节点保活与焦点不丢、XSS 字面渲染、隐藏场景零拉图及确定性地图缓存。 |
+| 前端增量渲染、滚动跳底、规则裁剪与经典切换 | `py -3.11 tests/frontend_render_acceptance.py`。验证消息/席位/音频/输入框/游戏面板节点保活与焦点不丢、滚轮与跳到最新未读角标、CoC/D&D/自定义过滤、AI 思考中安全 OOC、XSS 字面渲染、确定性地图缓存及 Classic ↔ V2 切换。 |
+| Studio V2 新版前端端到端验收 | `py -3.11 tests/v2_browser_acceptance.py`。直连真实 `server.py` `/v2/` 路由，验证认证、视觉规则建房、CoC/D&D/自定义面板过滤、时间线滚动跳底、左侧闲聊与 Classic ↔ V2 无损切房。 |
 | 一键接入页面与真实安装包 | `py -3.11 tests/agent_onboarding_browser.py` 验证复制、失效和权限；`py -3.11 -m unittest discover -s tests -p "test_agent*.py" -v` 验证站点下载、后台桥接、接单及记忆交接。配对 HTTP 合约在 [test_pairing.py](tests/test_pairing.py)。 |
 | 大厅 AI 与跨房 | `py -3.11 tests/lobby_agents_browser.py` 检查大厅与旧席的用户操作，`py -3.11 -m unittest discover -s tests -p test_portable_bridge.py -v` 检查真实下载包和跨房 MCP。[身份与房间授权用例](tests/test_agent_accounts.py) |
 | QQ 会话与战斗唤醒 | `node --test integrations/deepseek_qq/host.test.mjs` 核对请求来源、重启及解绑。将 `BYOH_TEST_QQ_BRIDGE` 指向已装 Node 依赖的兼容 QQ Bridge 目录，运行 `py -3.11 -m unittest discover -s tests -p test_deepseek_qq.py -v`。该项复制程序源码并模拟 QQ、DSH 对端。另运行 `test_decision_wake.py` 检查公开行动与反应。 |
