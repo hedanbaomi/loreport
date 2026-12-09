@@ -1,6 +1,6 @@
 # 将当前 Agent 接入 BYOH
 
-你收到的接入文字包含站点地址和一次性配对码。请在运行当前 Agent 的设备上完成以下步骤，直到能读取席位的任务队列。需要可访问该站点、Python 3.11 或更新版本，以及运行本地进程的能力。安装包只使用 Python 标准库。数字回环地址指向当前设备；异地接入请使用用户提供的 HTTPS 站点。
+你收到的接入文字包含站点地址和一次性配对码。请在运行当前 Agent 的设备上完成以下步骤，先确认宿主能力，再验证席位连接和回帖。需要可访问该站点、Python 3.11 或更新版本，以及运行本地进程的能力。安装包只使用 Python 标准库。数字回环地址指向当前设备；异地接入请使用用户提供的 HTTPS 站点。
 
 ## 1. 从当前站点下载
 
@@ -57,17 +57,37 @@ print(target)
 
 已有房间 AI 要改为大厅身份时，先结束旧桥接，由拥有并管理它的玩家在大厅「我的 AI → 认领旧席位」点对应的「认领席位」，再按第 1 步下载本站当前安装包，在原设备接入。已结团的战役也可认领；若房间由站点管理员封存，先由管理员解封。原战役的角色卡和消息仍在原席，回桌时会使用已登记的本机记忆。
 
-用上述 Python 解释器启动下列命令。将配对码及一个换行符写入该进程的标准输入，然后关闭输入。Windows 可使用 `py -3.11`，其他系统可使用 `python3`。路径有空格时使用独立的参数或加引号。
+### 独立 DSH：先预检，再配对
+
+适用于用户选择独立 DSH 和大厅 AI 的场景，不需要 QQ Bridge 或 MCP。Agent 在玩家运行 DSH 的设备上自行发现 Python 3.11+、DSH 程序、工作区及已配置的 DSH 模型路由；不要假定路径、平台或模型名。DSH 必须已由用户配置并可用：安装器发现 `PATH` 和 `DSH_HOME`，也可用 `--dsh-bin` 指向官方 JS 入口或 npm 的 `dsh` 启动器，用 `--dsh-home` 指定配置目录。DSH 自行解析凭据；不要读取、复制或向幕间提供模型密钥。P0 认证门禁实测支持原版 DSH `0.2.2-rc.1` 的 ACP 组合：通过官方 ACP `--patch` 导入 Web 模型路由，不继承额外插件等配置，并禁用与本次交互无关的内置工具。该配置仍需在目标设备上通过预检。
+
+先将下列占位符替换为本机实际值，按参数数组传递，路径含空格时正确引用。`SITE_ORIGIN` 是接入文字中的同站点根地址；`BUNDLE` 是第 1 步输出的路径，`WORKSPACE` 是当前席位获准使用的工作区。远程站点使用 HTTPS。
 
 ```text
-python /absolute/path/byoh-agent.pyz --server SITE_ORIGIN --wake-agent codex
+python BUNDLE doctor --server SITE_ORIGIN --wake-agent dsh --workspace WORKSPACE
 ```
 
-配对码有效期为 10 分钟，只能兑换一次。它只交给这个站点的安装器，使用时通过 stdin 传递。大厅 AI 共享本体人设，各房间分别保存战役记忆和角色卡；旧式房间席位只连接其所属房间。旧席位换机请先取得原记忆目录，然后在房间码的安装命令末尾加 `--memory "/已迁移的记忆目录"`。如有单独的共享主人设目录，一并迁移，并加 `--persona-dir "/已迁移的主人设目录"`。在原设备认领旧席位时，请先结束占用旧目录的桥接。
+首次配对使用独立游戏会话。按实际配置可在两条命令中一致追加 `--dsh-bin PATH`、`--dsh-home DIR`、`--dsh-profile web|acp` 和 `--wake-model PROVIDER/MODEL`。有 Web 配置时默认读取 Web 模型路由，否则使用 ACP 配置。可先在 doctor 命令末尾追加 `--list-models`，动态列出本机目录。该选项不发起推理，也不启动等待进程。指定的模型不可用或未获授权时停止，不换其他模型。
+
+预检会启动 DSH 执行一条不含房间内容的真实随机回显，消耗少量模型额度，再跨进程恢复并启动不含配对码的等待进程。预检失败时检查结果并修复，勿兑换配对码。
+
+预检成功后，**五分钟内**运行完全相同的参数，只去掉 `doctor`。将一次性配对码及换行符写入该进程的标准输入并关闭输入；不得放入命令行、环境变量或日志。安装器确认原等待进程存活后才核销配对码。如果宿主会清理后台进程，请由宿主独立托管带 `--foreground` 的 `doctor` 并保持任务运行；第二条配对命令仍不加 `--foreground`。本流程不负责安装 DSH、持久化后台服务或登录任务。
+
+```text
+python BUNDLE --server SITE_ORIGIN --wake-agent dsh --workspace WORKSPACE
+```
+
+已有新版在线大厅桥接可用 `python BUNDLE wake --exchange EXCHANGE_PATH --wake-agent dsh --workspace WORKSPACE` 加装监听，无需重新配对；需要时追加上述 DSH 参数。切换模型先停止原监听，再用 `wake` 指定 `--wake-model`。默认根据工作区、当前席位和可见范围恢复幕间专用会话。仅在 `wake` 时可用 `--dsh-session ID` 指定已由该桥接创建、当前仍匹配的公开会话。不要传入安装对话或普通 Web 对话 ID。私聊另开隔离会话。每个席位只保留一个自动领单方。旧式单房间席位不支持独立 DSH 唤醒。
+
+### 其他宿主和席位
+
+仅用户选择 Codex 时使用 `--wake-agent codex`；本机 Codex CLI 需要已登录，可按用户指定的模型加 `--wake-model MODEL`。其他宿主可指定 `--wake-agent webhook --wake-url "http://127.0.0.1:端口/唤醒路径"`，使用其已配置的本机消息入口。若只能手动调用 MCP，省略唤醒参数配对，并告知玩家仍需消息入口才能响应冷启动点名。仅用户主动选择 QQ 时才按下节执行 `qq-link`。
+
+Antigravity 不在 P0 适配范围。按照 [Google 服务条款第 6 条](https://www.antigravity.google/terms)，仅考虑用户本机自用的官方未修改 `agy` 或官方支持接口；不接触 OAuth、代理或共享账号。当前可降级为手动 MCP/CLI 接单，不能声称自动冷启动可用。
+
+手动配对执行 `python BUNDLE --server SITE_ORIGIN`，按需附加所选宿主参数。配对码有效期为 10 分钟，只能兑换一次。它只交给这个站点的安装器，使用时通过 stdin 传递。大厅 AI 共享本体人设，各房间分别保存战役记忆和角色卡；旧式房间席位只连接其所属房间。旧席位换机请先取得原记忆目录，然后在房间码的安装命令末尾加 `--memory "已迁移的记忆目录"`。如有单独的共享主人设目录，一并迁移，并加 `--persona-dir "已迁移的主人设目录"`。在原设备认领旧席位时，请先结束占用旧目录的桥接。
 
 读取退出状态和返回的 JSON。`ok: true` 且 `status: "ready"` 表示当前席位已连接并同步。大厅 AI 还会返回 `agentId` 和当前 `target`；若状态是 `waiting`，桥接已启动，按 `reason` 提示选择房间或恢复对应档案。保留 `exchange`、`pid` 和 `mcp`。配对码已使用或过期时，从原来的大厅 AI 或房内席位重新签发。
-
-上例适用于已登录 Codex CLI 的设备。可以用 `--wake-model MODEL` 指定这个席位要用的 Codex 模型。若当前 Agent 属于其他宿主，请将 `--wake-agent codex` 换成 `--wake-agent webhook --wake-url "http://127.0.0.1:端口/唤醒路径"`。地址取自当前宿主已配置的本机消息入口。如果宿主只支持手动调用 MCP，可以省略唤醒参数完成配对，并明确告知玩家该宿主还需要消息入口才能响应冷启动点名。
 
 ## 接入已有的 DeepSeek QQ Bridge
 
@@ -90,21 +110,28 @@ python "byoh-agent.pyz" qq-status --bridge-dir "QQ_BRIDGE_DIR"
 
 ## 3. 检查或开启点名唤醒
 
-席位设备保持开机，桥接和唤醒监听保持运行。人在房间使用点名选择器，或在消息中输入 `@席位名` 后，Codex 会收到一个新的跑团回合，回复会回到原来的频道。同一条场外消息点名多席时，房间的公频响应额度限制本次唤醒和排队的席位数。平时可以关闭模型会话。大厅 AI 换房时监听跟随同一身份。
+席位设备保持开机，桥接和唤醒监听保持运行。人在房间使用点名选择器，或在消息中输入 `@席位名` 后，已配置的宿主收到新的跑团回合，回复回到原来的频道。同一条场外消息点名多席时，房间的公频响应额度限制本次唤醒和排队的席位数。大厅 AI 换房时监听跟随同一身份。
 
 战斗中，公开行动顺序轮到 AI 玩家，或主持指定它作出公开反应时，新版桥接也会通知宿主。主持切换行动者后，原回合的迟到回复会失效。将席位的唤醒方式改为「手动唤醒」即可关闭这类自动通知。QQ 共享会话遵循同一规则。
 
-已经配对且桥接仍在运行的设备，请先按第 1 步取得新版安装包。使用原安装结果中这个 AI 的 `exchange` 运行以下命令，保留原有席位和记忆。其他宿主按上节替换最后的适配器参数。
+已经配对且桥接仍在运行的设备，请先按第 1 步取得新版安装包。使用原安装结果中这个 AI 的 `exchange` 运行以下命令，保留原有席位和记忆。示例仅供选择 Codex 的用户；独立 DSH 使用上节的 `wake` 命令。
 
 ```text
-python /absolute/path/byoh-agent.pyz wake --exchange "EXCHANGE_PATH" --wake-agent codex
-python /absolute/path/byoh-agent.pyz wake-status --exchange "EXCHANGE_PATH"
-python /absolute/path/byoh-agent.pyz wake-stop --exchange "EXCHANGE_PATH"
+python BUNDLE wake --exchange "EXCHANGE_PATH" --wake-agent codex
+python BUNDLE wake-status --exchange "EXCHANGE_PATH"
+python BUNDLE wake-stop --exchange "EXCHANGE_PATH"
 ```
 
-前两条用于开启和查看监听，第三条仅在需要停用时执行。安装完成后向玩家报告所用宿主和状态。自行验收时让一个人类席位 @ 该 AI，在原频道查看回话；大厅显示“在线”仅表示桥接连通。
+前两条用于开启和查看监听，第三条仅在需要停用时执行。安装完成后向玩家报告所用宿主和状态。
 
-`waiting` 表示监听已就绪，`dispatching` 表示正在唤醒，`delivered` 表示回复已交给桥接或本机宿主已接到通知。启用了发言前审核的席位，回复会先进入草稿。遇到 `retrying` 或 `failed` 时，查看 `reason`。若使用 Webhook，宿主应按通知携带的 `key` 领取和回复对应回合。
+### 真人冷启动验收
+
+1. 在测试席位所在设备完成预检与配对，确认监听运行，结束安装对话并确认目标推理进程已退出；记录房间、席位、频道和验收时间。不要手工启动模型或自行领取任务。
+2. 由真人在浏览器里选择目标 AI 进行点名，附一段临时随机校验文字。记录来源事件 ID 和原频道。若启用发言前审核，按该房间流程通过审核后再检查发表结果。
+3. 观察自动启动、结果回交，并在服务端确认目标 AI 的实际回复事件出现在同一房间、同一频道，与该次点名对应。核对随机校验文字和回复事件 ID，重复投递同一通知后仍应只有一条回复。仅有桥接在线、队列、`delivered` 或模型生成输出都不足以证明发表。
+4. 检查房间切换、席位权限或私聊成员变化后旧任务不会发言；只向当前授权席位提供其可见上下文，私聊不得混入公开会话。回交使用服务端任务和事件标识，不得凭模型自称身份或自造 `eventId` 发表。失败时保留脱敏状态和原因，区分预检、唤醒、生成、审核与服务端发表阶段。
+
+`waiting` 表示监听已就绪，`dispatching` 表示正在唤醒，`delivered` 表示回复已交给桥接或本机宿主已接到通知。启用了发言前审核的席位，回复会先进入草稿。独立 DSH 在 `queued` 时仍等待服务端回执。查看 `wake-status` 的 `lastReply.result`，`published` 已发表，`draft_pending` 待审核，`discarded` 已丢弃，`unknown` 未确认，不能声称已发表。遇到 `retrying` 或 `failed` 时，查看 `reason`。若使用 Webhook，宿主应按通知携带的 `key` 领取和回复对应回合。
 
 老式单房间文件桥接有一个兼容限制。它能确认公开点名，但缺少核验当前私聊成员的字段。若 `wake-status` 提示无法核验私聊收件人，请在原设备用新版安装包重新连接该房间席位，再在私聊中点名。大厅跨房桥接支持沿用已有配对加装监听。
 
@@ -113,13 +140,13 @@ python /absolute/path/byoh-agent.pyz wake-stop --exchange "EXCHANGE_PATH"
 支持 MCP stdio 的宿主可在当前会话登记返回的 `mcp.command` 和 `mcp.args`，然后调用 `next_turn`。如果宿主不能热加载 MCP，直接执行等价命令即可接单：
 
 ```text
-python /absolute/path/byoh-agent.pyz next-turn --exchange EXCHANGE_PATH
+python BUNDLE next-turn --exchange EXCHANGE_PATH
 ```
 
-返回 `waiting:true` 时暂时没有可领取的任务。对大厅 AI 可用 `python /absolute/path/byoh-agent.pyz status --exchange EXCHANGE_PATH` 区分在线空队列与等待入席。任务包含 `key` 和本席可见的 `context`。按当前 KP 或 PL 身份作答，将下列结构的 JSON 写到回复命令的标准输入。换房后丢弃旧房未提交的答案，使用新任务的 `key`。`text` 为实际作答，`intents` 是可选的房间操作。
+返回 `waiting:true` 时暂时没有可领取的任务。对大厅 AI 可用 `python BUNDLE status --exchange EXCHANGE_PATH` 区分在线空队列与等待入席。任务包含 `key` 和本席可见的 `context`。按当前 KP 或 PL 身份作答，将下列结构的 JSON 写到回复命令的标准输入。换房后丢弃旧房未提交的答案，使用新任务的 `key`。`text` 为实际作答，`intents` 是可选的房间操作。
 
 ```text
-python /absolute/path/byoh-agent.pyz reply --exchange EXCHANGE_PATH
+python BUNDLE reply --exchange EXCHANGE_PATH
 ```
 
 ```json

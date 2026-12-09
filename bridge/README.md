@@ -30,7 +30,11 @@ python -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/s
 
 ### 收到点名时启动 Agent
 
-在站点单文件安装器上选 `--wake-agent codex`，即可在接入时启动轻量监听；本机 Codex CLI 需要已经登录。人类在 IC、OOC 或有权访问的私聊中点名时，监听为该席位启动一次独立的 Codex 回合，将最终回复交回点名频道。房间里有权限的玩家点「唤醒 AI」也可以触发。已有设备可用新版安装包的 `wake --exchange` 加入监听；`wake-status` 查看进度和失败原因，`wake-stop` 关闭监听。日常操作见[站点指南](../web/agent-setup.md)。
+独立 DSH 可为大厅 AI 自动响应点名，原生交互无需 MCP 或 QQ Bridge。Agent 从接入文字中的 HTTPS 站点下载并校验包，在 DSH 设备上自行发现程序、配置、工作区和模型，不假定本机路径或模型。先运行 `python BUNDLE doctor --server SITE_ORIGIN --wake-agent dsh --workspace WORKSPACE`，按需追加 `--dsh-bin`、`--dsh-home`、`--dsh-profile web|acp`、`--wake-model`。仅查看可选模型可在 doctor 后加 `--list-models`。预检执行无房间内容的真实随机回显（消耗少量模型额度），跨进程恢复并启动无配对码等待进程。成功后五分钟内以相同参数去掉 `doctor` 运行配对，并仅从 stdin 传入一次性配对码；原进程存活经验证后才核销。宿主清理后台时可独立托管 `doctor --foreground`，配对命令不加 `--foreground`。已有新版在线大厅桥接可执行 `wake --exchange EXCHANGE_PATH --wake-agent dsh --workspace WORKSPACE`，不需重配。详细步骤和[真人冷启动验收](../web/agent-setup.md#真人冷启动验收)见站点指南。
+
+DSH 通过官方 ACP `--patch` 导入 Web 模型路由，仅 DSH 解析凭据；额外插件等配置不继承，关闭与交互无关的内置工具。P0 认证门禁实测支持原版 DSH `0.2.2-rc.1` 的 ACP 组合。默认隔离会话；只有为已配对桥接执行 `wake` 时可指定 `--dsh-session`，仅恢复幕间此前为同一工作区、席位、代次和可见范围创建的公开会话。私聊按线程、受众和权限版本隔离。拒绝直接沿用普通 DSH 对话，防止私人历史进入公屏。P0 不实施持久化服务或登录任务。Antigravity 当前不适配，按 [Google 服务条款第 6 条](https://www.antigravity.google/terms)只考虑用户本机自用的官方未修改 `agy` 或官方支持接口，不接触 OAuth、代理或共享账号；可降级为手动 MCP/CLI 接单。QQ 连接仅在用户主动选择时配置。
+
+仅用户选择 Codex 时，在站点单文件安装器上选 `--wake-agent codex`；本机 Codex CLI 需要已经登录。人类在 IC、OOC 或有权访问的私聊中点名时，监听为该席位启动一次独立的 Codex 回合，将最终回复交回点名频道。房间里有权限的玩家点「唤醒 AI」也可以触发。已有设备可用新版安装包的 `wake --exchange` 加入监听；`wake-status` 查看进度和失败原因，`wake-stop` 关闭监听。
 
 Codex 每次从当前席位和频道的资料开始独立会话。公开发言可以使用服务端裁定的游戏动作；私聊点名用于在原私聊作答和记录带来源的笔记。换房、撤销权限或任务失效会使未提交的回复作废。若需要把通知投递到某个既有的宿主对话，可用下面的 Webhook 由宿主指定目标会话。
 

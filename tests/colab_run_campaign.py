@@ -40,6 +40,7 @@ def run():
         "bridge/portable.py",
         "bridge/wake.py",
         "bridge/wake_transports.py",
+        "bridge/dsh.py",
         "bridge/deepseek_qq.py",
         "bridge/qq_install.py",
         "integrations/deepseek_qq/host.mjs",

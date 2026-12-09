@@ -229,6 +229,19 @@ class Exchange:
             raise BridgeUnverified("Waiting for a fresh room bridge publication.")
         return mcp_stdio.tool(self.directory, "reply", args, require_live=True)
 
+    def receipt(self, turn):
+        try:
+            return portable.ipc_connection(
+                self.directory, "wake_receipt",
+                {"key": turn["key"], "target": turn["target"], "session": self.session,
+                 "accessRevision": turn["context"]["snapshot"]["accessRevision"]},
+                reply_timeout=IPC_TIMEOUT,
+            )
+        except portable.ExchangeOffline:
+            raise BridgeStopped("The paired bridge has stopped.") from None
+        except portable.ExchangeDeadline:
+            raise BridgeUnverified("Waiting for authority.") from None
+
     def legacy_publication(self, turn):
         # Older bridges expose authority only through their file exchange. The
         # writer refreshes it after successful state fetches under its server
@@ -292,6 +305,7 @@ class Listener:
         self.records = client.load_json(directory / "jobs.json", {}, limit=128 * 1024)
         self.inflight = None
         self.published = None
+        self.last_reply = None
 
     def publish(self, status, *, attempts=0, reason=None):
         report = {
@@ -300,6 +314,7 @@ class Listener:
             "agent": self.config["agent"],
             "pid": os.getpid(),
             "attempts": attempts,
+            **({"lastReply": self.last_reply} if self.last_reply else {}),
             **({"reason": reason} if reason else {}),
         }
         if report != self.published:
@@ -494,11 +509,19 @@ def run(exchange, config, ready):
         status_file(client.remove_file, directory / "stop.json")
         source = Exchange(exchange)
         source.poll()
+        if config["agent"] == "dsh":
+            if not source.native_wake:
+                raise client.BridgeError("独立 DSH 需要新版大厅桥接。")
+            portable.ipc_connection(exchange, "wake_receipt", {})
         listener = Listener(source, config, directory)
         listener.retry_previous_failures()
         try:
             ready(listener.publish("waiting"))
-            listener.run()
+            if config["agent"] == "dsh":
+                from . import dsh
+                dsh.listen(listener)
+            else:
+                listener.run()
         finally:
             status_file(client.remove_file, directory / "status.json")
             status_file(client.remove_file, directory / "stop.json")

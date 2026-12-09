@@ -176,6 +176,10 @@ def _webhook_url(value):
 def validate_config(config):
     """Check the user-supplied route syntax without sending a wake."""
     agent = config.get("agent") if isinstance(config, dict) else None
+    if agent == "dsh":
+        from . import dsh
+        dsh.validate(config)
+        return
     if agent == "webhook":
         _webhook_url(config.get("url"))
         return

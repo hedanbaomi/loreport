@@ -318,7 +318,12 @@ def launch(server, code, restore, persona_dir, wake_config=None):
 
 
 def add_wake_args(parser, *, required=False):
-    parser.add_argument("--wake-agent", choices=("codex", "webhook"), required=required)
+    parser.add_argument("--wake-agent", choices=("codex", "webhook", "dsh", "antigravity"), required=required)
+    parser.add_argument("--workspace")
+    parser.add_argument("--dsh-bin")
+    parser.add_argument("--dsh-home")
+    parser.add_argument("--dsh-profile", choices=("web", "acp"))
+    parser.add_argument("--dsh-session")
     parser.add_argument("--wake-model", metavar="MODEL")
     parser.add_argument("--codex-bin", metavar="PATH")
     parser.add_argument("--wake-url", metavar="URL")
@@ -327,6 +332,15 @@ def add_wake_args(parser, *, required=False):
 def get_wake_config(args):
     from . import wake_transports
 
+    if args.wake_agent == "antigravity":
+        raise client.BridgeError("当前接入工具没有可验证的 Antigravity 原生冷启动入口。可手动调用 MCP/CLI 接单，未使用配对码。")
+    if args.wake_agent == "dsh":
+        from . import dsh
+        if args.codex_bin or args.wake_url:
+            raise client.BridgeError("DSH uses its native ACP entry.")
+        return dsh.discover(args)
+    if any((args.workspace, args.dsh_bin, args.dsh_home, args.dsh_profile, args.dsh_session)):
+        raise client.BridgeError("DSH options require --wake-agent dsh.")
     if args.wake_agent is None:
         if any(
             value is not None
@@ -405,6 +419,16 @@ def wake_command(command, argv):
         )
     args = parser.parse_args(argv)
     exchange = wake.exchange_path(args.exchange)
+    if command == "wake":
+        selected = get_wake_config(args)
+        if selected["agent"] == "dsh":
+            from . import dsh
+            if not (exchange / portable.ROUTE).is_file():
+                raise client.BridgeError("独立 DSH 需要已配对的大厅 AI。")
+            portable.ipc_connection(exchange, "wake_receipt", {})
+            if wake.locked(wake.state_path(exchange)):
+                raise client.BridgeError("已有监听正在运行，请先停止该监听。")
+            dsh.preflight(selected, wake.state_path(exchange))
     if command == "wake-status":
         emit(wake.status(exchange))
     elif command == "wake-stop":
@@ -414,7 +438,7 @@ def wake_command(command, argv):
     elif command == "_wake-worker" or args.foreground:
         worker = command == "_wake-worker"
         try:
-            config = read_wake_config() if worker else get_wake_config(args)
+            config = read_wake_config() if worker else selected
             signal.signal(signal.SIGTERM, stop_bridge)
             wake.run(exchange, config, emit)
         except (
@@ -437,7 +461,7 @@ def wake_command(command, argv):
         except KeyboardInterrupt:
             return 0
     else:
-        emit(start_wake(exchange, get_wake_config(args)))
+        emit(start_wake(exchange, selected))
     return 0
 
 
@@ -494,6 +518,103 @@ def exchange_command(command, argv):
     return 0
 
 
+def dsh_stage(server, config, args, doctor, argv):
+    """The preflight process becomes the bridge, so a reaped child cannot redeem."""
+    from . import dsh
+    from .wake_transports import WakeTransportError
+
+    key = client.archive_hash([server.origin, config, args.memory, args.persona_dir])
+    stage = Path.home() / ".byoh-agents" / ("probe-" + key)
+    if not doctor:
+        if not (stage / portable.ROUTE).is_file():
+            raise client.BridgeError(
+                "先运行 doctor。若等待进程被宿主回收，请独立托管 doctor --foreground。"
+            )
+        code = read_code()
+        if not portable.CODE.fullmatch(code):
+            raise client.BridgeError("独立 DSH 需要大厅 AI 配对码。")
+        try:
+            result = portable.ipc_connection(
+                stage, "activate", {"code": code}, reply_timeout=STARTUP_TIMEOUT + 5
+            )
+        except portable.ExchangeOffline:
+            raise client.BridgeError(
+                "预检进程不可用。请检查大厅状态，重新运行 doctor 或独立托管 doctor --foreground。"
+            ) from None
+        emit(result)
+        return 0 if result.get("ok") else 1
+    if doctor == "doctor" and not args.foreground:
+        emit(
+            launch_worker(
+                [*installer_command(), "_doctor", *argv], "", 300, "DSH doctor"
+            )
+        )
+        return 0
+
+    signal.signal(signal.SIGTERM, stop_bridge)
+    private_directory(stage.parent)
+    private_directory(stage)
+    incoming, outcome = queue.Queue(1), queue.Queue(1)
+    accepted = threading.Lock()
+    sent = threading.Event()
+
+    def receive(name, data):
+        if (
+            name != "activate"
+            or not isinstance(data, dict)
+            or not portable.CODE.fullmatch(data.get("code", ""))
+        ):
+            raise ValueError("需要大厅 AI 的一次性配对码。")
+        if not accepted.acquire(False):
+            raise ValueError("已有配对正在进行。")
+        incoming.put(data["code"])
+        try:
+            return outcome.get(timeout=STARTUP_TIMEOUT)
+        except queue.Empty:
+            raise ValueError("配对结果未知，请先检查大厅。") from None
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(client.directory_lock(stage))
+        fingerprint = client.archive_hash(dsh.settings(config))
+        report = dsh.preflight(config)
+        stack.enter_context(portable.listen(stage, receive, stack, sent=sent))
+        stack.callback(client.remove_file, stage / portable.ROUTE)
+        emit(
+            dict(
+                report, ok=True, status="awaiting_pair", expiresIn=300, pid=os.getpid()
+            )
+        )
+        try:
+            code = incoming.get(timeout=300)
+        except queue.Empty:
+            return 0
+
+        def paired(result):
+            stack.close()
+            outcome.put(result)
+
+        try:
+            if not Path(
+                config["workspace"]
+            ).is_dir() or fingerprint != client.archive_hash(dsh.settings(config)):
+                raise client.BridgeError("DSH 工作区或模型配置已变化，请重新预检。")
+            return run_bridge(
+                server, code, args.memory, args.persona_dir, paired, config
+            )
+        except (client.BridgeError, WakeTransportError, OSError, ValueError) as exc:
+            outcome.put_nowait(
+                {
+                    "ok": False,
+                    "error": str(exc)
+                    if isinstance(exc, client.BridgeError)
+                    else "DSH 接入失败，请重新检查大厅和授权。",
+                }
+            )
+            # Allow the IPC response to drain before process teardown.
+            sent.wait(2)
+            return 1
+
+
 def stop_bridge(_signum, _frame):
     raise KeyboardInterrupt
 
@@ -502,6 +623,9 @@ def main(argv=None):
     from .wake_transports import WakeTransportError
 
     argv = sys.argv[1:] if argv is None else argv
+    doctor = argv[0] if argv and argv[0] in ("doctor", "_doctor") else None
+    if doctor:
+        argv = argv[1:]
     worker = False
     ready = False
 
@@ -539,17 +663,31 @@ def main(argv=None):
             "--wake-config-stdin", action="store_true", help=argparse.SUPPRESS
         )
         add_wake_args(parser)
+        if doctor:
+            parser.add_argument("--list-models", action="store_true")
         args = parser.parse_args(argv)
         worker = args.worker
         server = client.Server(args.server)
         if server.origin[3]:
             raise client.BridgeError("Supply the server origin without a path.")
         config = get_wake_config(args)
+        if config and config["agent"] == "dsh":
+            if doctor and args.list_models:
+                from . import dsh
+                emit(dsh.catalog(config))
+                return 0
+            return dsh_stage(server, config, args, doctor, argv)
+        if doctor:
+            emit({"ok": True, "capability": "manual" if not config else "unverified",
+                  "verification": "unknown", "coldVerified": False})
+            return 0
         if args.wake_config_stdin and (not worker or config is not None):
             raise client.BridgeError("Invalid local wake configuration input.")
         code = read_code()
         if args.wake_config_stdin:
             config = read_wake_config()
+            if config["agent"] == "dsh":
+                raise client.BridgeError("Run doctor first.")
         if worker or args.foreground:
             signal.signal(signal.SIGTERM, stop_bridge)
             return run_bridge(
@@ -560,7 +698,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 0 if ready else 1
     except (client.BridgeError, WakeTransportError, OSError, ValueError) as exc:
-        if worker and not ready:
+        if doctor:
+            message = str(exc) if isinstance(exc, (client.BridgeError, WakeTransportError)) else "宿主预检失败，请检查配置和本机启动权限。"
+            emit({"ok": False, "error": message, "capability": "manual", "verification": "failed"})
+        elif worker and not ready:
             emit({"ok": False, "error": str(exc)})
         else:
             print(str(exc), file=sys.stderr)

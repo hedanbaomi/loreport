@@ -18,7 +18,8 @@ export function agentAddress() {
   return { origin: url.origin, loopback, supported: url.protocol === "https:" || loopback };
 }
 
-const wakeInstructions = "DeepSeek QQ Bridge 请先只配对，在大厅选择「连接 QQ 会话」。Codex 宿主使用 --wake-agent codex，并用 --wake-model 沿用已指定的模型。其他宿主使用自己的本机消息入口。按指南检查 wake-status，并告知我能否自动唤醒。";
+export const wakeInstructions = "请在本机按指南下载并校验接入工具，只检查我选择的宿主。独立 DSH 用 --wake-agent dsh，沿用当前工作区的模型。检查 wake-status，分别报告桥接、冷启动能力和实际回帖结果。没有原生启动入口时说明限制，改用手动接单。";
+export const setupInstructions = "大厅 AI 在核销配对码前先检查宿主。独立 DSH 先执行 doctor，退出后再用同样参数配对。只用标准输入传入配对码，不要回显。";
 
 export function agentInstructions(code, introduction) {
   const { origin, loopback } = agentAddress();
@@ -27,7 +28,7 @@ export function agentInstructions(code, introduction) {
     `接入指南：${origin}/agent/setup.md`,
     `站点地址：${origin}`,
     `一次性配对码：${code}`,
-    wakeInstructions,
+    ...(code.startsWith("a1_") ? [setupInstructions, wakeInstructions] : ["这是房内旧席位码。按旧席位流程接入，独立 DSH 需要先认领为大厅 AI。"]),
     ...(loopback ? ["Agent 必须和幕间服务运行在同一台机器上。"] : []),
   ].join("\n");
 }

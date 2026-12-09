@@ -647,6 +647,8 @@ class Server:
         payload = {"op": op, "data": data, "id": identifier}
         if job is not None:
             payload["job"] = job
+        if (job or op == "bridge.reply") and getattr(self, "expected_access", None) is not None:
+            payload["accessRevision"] = self.expected_access
         return request_json(
             self.base + "/api/bridge/action", payload, self.lease, timeout
         )
@@ -829,6 +831,45 @@ class FileAdapter:
         self.scope = uuid.uuid4().hex if strict_access and scope is None else scope
         self.strict_access = strict_access
         self.access_revision = None
+        self.receipts = {}
+        self.pending_replies = {}
+
+    def confirm(self, job, raw):
+        receipt = raw if isinstance(raw, dict) else {}
+        event = receipt.get("eventId")
+        if type(event) is int and event > 0:
+            self.receipt(job, "published", event)
+        elif receipt.get("draftPending") is True:
+            self.receipt(job, "draft_pending")
+        elif receipt.get("discarded") is True:
+            self.receipt(job, "discarded")
+        else:
+            self.receipt(job, "unknown")
+
+    def reconcile(self, server, active):
+        # Recover a commit whose HTTP response was lost. The adapter and this
+        # in-memory outbox never survive a lease, assignment or access change.
+        for key, (job, data) in list(self.pending_replies.items()):
+            if any(item["id"] == job["id"] for item in active):
+                # The normal cache path revalidates the original job scope.
+                del self.pending_replies[key]
+                continue
+            try:
+                answer = server.action("bridge.reply", data, "job:" + job["id"])
+            except HTTPFailure as exc:
+                if exc.status not in BUSINESS_REFUSALS:
+                    raise
+                self.receipt(job, "cancelled")
+            else:
+                self.confirm(job, answer)
+            del self.pending_replies[key]
+
+    def receipt(self, job, kind, event=None):
+        self.receipts[self.exchange_key(job)] = {"result": kind}
+        if event is not None:
+            self.receipts[self.exchange_key(job)]["eventId"] = event
+        if len(self.receipts) > 128:
+            del self.receipts[next(iter(self.receipts))]
 
     def exchange_key(self, job):
         key = turn_key(job)
@@ -1592,9 +1633,14 @@ def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=N
     if strict_access:
         if type(synced_access) is not int or synced_access < 0:
             raise BridgeError("server projection did not attest room access")
+        if isinstance(server, Server):
+            server.expected_access = synced_access
         if adapter.access_revision != synced_access:
             adapter.access_revision = synced_access
+            adapter.receipts.clear()
+            adapter.pending_replies.clear()
             prune_job_cache(memory, [])
+        adapter.reconcile(server, jobs)
     prune_job_cache(memory, jobs)
     jobs = [
         turn
@@ -1773,6 +1819,8 @@ def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=N
         if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
             result["_bridge_next"] = receipts
             atomic_json(cache_path, result)
+            if isinstance(adapter, FileAdapter):
+                adapter.receipt(job, "continued")
             continue
         reply = result.get("text")
         if not valid_reply(reply):
@@ -1781,14 +1829,28 @@ def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=N
         if job.get("channel") is not None:
             data["channel"] = job["channel"]
         try:
-            server.action("bridge.reply", data, "job:" + identifier)
+            try:
+                reply_receipt = server.action("bridge.reply", data, "job:" + identifier)
+            except TransportError:
+                # The commit may have succeeded. Replay exactly the same ID and
+                # payload under the same lease, never a second generation.
+                reply_receipt = server.action("bridge.reply", data, "job:" + identifier)
+        except TransportError:
+            if strict_access:
+                adapter.pending_replies[adapter.exchange_key(job)] = (
+                    {"id": identifier, "step": job.get("step", 0)}, data)
+            raise
         except HTTPFailure as exc:
             if exc.status not in BUSINESS_REFUSALS:
                 raise
             print("job reply rejected: " + str(exc), file=sys.stderr)
             result["_bridge_reply_denials"] = result.get("_bridge_reply_denials", 0) + 1
             atomic_json(cache_path, result)
+            if isinstance(adapter, FileAdapter) and result["_bridge_reply_denials"] >= 3:
+                adapter.receipt(job, "rejected")
         else:
+            if isinstance(adapter, FileAdapter):
+                adapter.confirm(job, reply_receipt)
             memory.mark_completed("job:" + identifier)
     if isinstance(adapter, FileAdapter):
         adapter.sync_active(

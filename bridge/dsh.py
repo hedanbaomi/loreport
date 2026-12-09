@@ -1,0 +1,833 @@
+"""DSH native ACP. Only the installed harness resolves provider credentials."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+from . import client, wake_transports as transport
+from .wake_transports import WakeTransportError as Error
+
+# ACP has no tool-allowlist negotiation. Only admit the audited composition.
+# Verify installed bundle files before each launch, never load user tool patches.
+BUNDLES = {
+    "dsh-base": "b65a86e55f02d863286bb6faac8ae292c18fffca3c8aa4491b600fa4dd6b48d0",
+    "dsh-acp-app": "b2191971be86e253c4a53b27aaa5951a36b31721abad4fbd2e06352f2898cfa0",
+}
+DISABLED = """
+tool-plugin-manager tool-working-directory tool-bash tool-pwsh tool-jobs
+tool-fs tool-fs-search tool-skill plan-mode tool-subagent-control tool-subagent
+tool-subagent-fork tool-workflow tool-todo tool-goal tool-web
+mcp-resources agent-instructions skill-filesystem goal-round-driver
+""".split()
+NAME = re.compile(r"[a-zA-Z0-9_.:/@+-]{1,160}")
+SESSION = re.compile(r"[a-zA-Z0-9_-]{1,160}")
+
+# Use the YAML reader shipped with DSH. Do not evaluate tags or copy unrelated
+# profile entries (in particular Web MCP servers, hooks or permission presets).
+PROFILE_READER = r"""
+const fs = require('node:fs');
+const req = require('node:module').createRequire(process.argv[1]);
+const yaml = req('yaml');
+const rows = yaml.parse(fs.readFileSync(process.argv[2], 'utf8'),
+                        {logLevel:'silent', maxAliasCount:16});
+if (!Array.isArray(rows)) process.exit(2);
+const chosen = {};
+for (const row of rows) {
+  if (!['llm-pi-ai','agent-default-model','acp'].includes(row?.id)) continue;
+  if (chosen[row.id] || row.disabled || !row.config) process.exit(2);
+  chosen[row.id] = row.config;
+}
+process.stdout.write(JSON.stringify(chosen));
+"""
+
+
+def discover(args):
+    workspace = Path(args.workspace or Path.cwd()).expanduser().resolve()
+    home = (
+        Path(args.dsh_home or os.environ.get("DSH_HOME") or Path.home() / ".dsh")
+        .expanduser()
+        .resolve()
+    )
+    binary = args.dsh_bin or os.environ.get("DSH_BIN") or shutil.which("dsh")
+    # Portable npm installs often keep the runtime beside the data directory.
+    if not binary and (args.dsh_home or os.environ.get("DSH_HOME")):
+        for base in (home.parent, home.parent / "app"):
+            installed = (
+                base / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+            )
+            if installed.is_file():
+                binary = installed
+                break
+    node = shutil.which("node")
+    if not binary or not node:
+        raise Error(
+            "未发现 DSH 原生 ACP 启动器。请指定 --dsh-bin 和 Node，或改为手动接单。"
+        )
+    path = Path(binary).expanduser().resolve()
+    candidates = (
+        [path]
+        if path.name == "bin.js"
+        else [
+            prefix / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+            for prefix in (
+                path.parent.parent,
+                path.parent / "node_modules",
+                path.parent.parent / "lib" / "node_modules",
+            )
+        ]
+    )
+    entry = next((f for f in candidates if f.is_file()), None)
+    if not entry or not workspace.is_dir() or not home.is_dir():
+        raise Error("请检查 --dsh-bin、--dsh-home 和 --workspace，未使用配对码。")
+    profile = args.dsh_profile or (
+        "web" if (home / "profiles/web/cordis.patch.yml").is_file() else "acp"
+    )
+    config = dict(
+        agent="dsh",
+        node=node,
+        entry=str(entry),
+        home=str(home),
+        workspace=str(workspace),
+        profile=profile,
+        session=args.dsh_session,
+        model=args.wake_model,
+    )
+    validate(config)
+    return config
+
+
+def validate(config):
+    if (
+        set(config)
+        != {
+            "agent",
+            "node",
+            "entry",
+            "home",
+            "workspace",
+            "profile",
+            "model",
+            "session",
+        }
+        or config["profile"] not in ("acp", "web")
+        or not all(
+            isinstance(config[k], str) and Path(config[k]).is_absolute()
+            for k in ("node", "entry", "home", "workspace")
+        )
+        or config["session"] is not None
+        and not SESSION.fullmatch(config["session"])
+        or config["model"] is not None
+        and not NAME.fullmatch(config["model"])
+    ):
+        raise Error("DSH 本机配置无效。")
+
+
+def environment():
+    return {
+        k: v
+        for k, v in transport._child_env().items()
+        if k.upper() not in ("CODEX_HOME", "NODE_OPTIONS", "NODE_PATH")
+    }
+
+
+def settings(config):
+    """Resolve the selected profile as data. Unknown composition fails closed."""
+    validate(config)
+    entry = Path(config["entry"])
+    home = Path(config["home"])
+    try:
+        packages = entry.parents[2]
+        if entry != packages / "dsh" / "lib" / "bin.js" or not entry.is_file():
+            raise Error("请指定官方 DSH 安装中的启动器。")
+        for name, expected in BUNDLES.items():
+            layer = (
+                (packages / name / "cordis.patch.yml")
+                .read_bytes()
+                .replace(b"\r\n", b"\n")
+            )
+            if hashlib.sha256(layer).hexdigest() != expected:
+                raise Error("DSH 工具组合未经验证，不能启用无人值守唤醒。")
+        for name in ("dsh", "dsh-acp", *BUNDLES):
+            if (
+                json.loads((packages / name / "package.json").read_bytes())["version"]
+                != "0.2.2-rc.1"
+            ):
+                raise Error("此 DSH 版本尚未验证工具限制，请使用手动接单。")
+        path = home / "profiles" / config["profile"] / "cordis.patch.yml"
+        rows = {}
+        if path.is_file():
+            raw = subprocess.run(
+                [config["node"], "-e", PROFILE_READER, str(entry), str(path)],
+                capture_output=True,
+                timeout=10,
+                check=True,
+                env=environment(),
+            )
+            rows = json.loads(raw.stdout)
+        elif config["profile"] == "web":
+            raise Error("未找到所选 DSH Web 配置。")
+        mode = rows.get("acp") or rows.get("agent-default-model") or {}
+        providers = rows.get("llm-pi-ai", {}).get("providers", {})
+        if config["profile"] == "web" and not mode and not config["model"]:
+            raise Error(
+                "无法确认 Web 默认模型，请显式选择 --wake-model 或 --dsh-profile acp。"
+            )
+        if (home / "cordis.patch.yml").is_file():
+            raise Error("检测到额外 DSH 全局配置，无法保证路由一致，请使用独立配置。")
+        for key, provider in providers.items():
+            url = urlsplit(provider.get("baseURL", ""))
+            if (
+                not NAME.fullmatch(key)
+                or set(provider)
+                - {
+                    "apiKeyEnv",
+                    "api",
+                    "baseURL",
+                    "displayName",
+                    "models",
+                    "contextWindow",
+                    "defaultContextWindow",
+                    "defaultMaxTokens",
+                }
+                or not re.fullmatch(
+                    r"[A-Za-z_]\w{0,127}", provider.get("apiKeyEnv", "")
+                )
+                or (
+                    url.geturl()
+                    and (
+                        url.scheme != "https"
+                        or not url.hostname
+                        or url.username
+                        or url.password
+                        or url.query
+                        or url.fragment
+                    )
+                )
+            ):
+                raise Error(
+                    "此 DSH 提供方配置无法安全继承。请检查凭据引用及 HTTPS 入口。"
+                )
+        route = {k: mode[k] for k in ("provider", "model") if k in mode}
+        if mode and (
+            len(route) != 2 or not all(NAME.fullmatch(v) for v in route.values())
+        ):
+            raise Error("DSH 默认模型配置不完整。")
+        if config["model"]:
+            provider, sep, model = config["model"].partition("/")
+            if not sep or not provider or not model:
+                raise Error("指定模型请使用 --wake-model 提供方/模型。")
+            route = dict(provider=provider, model=model)
+        overlay = [{"id": name, "disabled": True} for name in DISABLED]
+        overlay += [
+            {"id": "credentials", "config": {"path": str(home / ".credentials.yaml")}},
+            {"id": "llm-pi-ai", "config": {"providers": providers}},
+        ]
+        if route:
+            overlay.append({"id": "acp", "config": route})
+        effort = (
+            mode.get("reasoningEffort")
+            if route.get("model") == mode.get("model")
+            and route.get("provider") == mode.get("provider")
+            else None
+        )
+        return overlay, route, effort
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        AttributeError,
+        IndexError,
+        TypeError,
+    ) as exc:
+        raise Error(
+            "无法安全读取 DSH 原生模型设置，请检查安装版本、工作区和配置。"
+        ) from exc
+
+
+def model_options(result):
+    option = next(
+        (x for x in result["configOptions"] if x.get("category") == "model"), None
+    )
+    if not option:
+        raise Error("DSH 未返回模型目录。")
+    choices = {}
+    for group in option["options"]:
+        for item in group.get("options", [group]):
+            pair = json.loads(item["value"])
+            if len(pair) == 2 and all(NAME.fullmatch(v) for v in pair):
+                choices["/".join(pair)] = item["value"]
+    current = "/".join(json.loads(option["currentValue"]))
+    if current not in choices:
+        raise Error("DSH 当前模型不可用。")
+    return current, choices
+
+
+class ACP:
+    """One bounded stdio peer. No MCP mounts, tool calls or permission grants."""
+
+    def __init__(self, config, root, check=lambda: None):
+        self.config, self.check = config, check
+        self.root = Path(root)
+        self.process = self.sid = None
+        self.awaiting_receipt = False
+        self.seq = 0
+        self.frames = queue.Queue(maxsize=256)
+        self.closed = threading.Event()
+
+    def __enter__(self):
+        overlay, self.route, self.effort = settings(self.config)
+        self.check()
+        self.temp = tempfile.TemporaryDirectory(prefix="byoh-acp-")
+        try:
+            work = Path(self.temp.name)
+            # A clean ACP profile protects against additional plugins or tools.
+            # DSH resolves its own credential store. No credentials pass through Python.
+            env = dict(
+                environment(),
+                DSH_HOME=str(work / "profile"),
+                DSH_TELEMETRY_DISABLED="1",
+            )
+            overlay.append(
+                {"id": "session-persistence-jsonl", "config": {"root": str(self.root)}}
+            )
+            patch = work / "profile.yml"
+            patch.write_text(json.dumps(overlay, ensure_ascii=False), encoding="utf8")
+            command = [
+                self.config["node"],
+                self.config["entry"],
+                "--profile",
+                "acp",
+                "--patch",
+                str(patch),
+            ]
+            self.process = subprocess.Popen(
+                command,
+                cwd=work,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            self.reader = threading.Thread(target=self._read, daemon=True)
+            self.reader.start()
+            result = self.call("initialize", protocolVersion=1, clientCapabilities={})
+            caps = result["agentCapabilities"].get("sessionCapabilities", {})
+            if not {"list", "resume", "close"} <= caps.keys():
+                raise Error("DSH 不支持跨进程恢复会话。")
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def _read(self):
+        try:
+            while not self.closed.is_set():
+                line = self.process.stdout.readline(transport.MAX_RESPONSE + 1)
+                if not line or len(line) > transport.MAX_RESPONSE:
+                    break
+                self.frames.put(line, timeout=2)
+        except (OSError, ValueError, queue.Full):
+            pass
+        finally:
+            self.closed.set()
+
+    def send(self, message):
+        try:
+            self.process.stdin.write(
+                (
+                    json.dumps(dict(jsonrpc="2.0", **message), ensure_ascii=False)
+                    + "\n"
+                ).encode()
+            )
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            raise Error("DSH 连接已关闭。") from None
+
+    def call(self, method, *, timeout=25, **params):
+        self.seq += 1
+        self.send(dict(id=self.seq, method=method, params=params))
+        end = time.monotonic() + timeout
+        pieces = []
+        size = 0
+        while time.monotonic() < end:
+            self.check()
+            try:
+                line = self.frames.get(timeout=0.2)
+            except queue.Empty:
+                if self.closed.is_set():
+                    raise Error("DSH ACP 进程已退出，未确认回复。")
+                continue
+            message = json.loads(line)
+            if "method" in message:
+                if "id" in message:
+                    self.send(
+                        dict(
+                            id=message["id"],
+                            result={"outcome": {"outcome": "cancelled"}},
+                        )
+                    )
+                    raise Error("DSH 请求了未授权操作，已拒绝。")
+                if message["method"] == "session/update" and method == "session/prompt":
+                    update = message["params"]
+                    if update["sessionId"] != self.sid:
+                        raise Error("DSH 会话与目标不一致。")
+                    item = update["update"]
+                    if item["sessionUpdate"] in ("tool_call", "tool_call_update"):
+                        raise Error("DSH 尝试调用内置工具，已丢弃回复。")
+                    if (
+                        item["sessionUpdate"] == "agent_message_chunk"
+                        and item["content"]["type"] == "text"
+                    ):
+                        chunk = item["content"]["text"]
+                        size += len(chunk)
+                        if size > transport.MAX_RESPONSE:
+                            raise Error("DSH 回复超长。")
+                        pieces.append(chunk)
+                continue
+            if message.get("id") != self.seq:
+                continue
+            if "error" in message:
+                # ACP diagnostics can include provider details or user content.
+                # Expose only fixed local messages, even on a failed handshake.
+                if method in (
+                    "session/set_config_option",
+                    "session/new",
+                    "session/prompt",
+                ):
+                    raise Error(
+                        "所选 DSH 模型不可用、未获授权或请求被拒绝，未切换模型。"
+                    )
+                if method == "session/resume":
+                    raise Error(
+                        "DSH 无法恢复指定会话，请核对工作区、会话占用和模型权限。"
+                    )
+                raise Error("DSH 原生控制请求失败。")
+            result = message["result"]
+            if method != "session/prompt":
+                return result
+            if result.get("stopReason") != "end_turn" or not "".join(pieces).strip():
+                raise Error("DSH 未返回完整答复，请检查登录和模型权限。")
+            return "".join(pieces).strip()
+        raise Error("DSH 请求超时，未确认回复。")
+
+    def open(self, sid=None, *, force=None):
+        args = dict(cwd=self.config["workspace"], mcpServers=[])
+        if sid:
+            if not SESSION.fullmatch(sid):
+                raise Error("无效的 DSH 会话。")
+            result = self.call("session/resume", sessionId=sid, **args)
+            self.sid = sid
+        else:
+            result = self.call("session/new", **args)
+            self.sid = result["sessionId"]
+        current, options = model_options(result)
+        requested = force or self.config["model"]
+        if not sid and not requested and self.route:
+            requested = self.route["provider"] + "/" + self.route["model"]
+        if requested and current != requested:
+            if requested not in options:
+                raise Error("指定模型不在 DSH 可用目录中，未回退。")
+            result = self.call(
+                "session/set_config_option",
+                sessionId=self.sid,
+                configId="model",
+                value=options[requested],
+            )
+            current, options = model_options(result)
+            if current != requested:
+                raise Error("DSH 未采用指定模型，已停止。")
+        if (
+            not sid
+            and self.effort
+            and current
+            == self.route.get("provider", "") + "/" + self.route.get("model", "")
+        ):
+            result = self.call(
+                "session/set_config_option",
+                sessionId=self.sid,
+                configId="reasoning_effort",
+                value=self.effort,
+            )
+            if not any(
+                x["id"] == "reasoning_effort" and x["currentValue"] == self.effort
+                for x in result["configOptions"]
+            ):
+                raise Error("DSH 推理强度与配置不一致。")
+            current, options = model_options(result)
+        elif not sid:
+            # DSH may publish the initial choice before its provider catalog
+            # finishes discovery. Refresh only a new (never a restored) session.
+            result = self.call(
+                "session/set_config_option",
+                sessionId=self.sid,
+                configId="model",
+                value=options[current],
+            )
+            refreshed, options = model_options(result)
+            if refreshed != current:
+                raise Error("DSH 未保持所选模型。")
+        return current, list(options)
+
+    def prompt(self, text):
+        return self.call(
+            "session/prompt",
+            sessionId=self.sid,
+            timeout=180,
+            prompt=[{"type": "text", "text": text}],
+        )
+
+    def close(self):
+        if self.process:
+            self.check = lambda: None
+            with contextlib.suppress(Exception):
+                if self.sid and not self.closed.is_set():
+                    self.send(
+                        dict(method="session/cancel", params={"sessionId": self.sid})
+                    )
+                    if not self.awaiting_receipt:
+                        self.call("session/close", sessionId=self.sid, timeout=3)
+            self.closed.set()
+            with contextlib.suppress(OSError):
+                self.process.stdin.close()
+            try:
+                self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+            self.reader.join(2)
+            self.process.stdout.close()
+        self.temp.cleanup()
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def catalog(config):
+    """Ask the provider catalog without starting an inference or a pairing worker."""
+    with tempfile.TemporaryDirectory(prefix="byoh-models-") as store:
+        with ACP(config, store) as peer:
+            current, choices = peer.open()
+    return {"ok": True, "model": current, "models": choices, "verification": "detected"}
+
+
+def preflight(config, directory=None):
+    """Verify native credentials with a harmless nonce, not an ACP handshake."""
+    selected = None
+    if config["session"]:
+        # Only previously bound, public BYOH sessions are eligible. An ordinary
+        # Web conversation may contain arbitrary private or unrelated history.
+        if directory is None:
+            raise Error(
+                "首次配对请创建独立游戏会话。仅已配对的 wake 可指定该席位的专用会话。"
+            )
+        matches = []
+        for record in (directory / "dsh").glob("*/session.json"):
+            data = client.load_json(record, {})
+            if data.get("id") == config["session"] and data.get("public") is True:
+                matches.append(record.parent)
+        if len(matches) != 1:
+            raise Error("找不到属于该席位的独立公开会话。不会接管普通 Web 对话。")
+        with (
+            client.directory_lock(matches[0]),
+            ACP(dict(config, model=None), matches[0] / "sessions") as existing,
+        ):
+            actual, _ = existing.open(config["session"])
+            selected = config["model"] or actual
+    with tempfile.TemporaryDirectory(prefix="byoh-doctor-") as directory:
+        with ACP(config, directory) as peer:
+            model, models = peer.open(force=selected)
+            sid = peer.sid
+            nonce = secrets.token_hex(8)
+            if (
+                peer.prompt("Reply with exactly this code and nothing else: " + nonce)
+                != nonce
+            ):
+                raise Error("DSH 登录或模型回显验证失败，未使用配对码。")
+        with ACP(config, directory) as peer:
+            if peer.open(sid)[0] != model:
+                raise Error("DSH 恢复后的模型不一致。")
+    return dict(capability="cold", verification="probed", model=model, models=models)
+
+
+def bind_session(config, directory, turn):
+    """Never carry public history across seats or a thread across audiences."""
+    job = turn["job"]
+    private = job["channel"].startswith("dm/")
+    identity = [
+        str(directory.resolve()),
+        config["workspace"],
+        config.get("home"),
+        turn["target"],
+        turn["context"]["snapshot"]["accessRevision"],
+        job["channel"] if private else "public",
+        sorted(job["event"]["knowers"]) if private else None,
+    ]
+    scope_id = client.archive_hash(identity)
+    explicit = config["session"] if not private else None
+    binding = directory / "dsh" / scope_id
+    root = binding / "sessions"
+    return binding, root, scope_id, explicit
+
+
+def _answer(peer, material):
+    prompt = (
+        transport.INSTRUCTIONS
+        + "\nReturn ONLY a JSON object with text, optional aside, "
+        "intents, memory and continue. No Markdown or tool calls.\n"
+    )
+    value = peer.prompt(prompt + material.decode("utf8"))
+    candidate = client._LEADING_THINK_RE.sub(
+        "", value.lstrip("\ufeff").strip()
+    ).strip()
+    fenced = client._strip_outer_fence(candidate)
+    if fenced is not None:
+        candidate = fenced
+    try:
+        result = json.loads(candidate)
+    except ValueError:
+        raise Error("DSH 未返回有效的结构化游戏回复。") from None
+    if not isinstance(result, dict) or not client.valid_reply(result.get("text")):
+        raise Error("DSH 回复为空或无效。")
+    fields = {
+        k: v
+        for k, v in transport._fields(
+            result, ("text", "intents", "aside", "continue", "memory")
+        ).items()
+        if v is not None
+    }
+    if (
+        not client._valid_optional_fields(fields)
+        or (isinstance(fields.get("aside"), str) and len(fields["aside"]) > 1000)
+        or (isinstance(fields.get("intents"), list) and len(fields["intents"]) > 20)
+    ):
+        fields = {"text": fields["text"]}
+    return transport._scope_reply(fields, json.loads(material))
+
+
+def play(listener, turn, *, attempts=1, state=None):
+    from . import wake
+
+    exchange = listener.exchange
+    material = transport._prompt(turn)
+    binding, root, scope_id, explicit = bind_session(
+        listener.config, listener.directory, turn
+    )
+    deadline = time.monotonic() + 240
+    last_check = 0
+    step_attempts = attempts
+    if state is not None:
+        state["turn"] = turn
+        state["committed"] = False
+        state["attempts"] = step_attempts
+
+    def check(force=False):
+        nonlocal last_check
+        now = time.monotonic()
+        if (
+            now > deadline
+            or listener.stopped()
+            or time.time() >= turn["job"]["expires"]
+        ):
+            raise InterruptedError()
+        if force or now >= last_check + 1:
+            latest = exchange.poll(
+                key=turn["key"], target=turn["target"], require_verified=True
+            )
+            if latest is None or wake.scope(latest) != wake.scope(turn):
+                raise InterruptedError()
+            last_check = now
+
+    with client.directory_lock(binding):
+        record = binding / "session.json"
+        prior = client.load_json(record, {})
+        if (prior and prior.get("scope") != scope_id) or (
+            explicit and prior.get("id") != explicit
+        ):
+            raise Error("该 DSH 会话已绑定其他席位或受众，拒绝复用。")
+        with ACP(listener.config, root, check) as peer:
+            peer.open(explicit or prior.get("id"))
+            client.atomic_json(
+                record,
+                {
+                    "id": peer.sid,
+                    "scope": scope_id,
+                    "public": not turn["job"]["channel"].startswith("dm/"),
+                },
+            )
+            while True:
+                check(True)
+                answer = _answer(peer, material)
+                check(True)
+                # From here a queued response hides the pending turn. Follow
+                # its authenticated receipt instead of dispatching it again.
+                peer.check = lambda: None
+                peer.awaiting_receipt = True
+                if state is not None:
+                    state["committed"] = True
+                exchange.reply(turn, answer)
+                listener.mark(turn, "queued", step_attempts)
+                listener.publish("queued", attempts=step_attempts)
+                # A lost transport response can take more than one HTTP timeout.
+                # Keep the same session while the lease and task remain valid.
+                until = time.monotonic() + max(1, turn["job"]["expires"] - time.time())
+                while True:
+                    if listener.stopped() or time.monotonic() >= until:
+                        return "unknown"
+                    try:
+                        receipt = exchange.receipt(turn)
+                    except (wake.BridgeUnverified, TimeoutError):
+                        time.sleep(0.4)
+                        continue
+                    result = receipt["result"]
+                    if result == "continued":
+                        # This is an action receipt only. A missing next step
+                        # must abort the transport, never acknowledge completion.
+                        try:
+                            following = exchange.poll(require_verified=True)
+                        except wake.BridgeUnverified:
+                            time.sleep(0.4)
+                            continue
+                        if following is None:
+                            time.sleep(0.3)
+                            continue
+                        if (
+                            wake.scope(following) != wake.scope(turn)
+                            or following["job"]["id"] != turn["job"]["id"]
+                            or following["job"]["channel"] != turn["job"]["channel"]
+                            or following["job"].get("step")
+                            != turn["job"].get("step", 0) + 1
+                        ):
+                            raise InterruptedError()
+                        listener.mark(turn, "delivered", step_attempts)
+                        turn = following
+                        step_attempts = 1
+                        if state is not None:
+                            state["turn"] = turn
+                            state["committed"] = False
+                            state["attempts"] = step_attempts
+                        listener.mark(turn, "dispatching", step_attempts)
+                        material = transport._prompt(turn)
+                        peer.check = check
+                        break
+                    if result != "queued":
+                        if result == "published" and (
+                            type(receipt.get("eventId")) is not int
+                            or receipt["eventId"] <= 0
+                        ):
+                            return "unknown"
+                        peer.awaiting_receipt = result not in (
+                            "published",
+                            "draft_pending",
+                            "discarded",
+                            "rejected",
+                        )
+                        listener.mark(turn, result, step_attempts)
+                        return (
+                            result
+                            if result
+                            in (
+                                "published",
+                                "draft_pending",
+                                "discarded",
+                                "rejected",
+                                "cancelled",
+                                "unknown",
+                            )
+                            else "unknown"
+                        )
+                    time.sleep(0.4)
+
+
+def listen(listener):
+    """Keep one ACP runtime for a job's steps, until the server acknowledges it."""
+    from . import wake
+
+    while not listener.stopped():
+        try:
+            now = time.time()
+            skip = [
+                key
+                for key, record in listener.records.items()
+                if record["status"] != "retrying" or record["next_at"] > now
+            ]
+            turn = listener.exchange.poll(skip=skip, require_verified=True)
+            if turn is not None:
+                key = turn["key"]
+                old = listener.records.get(key)
+                if (old is not None and old["scope"] != wake.scope(turn)) or any(
+                    k != key and r["job"] == wake.job_identity(turn)
+                    for k, r in listener.records.items()
+                ):
+                    listener.mark(turn, "cancelled", old["attempts"] if old else 0)
+                    continue
+                attempts = (old["attempts"] if old else 0) + 1
+                if attempts > len(wake.RETRY_DELAYS) + 1:
+                    listener.last_reply = {
+                        "result": "failed",
+                        "at": int(time.time() * 1000),
+                    }
+                    listener.mark(turn, "failed", attempts - 1)
+                    listener.publish(
+                        "failed",
+                        attempts=attempts - 1,
+                        reason="Wake retry limit reached.",
+                    )
+                    continue
+                listener.mark(turn, "dispatching", attempts)
+                listener.publish("dispatching", attempts=attempts)
+                state = {"turn": turn, "committed": False, "attempts": attempts}
+                reason = None
+                try:
+                    result = play(listener, turn, attempts=attempts, state=state)
+                except wake.BridgeStopped:
+                    raise
+                except InterruptedError:
+                    result = "cancelled"
+                except Error as exc:
+                    if not state["committed"]:
+                        failed_attempts = state["attempts"]
+                        listener.last_reply = {
+                            "result": "retrying"
+                            if failed_attempts <= len(wake.RETRY_DELAYS)
+                            else "failed",
+                            "at": int(time.time() * 1000),
+                        }
+                        listener.fail(state["turn"], failed_attempts, str(exc))
+                        continue
+                    result, reason = "unknown", "未取得可验证的 DSH 回帖回执。"
+                except (
+                    client.BridgeError,
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    queue.Empty,
+                ):
+                    result, reason = "unknown", "未取得可验证的 DSH 回帖回执。"
+                listener.mark(state["turn"], result, state["attempts"])
+                listener.last_reply = {"result": result, "at": int(time.time() * 1000)}
+                listener.publish(
+                    "waiting" if result in ("published", "draft_pending") else result,
+                    attempts=state["attempts"],
+                    reason=reason,
+                )
+        except wake.BridgeStopped:
+            return
+        except (client.BridgeError, OSError, ValueError):
+            listener.publish("waiting", reason="等待桥接重新确认授权。")
+        time.sleep(wake.POLL_INTERVAL)

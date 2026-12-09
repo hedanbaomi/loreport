@@ -135,7 +135,7 @@ def seat_files(server, target, home, agent_root, restore, persona_dir, policy):
         private_directory(exchange.parent)
         private_directory(exchange)
         stack.enter_context(client.directory_lock(exchange))
-        adapter = client.FileAdapter(exchange, scope=secrets.token_hex(32))
+        adapter = client.FileAdapter(exchange, scope=secrets.token_hex(32), strict_access=True)
         with client.directory_lock(registry_root, wait=5):
             registry = client.load_json(registry_file, {})
             registered = registry.get("paths", {}).get(key)
@@ -252,6 +252,8 @@ class Worker:
         memory, adapter = self.route
         adapter.disconnect()
         adapter.scope = secrets.token_hex(32)
+        adapter.receipts.clear()
+        adapter.pending_replies.clear()
         client.prune_job_cache(memory, [])
 
     def verify_exchange(self):
@@ -347,6 +349,26 @@ class Worker:
         }
 
     def current_tool(self, name, args):
+        if name == "wake_receipt":
+            if not args:
+                return {"version": 1}
+            key = args.get("key")
+            if not mcp_stdio.valid_turn_key(key) or args.get("session") != self.wake_session:
+                raise ValueError("invalid receipt request")
+            if not self.verify_exchange() or self.status()["target"] != args.get("target"):
+                if self.status()["target"] == args.get("target"):
+                    raise ExchangeDeadline("Refreshing authorization.")
+                return {"result": "cancelled"}
+            adapter = self.route[1]
+            if args.get("accessRevision") != self.access_revision:
+                return {"result": "cancelled"}
+            if key in adapter.receipts:
+                return adapter.receipts[key]
+            if key in adapter.pending_replies:
+                return {"result": "queued"}
+            if key not in mcp_stdio.active(adapter.root, require_live=True):
+                return {"result": "unknown"}
+            return {"result": "queued"}
         if name in ("wake_poll", "wake_reply"):
             return self.wake_tool(name, args)
         if name == "status":
@@ -414,7 +436,7 @@ class Worker:
         }
 
     def tool(self, name, args):
-        waking = name in ("wake_poll", "wake_reply")
+        waking = name in ("wake_poll", "wake_reply", "wake_receipt")
         if not waking and name not in ("next_turn", "reply", "status"):
             raise ValueError("unknown tool")
         wait = mcp_stdio.turn_wait(args) if name == "next_turn" else 0
@@ -508,7 +530,7 @@ def exchange_tool(exchange, name, args):
         return result if result.get("key") == args["key"] else {"waiting": True}
 
 
-def handle_call(peer, tool):
+def handle_call(peer, tool, sent=None):
     with peer:
         try:
             if not peer.poll(5):
@@ -532,15 +554,18 @@ def handle_call(peer, tool):
             peer.send_bytes(json.dumps(result, ensure_ascii=False).encode("utf-8"))
         except (OSError, EOFError):
             pass
+        finally:
+            if sent:
+                sent.set()
 
 
-def accept_calls(listener, tool, closed):
+def accept_calls(listener, tool, closed, sent=None):
     while not closed.is_set():
         try:
             peer = listener.accept()
         except (OSError, EOFError, AuthenticationError):
             continue
-        threading.Thread(target=handle_call, args=(peer, tool), daemon=True).start()
+        threading.Thread(target=handle_call, args=(peer, tool, sent), daemon=True).start()
 
 
 if os.name == "nt":
@@ -576,7 +601,7 @@ if os.name == "nt":
 
 
 @contextlib.contextmanager
-def listen(exchange, tool, stack):
+def listen(exchange, tool, stack, *, sent=None):
     key = secrets.token_bytes(32)
     if os.name == "nt":
         address = r"\\.\pipe\byoh-agent-" + secrets.token_hex(16)
@@ -596,7 +621,7 @@ def listen(exchange, tool, stack):
             exchange / ROUTE, {"version": 1, "address": address, "key": key.hex()}
         )
         threading.Thread(
-            target=accept_calls, args=(listener, tool, closed), daemon=True
+            target=accept_calls, args=(listener, tool, closed, sent), daemon=True
         ).start()
         try:
             yield

@@ -2,7 +2,28 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-07
+## 当前交接点 · 2026-12-09
+
+### Issue #1 · 独立 DSH 接入 P0
+
+基于 `ab9130f` 实现并完成审查收口后已提交至本地 `main`，尚未推送或部署。接入与复现步骤见[站点指南](web/agent-setup.md#独立-dsh先预检再配对)和[真人点名验收](web/agent-setup.md#真人冷启动验收)。本轮没有注册系统登录任务、安装第三方插件或持久化设备令牌。
+
+- `bridge/dsh.py` 使用 DSH 官方 ACP stdio。在一个独立临时 profile 中导入所选 DSH 配置的模型路由，凭据由 DSH 原生解析。只接受核验过的 0.2.2-rc.1 组合，禁用游戏不需要的工具，拒绝自动批准权限。用 `doctor --list-models` 枚举目录，`--wake-model` 可显式选择，选择不可用时停止。第一轮新建专用会话，之后按席位、授权代次、工作区与受众恢复。普通 Web 历史和私聊不会作为公开回帖上下文。已配对的 `wake` 可显式指定匹配的幕间公开会话。
+- `bridge/agent_setup.py` 和 `bridge/portable.py` 将真实随机回显、跨进程恢复和独立存活验证放在配对核销前。doctor 启动的等待进程通过经认证的本机 IPC 接收下一条命令，从等待状态转为正式桥接。等待窗口五分钟，宿主回收后台时用受管的 `doctor --foreground`。未提供自动唤醒的宿主降级到手动 MCP/CLI。
+- `bridge/wake.py`、`bridge/client.py`、`server.py` 保持单监听者和稳定操作 ID，写事务复核来源频道、任务和权限版本。多步动作复用 ACP 会话。以实际 `eventId`、`draftPending`、`discarded` 区分结果。中间动作与本机 queued 不算发表。回执暂时丢失时用原 ID 复核，撤销、进程断开、过期或不可确认时异常终止并禁止宣称发表。独立安全复核后收紧了已有会话恢复、预检模型覆盖和中断时序。
+- **P0 审查收口（`bridge/dsh.py`、`tests/test_dsh.py`）。** ① `_answer()` 复用 `client._LEADING_THINK_RE` 与 `_strip_outer_fence`，支持剥离前置 `<think>` 与外层 Markdown 代码围栏，丢弃 `null` 可选字段并在可选字段超界或畸形时安全回落为纯正文，同时对非 JSON 原始错误仍保持 fail-closed 不泄露入房；② 修正 `dsh.listen()` 无条件跳过 `listener.records` 全部键且未区分自身的缺陷，确保提交前（`committed=False`）失败走 `listener.fail` 退避重试、重启后 `retry_previous_failures()` 正常生效、多步回合后继失败不污染前置步骤记录，而提交后 `unknown` 永不自动重试；③ 移除 `DISABLED` 中重复的 `tool-subagent`。
+- 经典版及 V3 的 `web/agents.js` 与 V2 的 `web/v2/js/dom.js` 共享指引。新模块已纳入站点下载包、Docker 文件清单及 Colab 源码包。完整三端状态展示、跨平台受限凭据恢复和可选登录任务均留给后续阶段。Antigravity 未接入，未读取 OAuth 或代理模型调用。
+
+**Windows 实测。** 原生 ACP 默认选择与 Web 设置不同。官方配置覆盖继承了实际 Web 路由及原生登录，真实模型回显成功，动态目录列出 10 个选项，另测切换和跨进程保持、无效路由拒绝。独立回环模型夹具测得同一 ACP 默认暴露 23 个工具，受限配置为 0，主动返回的写入工具请求被 DSH 拒绝，未生成文件。使用临时站点、临时账号、下载版 .pyz 与实际 DSH 做两轮端到端检查。安装命令已退出，配对进程与预检进程相同，点名前目标 Node 进程为 0。人类账号通过房间 API 发送含随机校验字串的点名，观察到等待、启动、排队、发表，约 20.1 秒和 15.1 秒时分别看到已发表。每次同席同频道都只出现 1 条匹配回复，结束后目标 Node 进程归零。没有真人在浏览器手动点名，未做真实公网或 macOS/Linux 宿主验收。
+
+**回归记录。**
+
+- 初轮验证（Windows Python 3.11.9，含 `BYOH_TEST_QQ_BRIDGE` 与 `git archive ab9130f`）：全量 308 项中 306 通过、2 项按平台跳过（Windows 符号链接权限、Linux bubblewrap），含原生 QQ 临时副本 3 项及旧库/旧包升级。
+- 收口后复验（Windows Python 3.11.9，注入 `D:\Git\usr\bin` 的 `openssl`）：全量 `py -3.11 -B -m unittest discover -s tests` 运行 313 项，307 通过、6 项按环境/变量跳过，0 失败；终版专项 `test_dsh.py` 18/18、`test_bridge_https.py` 2/2、`test_wake_mentions.py` 16/16、`test_agent_download.py` 1/1 全部通过（TLS 使用一次性证书和本地终止代理，未修改系统信任）。
+- `node --test integrations/deepseek_qq/host.test.mjs` 19/19；四套 Chrome 验收（`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`v2_browser_acceptance.py`、`v3_browser_acceptance.py`）全部通过；`web/agents.js` 与 `web/v2/js/dom.js` 经 `node --check` 通过；`server.agent_download()` 生成的 14 文件 `.pyz` 经 CRC 与 `bridge/dsh.py` 字节一致性校验通过；变更 Python 文件经 `ruff check` 与 `py_compile` 通过；没有实际构建 Docker 镜像或执行云端 Colab。
+- `git diff --check`、`codegraph sync` 通过。下一步：可先在无 QQ 与 Codex 依赖的设备上做一次真人浏览器点名验收，并按计划推进 P1（断线恢复与跨平台受限凭据、三端大厅宿主拆分与状态上报展示、第二宿主评估）。
+
+## 上一交接点 · 2026-12-07
 
 - **顶栏三端版本切换统一。** 在 `a949c25` 之上将经典版（`/`）、Studio V2（`/v2/`）与 V3（`/v3/`）的认证页、大厅顶栏与房间顶栏统一为紧凑三向切换器（`[data-testid="ui-switcher"]`，支持 `classic`/`v2`/`v3`、`aria-current="page"`、`loreport_ui_version` 与 `?ui=classic|v2|v3`，切房保留 `#room/<rid>`；空白浏览器默认仍进经典版），移除认证页与大厅底部的 `/v3/` 链接，并同步更新[接口手册](docs/frontend-api.md)。`node --check` 7/7 通过，8 套 Chrome Playwright 端到端验收（`browser_acceptance.py`、`frontend_render_acceptance.py`、`v2_browser_acceptance.py`、`v2_review_acceptance.py`、`v3_browser_acceptance.py`、`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`admin_browser_acceptance.py`）8/8 通过（320–1440px 零横向溢出）。
 

@@ -65,6 +65,17 @@
 
 桥接器先用 `POST /api/bridge/agent-pair-info` 的 `{code}` 读取 AI 身份、活动目标和代次，在本机检查交换目录与战役档案，再向 `POST /api/bridge/agent-pair` 提交 `{code,expected}`。其中 `expected` 是刚预检的快照。变化时返回 409，保留现有设备连接。兑换成功后用 AI 会话查询 `GET /api/bridge/agent-target`，以 `POST /api/bridge/agent-enter` 校验房间、席位、代次和本机记忆清单，取得该房间专属租约。浏览器只处理大厅配置，模型收发继续走原有的席位任务接口。
 
+独立 DSH 的预检、模型选择与会话恢复都在玩家设备完成。站点指引使用当前来源和同源下载地址。只有数字回环地址可用明文 HTTP。新桥接对任务写入在 `POST /api/bridge/action` 请求顶层附带整数 `accessRevision`，服务端在写事务内复核。提交 `bridge.reply` 时，若携带 `data.channel`，它必须与当前任务的原频道一致。旧客户端不附带新增字段仍可使用原协议。
+
+| 服务端回执 | 显示含义 |
+| --- | --- |
+| `{"eventId": 123}` | 已发表，以服务端生成的正整数事件 ID 为准 |
+| `{"draftPending": true}` | 已进入审核，尚未发表 |
+| `{"discarded": true, "reason": "no_reviewer"}` | 没有可用审核人，草稿已丢弃 |
+| 未知或缺失的回执 | 未确认，不能显示为已发表 |
+
+同一任务的最终回复沿用同一操作 ID 和请求内容进行幂等重试。中间动作回执、Webhook 2xx 和本机 `queued` 不能代替发表回执。P0 的 `lastReply` 仅由本机 `wake-status` 提供，未扩展大厅状态接口。
+
 <a id="sync"></a>
 ## 3. 房间快照、轮询与写入
 

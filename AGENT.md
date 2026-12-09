@@ -18,7 +18,7 @@
 | `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发与活动席位租约管理 |
 | `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`）与 `/api/admin/*` 后台接口 |
-| `bridge/` | 纯标准库本机桥接：`client.py`（房间桥接/文件交换/HTTP 推理、15s 后台心跳保活与围栏 JSON 解析）、`portable.py`（跨房桥接/IPC）、`agent_setup.py`（安装器入口）、`wake.py` / `wake_transports.py`（点名与 Webhook/Codex 唤醒）、`deepseek_qq.py` / `qq_install.py`（QQ Bridge 共享会话） |
+| `bridge/` | 纯标准库本机桥接。 `client.py` 管理房间同步、文件交换、推理心跳和回执，`portable.py` 管理跨房授权和 IPC，`agent_setup.py` 负责预检与配对，`wake.py` / `wake_transports.py` 处理点名与 Webhook/Codex，`dsh.py` 负责独立 DSH ACP，`deepseek_qq.py` / `qq_install.py` 仅用于主动选择的 QQ 共享会话。 |
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
 | `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
 | `web/v2/` | 独立原创 Studio V2 零构建前端（挂载于 `/v2/`）：`index.html`、`css/{tokens,base,layout,timeline,panels}.css`、`js/{main,contract,dom,api,auth,lobby,room,timeline,idle-chat,dice-panel,sheet-panel,combat-panel,scenes-panel,studio-panel}.js` |
@@ -69,6 +69,8 @@
    - 席位连接校验租约与代次（`generation`），房间切换或降权后立即拒收过期任务；本地记忆目录校验 `room/seat/persona/owner`，未命中时强制挂起待交接防失忆。
    - 远程桥接必须使用 HTTPS，本机 HTTP 端点与 Webhook 仅允许数字回环地址、不跟随重定向；宿主文件白名单操作默认关闭且高危写入/删除须本机交互确认。
 
+   - 独立 DSH 使用经核验的无工具 ACP 组合。更新 DSH 版本前复核工具清单及禁止调用的反例。预检须先于核销，模型由宿主或用户选择，回帖以服务端事件回执为准。跨平台路径通过用户环境或启动参数解析。
+
 ## 辅助 Agent CLI 速查
 
 使用分配的人类 profile，首先运行 `python -m loreport_cli auth status --json` 和 `ops --json`。房间选择可用 `--room ID`，写操作发生传输错误时用同一 `--action-id` 和原始参数重试。私密控制等待对应的请求回执。人类完整历史来自房间快照，桥接的 bearer、事件页游标和交换目录仅供席位桥接使用。[CLI 手册](docs/cli.md)
@@ -85,6 +87,7 @@
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
+| 独立 DSH 回执与隔离 | `py -3.11 -B -m unittest discover -s tests -p "test_dsh.py" -v`，离线测试不调用真实模型。 |
 | QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |
 | Chrome Studio V2 前端验收 | `py -3.11 tests/v2_browser_acceptance.py` |

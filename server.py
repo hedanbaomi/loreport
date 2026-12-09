@@ -115,6 +115,7 @@ def agent_download():
         "bridge/portable.py",
         "bridge/wake.py",
         "bridge/wake_transports.py",
+        "bridge/dsh.py",
         "bridge/deepseek_qq.py",
         "bridge/qq_install.py",
         "bridge/client.py",
@@ -435,7 +436,13 @@ class App:
                     (j for j in self.jobs(con, state, seat) if j["id"] == job_id), None
                 )
                 rooms.allow(active, "任务已结束或不属于该席位")
+                if "accessRevision" in body:
+                    rooms.allow(type(body["accessRevision"]) is int
+                                and body["accessRevision"] == state.get("accessRevision", 0),
+                                "席位可见范围已变化")
                 if op == "bridge.reply":
+                    rooms.allow(data.get("channel", active["channel"]) == active["channel"],
+                                "回复频道与任务不一致")
                     resolution = scheduler.reply(
                         state,
                         seat,
@@ -446,7 +453,7 @@ class App:
                             con, state, actor
                         ).run(action, payload),
                     )
-                    result = {}
+                    result = {"draftPending": True} if resolution is None else {}
                     if isinstance(resolution, dict) and resolution.get("discarded"):
                         result = {"discarded": True, "reason": "no_reviewer"}
                     elif (

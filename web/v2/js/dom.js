@@ -3,6 +3,8 @@
  * All text content uses textContent/createTextNode (never raw innerHTML for data).
  */
 
+import { agentAddress, setupInstructions, wakeInstructions } from "/agents.js";
+
 export function el(tag, props = null, ...children) {
   const node = document.createElement(tag);
   if (props) {
@@ -196,10 +198,12 @@ export function openModal({ title, wide = false, buildBody, buildFooter = null, 
 }
 
 export function buildSetupInstructions(code, name = "AI") {
-  const origin = window.location.origin;
+  const { origin, supported } = agentAddress();
+  if (!supported) return "请从 HTTPS 站点打开大厅后接入。";
   const setupUrl = `${origin}/agent/setup.md`;
   return [
     `请先阅读本站点接入指南：${setupUrl}`,
+    ...(code.startsWith("a1_") ? [setupInstructions, wakeInstructions] : []),
     `目标席位 / AI 名称：${name}`,
     `一次性配对码（10 分钟内有效，仅限目标 Agent 使用）：`,
     code,
@@ -207,9 +211,11 @@ export function buildSetupInstructions(code, name = "AI") {
 }
 
 export function buildWakeInstructions(name = "AI") {
-  const origin = window.location.origin;
+  const { origin, supported } = agentAddress();
+  if (!supported) return "请从 HTTPS 站点打开大厅后配置。";
   const setupUrl = `${origin}/agent/setup.md`;
   return [
+    wakeInstructions,
     `请参照站点指南配置「点名唤醒」（复用当前已配对设备与席位，无需重新配对）：`,
     `${setupUrl}`,
     `目标 AI：${name}`,

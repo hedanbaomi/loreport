@@ -179,6 +179,33 @@ class WakeMentionTests(unittest.TestCase):
         view = self.user.api(f"/api/rooms/{self.rid}")
         self.assertEqual(len(view["game"]["rolls"]), 1)
 
+    def test_reply_checks_revision_and_channel_inside_write_transaction(self):
+        bot = self.seat("Echo", draft=True)
+        lease = self.connect(bot)
+        self.send("@Echo test")
+        state = self.user.api("/api/bridge/state", token=lease)
+        job = state["jobs"][0]["id"]
+        revision = state["view"]["accessRevision"]
+        body = {
+            "id": "job:" + job,
+            "op": "bridge.reply",
+            "accessRevision": revision + 1,
+            "data": {"job": job, "text": "acknowledged", "channel": "ic"},
+        }
+        for rev, channel in ((revision + 1, "ic"), (revision, "ooc")):
+            body["accessRevision"] = rev
+            body["data"]["channel"] = channel
+            with self.assertRaises(HTTPError) as denied:
+                self.user.api("/api/bridge/action", body, token=lease)
+            self.assertEqual(denied.exception.code, 403)
+        body["data"]["channel"] = "ic"
+        for _ in range(2):
+            self.assertEqual(
+                self.user.api("/api/bridge/action", body, token=lease),
+                {"draftPending": True},
+            )
+        self.assertEqual(len(self.user.api(f"/api/rooms/{self.rid}")["drafts"]), 1)
+
     def test_private_mentions_wait_for_review_and_outsiders_get_no_work(self):
         bot, other = self.seat("Echo", draft=True), self.seat("Other")
         lease, other_lease = self.connect(bot), self.connect(other)
