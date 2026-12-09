@@ -91,6 +91,10 @@ def _assignment(con, account):
 
 def public_agent(con, account):
     state, seat = _assignment(con, account)
+    key = _runtime_key(account, state, seat) if account["token_hash"] else None
+    runtime = getattr(con, "runtime", None)
+    report = runtime.agent_report(key) if runtime and key else None
+    reply = runtime.agent_reply(key) if runtime and key else None
     online = False
     if seat and seat["status"] not in ("standby", "offline"):
         online = rooms.recently_seen(con, state["id"], seat["id"]) and bool(
@@ -108,6 +112,9 @@ def public_agent(con, account):
         "role": seat["role"] if seat else None,
         "online": online,
         "paired": bool(account["token_hash"]),
+        "bridge": report["bridge"] if report else None,
+        "wake": report["wake"] if report else None,
+        "lastReply": {k: reply[k] for k in ("result", "at")} if reply else None,
         "pairingPending": bool(
             con.execute(
                 "SELECT 1 FROM agent_pairs WHERE agent=? AND code_hash IS NOT NULL AND expires>?",
@@ -471,8 +478,71 @@ def _target(account, state, seat):
 def bridge_target(con, account):
     state, seat = _assignment(con, account)
     return dict(
-        _identity(account), target=_target(account, state, seat) if seat else None
+        _identity(account), generation=account["generation"],
+        target=_target(account, state, seat) if seat else None
     )
+
+
+def _runtime_key(account, state, seat):
+    return (account["id"], account["generation"], account["token_hash"],
+            state["id"] if state else None, seat["id"] if seat else None,
+            state.get("accessRevision", 0) if state else None)
+
+
+def report(con, account, data):
+    if not isinstance(data, dict):
+        raise ValueError("上报必须是对象")
+    _fields(data, {"generation", "target", "bridge", "wake"})
+    if type(data["generation"]) is not int:
+        raise ValueError("代次无效")
+    target, bridge, wake = data["target"], data["bridge"], data["wake"]
+    if target is not None:
+        if not isinstance(target, dict):
+            raise ValueError("目标无效")
+        _fields(target, {"room", "seat", "accessRevision"})
+        if (not isinstance(target["room"], str) or not isinstance(target["seat"], str)
+                or type(target["accessRevision"]) is not int):
+            raise ValueError("目标无效")
+    if not isinstance(bridge, dict) or not isinstance(wake, dict):
+        raise ValueError("状态无效")
+    _fields(bridge, {"state", "recovery"})
+    _fields(wake, {"host", "capability", "verification", "state"})
+    enums = ((bridge["state"], ("ready", "waiting", "reconnecting", "stopped")),
+             (bridge["recovery"], ("memory", "secure")),
+             (wake["host"], ("dsh", "codex", "webhook", "qq", "other", "antigravity")),
+             (wake["capability"], ("cold", "session", "manual", "unavailable")),
+             (wake["verification"], ("unknown", "detected", "probed")),
+             (wake["state"], ("disabled", "waiting", "dispatching", "queued", "retrying", "failed", "stopped", "unknown")))
+    if any(not isinstance(value, str) or value not in allowed for value, allowed in enums):
+        raise ValueError("状态无效")
+    if ((wake["capability"] == "cold" and wake["host"] not in ("dsh", "codex"))
+            or (wake["verification"] == "probed" and wake["host"] != "dsh")
+            or (wake["host"] == "antigravity" and wake["capability"] not in ("manual", "unavailable"))):
+        raise ValueError("不支持该宿主能力组合")
+    state, seat = _assignment(con, account)
+    expected = ({"room": state["id"], "seat": seat["id"],
+                 "accessRevision": state.get("accessRevision", 0)} if seat else None)
+    if data["generation"] != account["generation"] or target != expected:
+        raise TargetChanged("AI 活动席位已变化，请重新查询")
+    con.runtime.save_agent_report(_runtime_key(account, state, seat), bridge, wake)
+    return {"ok": True}
+
+
+def record_reply(con, state, seat, result, *, draft=None, review=False):
+    aid = seat.get("agentId")
+    account = con.execute("SELECT * FROM agent_accounts WHERE id=?", (aid,)).fetchone()
+    runtime = getattr(con, "runtime", None)
+    if not runtime or not account or not account["token_hash"]:
+        return
+    current_state, current_seat = _assignment(con, account)
+    if not current_seat or current_state["id"] != state["id"] or current_seat["id"] != seat["id"]:
+        return
+    key = _runtime_key(account, state, seat)
+    if review:
+        previous = runtime.agent_reply(key)
+        if not previous or previous["result"] != "draft_pending" or previous["draft"] != draft:
+            return
+    runtime.save_agent_reply(key, result, draft=draft if result == "draft_pending" else None)
 
 
 def enter(con, account, data):

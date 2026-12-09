@@ -1,0 +1,499 @@
+"""Disposable zipapp, process death, authenticated recovery and manual fallback."""
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import secrets
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
+
+from bridge import client, device, login, portable, vault
+from storage import uid
+
+
+class DeviceTests(unittest.TestCase):
+    def setUp(self):
+        from test_portable_bridge import PortableBridgeTests
+
+        site = self.site = PortableBridgeTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        self.user = site.owner
+        self.agent = self.user.api(
+            "/api/agents", {"name": "Harbor", "requestId": uid()}
+        )
+        self.path = "/api/agents/" + self.agent["id"]
+        self.seat = site.owner.api(self.path + "/room", {"room": site.a})["activeSeat"]
+        self.code = self.user.api(self.path + "/pair", {"requestId": uid()})["code"]
+        self.exchange = (
+            site.home
+            / ".byoh-agents"
+            / client.archive_hash([client.Server(site.origin).origin, self.agent["id"]])
+            / "exchange"
+        )
+
+    def item(self):
+        return self.user.api("/api/agents")["agents"][0]
+
+    def cli(self, cmd, *args, success=True, stdin=""):
+        result = subprocess.run(
+            [*self.site.command, cmd, *args],
+            input=stdin,
+            cwd=self.site.root,
+            env=self.site.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=45,
+        )
+        self.assertNotIn(self.code, result.stdout + result.stderr)
+        self.assertNotIn("at1_", result.stdout + result.stderr)
+        if not success:
+            self.assertNotEqual(result.returncode, 0)
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def action(self, name, *args, **kwargs):
+        return self.cli(name, "--exchange", str(self.exchange), *args, **kwargs)
+
+    def start(self, mode="memory", resume=False, extra=()):
+        cmd = (
+            [
+                *self.site.command,
+                "resume",
+                "--foreground",
+                "--exchange",
+                str(self.exchange),
+            ]
+            if resume
+            else [
+                *self.site.command,
+                "--foreground",
+                "--server",
+                self.site.origin,
+                "--token-store",
+                mode,
+                *extra,
+            ]
+        )
+        p = self.site.process(cmd)
+        if not resume:
+            p.stdin.write(self.code + "\n")
+        p.stdin.close()
+        report = self.site.read(p)
+        self.assertNotIn(self.code, json.dumps(report))
+        self.assertEqual(report["status"], "ready")
+        self.assertEqual(report["recovery"], mode)
+        self.assertEqual(report["target"]["seat"], self.seat)
+        self.assertEqual(Path(report["exchange"]), self.exchange)
+        self.assertEqual(report["agentId"], self.agent["id"])
+        return p
+
+    def test_killed_memory_worker_cannot_resume(self):
+        proc = self.start()
+        proc.kill()
+        proc.wait(8)
+        self.action("resume", success=False)
+        self.assertFalse((self.exchange.parent / device.PROFILE).exists())
+        self.assertTrue(self.item()["paired"])
+        self.assertEqual(self.action("stop")["status"], "stopped")
+        self.assertFalse(self.action("forget")["running"])
+
+    def test_manual_antigravity_probe_no_credentials_and_actual_keyed_reply(self):
+        for flag in ("--host", "--wake-agent"):
+            info = self.cli("doctor", "--server", self.site.origin, flag, "antigravity")
+            self.assertEqual(info["capability"], "manual")
+            self.assertFalse(info["coldVerified"])
+            self.assertIn(info["nativeEntry"], ("not_found", "unverified"))
+        self.assertTrue(self.item()["pairingPending"])
+        proc = self.start(extra=("--host", "antigravity"))
+        report = self.site.eventually(lambda: self.item()["wake"])
+        self.assertEqual(
+            (report["host"], report["capability"]), ("antigravity", "manual")
+        )
+        self.user.action(
+            self.site.a, "chat.send", {"channel": "ic", "text": "@Harbor hello"}
+        )
+        turn = self.action("next-turn", "--wait", "12")
+        self.assertEqual(turn["job"]["seat"], self.seat)
+        out = self.action(
+            "reply", stdin=json.dumps({"key": turn["key"], "text": "manual success"})
+        )
+        self.assertTrue(out["queued"])
+        self.assertEqual(
+            self.site.eventually(lambda: self.item()["lastReply"])["result"],
+            "published",
+        )
+        self.assertNotIn("manual success", json.dumps(self.item()))
+        self.assertEqual(self.action("stop")["status"], "stopped")
+        proc.wait(8)
+        self.assertTrue(self.item()["paired"])
+        self.assertFalse(self.item()["online"])
+
+    def test_failed_vault_probe_precedes_redemption(self):
+        server = client.Server(self.site.origin)
+        with (
+            patch("pathlib.Path.home", return_value=self.site.home),
+            patch.object(
+                vault.Store, "probe", side_effect=client.BridgeError("locked")
+            ),
+        ):
+            with self.assertRaisesRegex(client.BridgeError, "locked"):
+                portable.run(
+                    server,
+                    self.code,
+                    None,
+                    None,
+                    self.fail,
+                    self.fail,
+                    recovery="secure",
+                )
+        self.assertTrue(self.item()["pairingPending"])
+        self.assertFalse(self.item()["paired"])
+
+    def test_probe_requires_evidence_and_status_projection_is_bounded(self):
+        worker = portable.Worker(
+            client.Server(self.site.origin),
+            {},
+            None,
+            self.site.home,
+            self.exchange.parent,
+            None,
+            None,
+        )
+        worker.wake_config = {"agent": "dsh"}
+        raw = {
+            "agent": "dsh",
+            "enabled": True,
+            "status": "queued",
+            "reason": "private",
+            "lastReply": {"text": "secret"},
+            "pid": 5566,
+        }
+        with patch("bridge.wake.status", return_value=raw):
+            self.assertEqual(device.wake_summary(worker)["verification"], "detected")
+            worker.probed = True
+            self.assertEqual(
+                device.wake_summary(worker),
+                {
+                    "host": "dsh",
+                    "state": "queued",
+                    "capability": "cold",
+                    "verification": "probed",
+                },
+            )
+            raw["agent"] = "codex"
+            self.assertEqual(device.wake_summary(worker)["verification"], "detected")
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_waiting_worker_keeps_explicit_memory_for_first_assignment_after_crash(
+        self,
+    ):
+        import sqlite3
+        from contextlib import closing
+
+        site = self.site
+        snapshot = self.user.api("/api/bridge/agent-pair-info", {"code": self.code})
+        memory = client.Memory(site.root / "restored seat")
+        memory.root.mkdir()
+        memory.initialize(snapshot["target"])
+        client.atomic_json(
+            memory.root / "campaign.json", {"notes": "restored notes", "facts": []}
+        )
+        with closing(sqlite3.connect(site.root / "site.sqlite3")) as db, db:
+            db.execute(
+                "UPDATE agent_accounts SET active_room=NULL,generation=generation+1 WHERE id=?",
+                (self.agent["id"],),
+            )
+        proc = site.process(
+            [
+                *site.command,
+                "--server",
+                site.origin,
+                "--foreground",
+                "--token-store",
+                "secure",
+                "--memory",
+                str(memory.root),
+            ]
+        )
+        proc.stdin.write(self.code + "\n")
+        proc.stdin.close()
+        self.assertEqual(site.read(proc)["status"], "waiting")
+        proc.kill()
+        proc.wait(8)
+        self.user.api(self.path + "/room", {"room": site.a})
+        restored = self.start("secure", resume=True)
+        self.assertEqual(
+            client.load_json(memory.root / "campaign.json")["notes"], "restored notes"
+        )
+        self.assertTrue((memory.root / "snapshot.json").is_file())
+        self.action("stop")
+        restored.wait(10)
+        self.action("forget")
+
+    def test_revoke_cleanup_survives_local_teardown_error(self):
+        worker = portable.Worker(
+            client.Server(self.site.origin),
+            {},
+            "fixture",
+            self.site.home,
+            self.exchange.parent,
+            None,
+            None,
+        )
+        worker.recovery = "secure"
+        with (
+            patch.object(
+                worker.server, "agent_target", side_effect=client.HTTPFailure(401)
+            ),
+            patch.object(worker, "detach", side_effect=OSError("seat offline")),
+            patch.object(device, "forget") as forget,
+        ):
+            with self.assertRaises(portable.PairingRevoked):
+                worker.refresh()
+            forget.assert_called_once_with(self.exchange.parent)
+            self.assertTrue(worker.revoked)
+            self.assertIsNone(worker.token)
+
+    def test_post_redemption_storage_failure_is_explicit_and_memory_only(self):
+        server = client.Server(self.site.origin)
+        with (
+            patch.object(Path, "home", return_value=self.site.home),
+            patch.object(vault.Store, "probe"),
+            patch.object(vault.Store, "save", side_effect=client.BridgeError("locked")),
+            patch.object(vault.Store, "delete") as delete,
+            patch.object(portable, "serve", side_effect=lambda worker, *args: worker),
+        ):
+            worker = portable.run(
+                server, self.code, None, None, self.fail, self.fail, recovery="secure"
+            )
+            delete.assert_called_once()
+        self.assertTrue(self.item()["paired"])
+        self.assertFalse(self.item()["pairingPending"])
+        self.assertEqual(worker.status()["recovery"], "memory")
+        self.assertIn("storageWarning", worker.status())
+        self.assertNotIn(worker.token, json.dumps(worker.status()))
+        self.assertFalse((worker.root / device.PROFILE).exists())
+        self.assertFalse((worker.root / "credential").exists())
+
+    def test_model_tools_cannot_control_device(self):
+        proc = self.start()
+        request = {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+        malicious = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "stop", "arguments": {}},
+        }
+        result = subprocess.run(
+            [*self.site.command, "mcp", "--exchange", str(self.exchange)],
+            input=json.dumps(request) + "\n" + json.dumps(malicious) + "\n",
+            capture_output=True,
+            env=self.site.env,
+            cwd=self.site.root,
+            text=True,
+            timeout=10,
+        )
+        self.assertTrue(json.loads(result.stdout.splitlines()[-1])["result"]["isError"])
+        self.assertEqual(self.action("status")["status"], "ready")
+        self.assertIsNone(proc.poll())
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_kill_restore_listener_stop_forget_and_memory_integrity(self):
+        proc = self.start(
+            "secure",
+            extra=(
+                "--wake-agent",
+                "webhook",
+                "--wake-url",
+                self.site.origin + "/test-wake",
+            ),
+        )
+        self.addCleanup(self.action, "forget")
+        self.site.eventually(lambda: self.item()["wake"])
+        self.assertEqual(self.item()["wake"]["host"], "webhook")
+        memories = list(self.site.home.rglob("campaign.json"))
+        self.assertEqual(len(memories), 1)
+        memo = client.load_json(memories[0])
+        memo["notes"] = "preserve-local-notes"
+        client.atomic_json(memories[0], memo)
+        proc.kill()
+        proc.wait(8)
+        token = vault.Store(self.exchange.parent).load()
+        self.assertTrue(token and token.startswith("at1_"))
+        profile = client.load_json(self.exchange.parent / device.PROFILE)
+        self.assertEqual(
+            set(profile["metadata"]),
+            {"version", "origin", "identity", "host", "wake", "memory", "personaDir"},
+        )
+        resumed = self.start("secure", resume=True)
+        self.assertTrue(self.action("wake-status")["enabled"])
+        self.action("resume", success=False)
+        self.assertEqual(client.load_json(memories[0])["notes"], "preserve-local-notes")
+        self.action("stop")
+        resumed.wait(8)
+        self.assertFalse(self.action("wake-status")["enabled"])
+        self.assertTrue(self.item()["paired"])
+        self.assertFalse(self.item()["online"])
+        self.assertTrue(vault.Store(self.exchange.parent).load() == token)
+        for path in self.site.home.rglob("*"):
+            if path.is_file():
+                self.assertFalse(
+                    any(
+                        value.encode() in path.read_bytes()
+                        for value in (token, self.code)
+                    )
+                )
+        resumed = self.start("secure", resume=True)
+        self.assertTrue(self.action("forget")["running"])
+        self.assertEqual(self.action("status")["recovery"], "memory")
+        self.assertIsNone(vault.Store(self.exchange.parent).load())
+        self.assertTrue(self.item()["online"])
+        self.assertTrue(self.item()["paired"])
+        self.action("stop")
+        resumed.wait(8)
+        self.action("resume", success=False)
+        self.assertTrue(memories[0].is_file())
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_active_and_offline_revocation_invalidates_and_cleans(self):
+        for offline in (False, True):
+            if offline:
+                self.code = self.user.api(self.path + "/pair", {"requestId": uid()})[
+                    "code"
+                ]
+            worker = self.start("secure")
+            if offline:
+                worker.kill()
+                worker.wait(8)
+            self.user.api(self.path + "/disconnect", {})
+            if offline:
+                self.action("resume", success=False)
+            else:
+                worker.wait(15)
+            self.assertFalse(self.item()["paired"])
+            self.assertIsNone(vault.Store(self.exchange.parent).load())
+            self.assertFalse((self.exchange.parent / device.PROFILE).exists())
+            self.action("resume", success=False)
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_site_disable_cleans_an_active_secure_device(self):
+        import admin
+        from storage import Database, new_password
+        from test_room import Player
+
+        worker = self.start("secure")
+        db = Database(self.site.root / "site.sqlite3")
+        password = secrets.token_urlsafe(24)
+        with db.transaction(True) as con:
+            admin._local_create(
+                con,
+                {"name": "Local operator"},
+                "Device test admin",
+                new_password(password),
+            )
+            owner = con.execute(
+                "SELECT owner FROM agent_accounts WHERE id=?", (self.agent["id"],)
+            ).fetchone()["owner"]
+        operator = Player(self.site.origin)
+        operator.api("/api/login", {"name": "Device test admin", "password": password})
+        operator.api(f"/api/admin/users/{owner}", {"disabled": True})
+        worker.wait(15)
+        self.assertIsNone(vault.Store(self.exchange.parent).load())
+        self.assertFalse((self.exchange.parent / device.PROFILE).exists())
+        self.action("resume", success=False)
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_tampered_origin_cannot_receive_saved_bearer(self):
+        worker = self.start("secure")
+        self.action("stop")
+        worker.wait(8)
+        path = self.exchange.parent / device.PROFILE
+        profile = client.load_json(path)
+        profile["metadata"]["origin"] = "https://unrelated.invalid"
+        client.atomic_json(path, profile)
+        with patch.object(client.Server, "agent_target") as send:
+            with self.assertRaisesRegex(client.BridgeError, "校验"):
+                device.read_profile(self.exchange.parent)
+            send.assert_not_called()
+        self.action("forget")
+        self.assertIsNone(vault.Store(self.exchange.parent).load())
+
+
+class LoginTests(unittest.TestCase):
+    def test_generators_only_register_user_resume_no_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            command = [
+                str(Path(tmp) / "Python App"),
+                str(Path(tmp) / "game 100% 世界.pyz"),
+                "resume",
+                "--foreground",
+                "--exchange",
+                str(Path(tmp) / "exchange"),
+            ]
+            name = "org.loreport.bridge." + secrets.token_hex(32)
+            tree = ET.fromstring(login._xml(name, command, "S-1-0-0"))
+            self.assertEqual(tree.findtext(".//{*}RunLevel"), "LeastPrivilege")
+            self.assertEqual(tree.findtext(".//{*}LogonType"), "InteractiveToken")
+            self.assertIn("resume", tree.findtext(".//{*}Arguments"))
+            with patch.object(sys, "platform", "darwin"):
+                _, content = login._user_file(name, command)
+                self.assertEqual(plistlib.loads(content)["ProgramArguments"], command)
+            with (
+                patch.object(sys, "platform", "linux"),
+                patch.dict(os.environ, XDG_CONFIG_HOME=tmp),
+            ):
+                path, content = login._user_file(name, command)
+                self.assertTrue(path.is_relative_to(Path(tmp)))
+                self.assertIn(b"100%%", content)
+                self.assertIn(b"--foreground", content)
+                self.assertFalse(path.exists())
+
+
+class ForgetTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / ("a" * 64)
+        self.root.mkdir()
+
+    def test_forget_deletes_orphaned_non_file_vault_entry_without_profile(self):
+        for platform, backend_name in (("darwin", "_Mac"), ("linux", "_Linux")):
+            with self.subTest(platform=platform):
+                backend = Mock()
+                with (
+                    patch.object(vault.sys, "platform", platform),
+                    patch.object(vault, backend_name, return_value=backend),
+                ):
+                    device.forget(self.root)
+                backend.delete.assert_called_once_with("device")
+
+    def test_forget_memory_only_ignores_unavailable_vault_backend(self):
+        with patch.object(
+            vault, "Store", side_effect=client.BridgeError("unavailable")
+        ):
+            device.forget(self.root)
+        with patch.object(vault, "Store") as store_cls:
+            store_cls.return_value.delete.side_effect = client.BridgeError("locked")
+            device.forget(self.root)
+            store_cls.return_value.delete.assert_called_once_with()
+
+    def test_forget_propagates_vault_error_and_preserves_profile_when_present(self):
+        profile = self.root / device.PROFILE
+        expected = '{"metadata": {}, "signature": "sig"}'
+        profile.write_text(expected, encoding="utf-8")
+        with patch.object(vault, "Store") as store_cls:
+            store_cls.return_value.delete.side_effect = client.BridgeError("locked")
+            with self.assertRaisesRegex(client.BridgeError, "locked"):
+                device.forget(self.root)
+            store_cls.return_value.delete.assert_called_once_with()
+        self.assertTrue(profile.is_file())
+        self.assertEqual(profile.read_text(encoding="utf-8"), expected)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from integrations import mcp_stdio
 
-from . import client
+from . import client, device
 
 CODE = re.compile(r"a1_[A-Za-z0-9_-]{43}")
 ROUTE = "portable.json"
@@ -204,6 +204,14 @@ class Worker:
         self.access_revision = None
         self.reason = "Choose an active room for this Agent in the lobby."
         self.revoked = False
+        self.generation = None
+        self.recovery = "memory"
+        self.storage_warning = None
+        self.host = "other"
+        self.probed = False
+        self.wake_config = None
+        self.connection_error = False
+        self.last_report, self.next_report = None, 0
 
     def detach(self):
         self.ready = False
@@ -222,15 +230,23 @@ class Worker:
         if self.token is None:
             return None
         try:
-            target = verified_target(
-                self.server.agent_target(self.token), self.identity
-            )
+            response = self.server.agent_target(self.token)
+            target = verified_target(response, self.identity)
+            self.generation = response.get("generation", target["generation"] if target else None)
         except client.HTTPFailure as exc:
             if exc.status != 401:
                 raise
             self.revoked = True
             self.token = None
-            self.detach()
+            # A broken seat directory or failed offline notification must not
+            # prevent deleting a credential the server has already revoked.
+            with contextlib.suppress(OSError, client.BridgeError, ValueError):
+                self.detach()
+            if self.recovery == "secure":
+                try:
+                    device.forget(self.root)
+                except (OSError, client.BridgeError):
+                    raise PairingRevoked("设备已撤销；系统凭据清理失败，请在解锁后执行 forget。") from None
             raise PairingRevoked(
                 "Agent pairing was replaced or revoked. Pair again from the lobby."
             ) from None
@@ -302,6 +318,7 @@ class Worker:
     def tick(self):
         with self.lock:
             self.ready = False
+            self.connection_error = False
             try:
                 target = self.refresh()
                 if target is None:
@@ -327,6 +344,7 @@ class Worker:
             except PairingRevoked:
                 raise
             except client.HTTPFailure as exc:
+                self.connection_error = True
                 if exc.status == 401:
                     self.reason = "The room lease expired. Checking the current selection before reconnecting."
                     self.detach()
@@ -337,11 +355,14 @@ class Worker:
             except client.DirectoryBusy:
                 self.reason = "A local bridge is already using this seat memory or exchange. Stop that bridge to resume."
             except (client.BridgeError, OSError, ValueError) as exc:
+                self.connection_error = isinstance(exc, client.TransportError)
                 self.reason = str(exc)
 
     def status(self):
         return {
             "status": "ready" if self.ready else "waiting",
+            "recovery": self.recovery,
+            **({"storageWarning": self.storage_warning} if self.storage_warning else {}),
             "target": {key: self.target[key] for key in ("room", "seat", "generation")}
             if self.target
             else None,
@@ -500,7 +521,7 @@ def ipc_connection(exchange, name, args, *, reply_timeout=90):
             result = json.loads(endpoint.recv_bytes(client.MAX_RESPONSE))
     except (OSError, EOFError, AuthenticationError, client.BridgeError):
         raise ExchangeOffline(
-            "The local Agent bridge is offline. Pair again from the lobby to restart it."
+            "The local Agent bridge is offline. Use resume for a saved device or pair again in memory mode."
         ) from None
     if "error" in result:
         if result.get("retryable") is True or result["error"] in (
@@ -678,7 +699,8 @@ def redeem(server, code, snapshot):
     return token
 
 
-def run(server, code, restore, persona_dir, ready, mcp_command):
+def run(server, code, restore, persona_dir, ready, mcp_command, *,
+        recovery="memory", host="other", wake_config=None):
     if restore:
         restore = client.Memory(restore)
         if not client.valid_identity(restore.manifest()):
@@ -721,6 +743,13 @@ def run(server, code, restore, persona_dir, ready, mcp_command):
                 {"identity": root.name, "kind": "portable"},
             )
         worker = Worker(server, identity, None, home, root, restore, persona_dir)
+        worker.recovery, worker.host, worker.wake_config = recovery, host, wake_config
+        # Only dsh_stage has completed a live nonce and cross-process restore.
+        worker.probed = bool(wake_config and wake_config["agent"] == "dsh")
+        device.validate_wake(wake_config)
+        if recovery == "secure":
+            device.vault.Store(root).probe()
+            client.require_writable_directory(root)
         worker.reason = "Completing local Agent pairing."
         stack.enter_context(listen(exchange, worker.tool, stack))
         policy = client.HostPolicy({})
@@ -734,27 +763,70 @@ def run(server, code, restore, persona_dir, ready, mcp_command):
                         )
                     )
                 worker.token = redeem(server, code, snapshot)
+                if recovery == "secure":
+                    device.remember(worker)
+                elif (root / device.PROFILE).exists():
+                    # A successful memory-only re-pair revokes the old token.
+                    try:
+                        device.forget(root)
+                    except (client.BridgeError, OSError):
+                        worker.storage_warning = "旧设备授权已失效，本机凭据清理失败，请执行 forget。"
                 worker.reason = "Choose an active room for this Agent in the lobby."
                 del code
         except client.DirectoryBusy as exc:
             raise client.BridgeError(
                 "A local bridge is already using this seat memory or exchange. Stop it and retry the same code."
             ) from exc
+        return serve(worker, stack, ready, mcp_command)
+
+
+def resume(exchange, ready, mcp_command):
+    root = device.device_root(exchange)
+    with contextlib.ExitStack() as stack:
         try:
+            stack.enter_context(client.directory_lock(root))
+            stack.enter_context(client.directory_lock(exchange))
+        except client.DirectoryBusy:
+            raise client.BridgeError("该大厅 AI 已运行，不能重复恢复。") from None
+        server, token, profile = device.read_profile(root)
+        config = profile["wake"]
+        restore = client.Memory(profile["memory"]) if profile.get("memory") else None
+        worker = Worker(server, profile["identity"], token, Path.home(), root, restore, profile.get("personaDir"))
+        worker.recovery, worker.host, worker.wake_config = "secure", profile["host"], config
+        stack.enter_context(listen(exchange, worker.tool, stack))
+        return serve(worker, stack, lambda result: ready(result, config), mcp_command)
+
+
+def serve(worker, stack, ready, mcp_command):
+    from . import wake
+
+    exchange = worker.root / "exchange"
+    control = device.Control(worker)
+    admin = worker.root / device.ADMIN
+    private_directory(admin)
+    stack.enter_context(listen(admin, control, stack, sent=control.sent))
+    stack.callback(client.remove_file, admin / ROUTE)
+    try:
+        worker.tick()
+        # A listener can briefly outlive a killed bridge. Never adopt it as the
+        # new worker's listener or interfere with a separately owned QQ peer.
+        prior = wake.status(exchange)
+        if prior.get("enabled") and prior.get("agent") != "deepseek-qq":
+            wake.stop(exchange)
+        ready(dict(worker.status(), ok=True, agentId=worker.identity["agentId"],
+                   pid=os.getpid(), exchange=str(exchange), mcp=mcp_command(exchange)))
+        device.report(worker)
+        while not control.stop.wait(POLL_INTERVAL):
             worker.tick()
-            ready(
-                dict(
-                    worker.status(),
-                    ok=True,
-                    agentId=identity["agentId"],
-                    pid=os.getpid(),
-                    exchange=str(exchange),
-                    mcp=mcp_command(exchange),
-                )
-            )
-            while True:
-                time.sleep(POLL_INTERVAL)
-                worker.tick()
-        finally:
-            with worker.lock:
-                worker.detach()
+            device.report(worker)
+    finally:
+        if control.stop.is_set():
+            control.sent.wait(2)
+        with contextlib.suppress(client.BridgeError, OSError, ValueError):
+            current = wake.status(exchange)
+            if current.get("enabled") and current.get("agent") != "deepseek-qq":
+                wake.stop(exchange)
+        with worker.lock:
+            worker.detach()
+            device.report(worker, stopped=True)
+    return 0

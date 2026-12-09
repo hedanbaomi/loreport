@@ -2,7 +2,8 @@
  * Loreport V2 — Lobby View (Campaign Rooms + Ruleset Creation + Join + My AI Agents)
  */
 
-import { api } from "./api.js";
+import { api, requestJson } from "./api.js";
+import { mountLobbyAgents } from "/agents.js";
 import {
   RULESET_LIST,
   ROLE_LABELS,
@@ -14,10 +15,7 @@ import {
   normalizeRuleset,
 } from "./contract.js";
 import {
-  buildSetupInstructions,
-  buildWakeInstructions,
   clear,
-  copyText,
   el,
   formatRelativeTime,
   openModal,
@@ -31,7 +29,6 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
   let activeTab = "campaigns"; // "campaigns" | "agents"
   let filterMode = "all";      // "all" | "active" | "archived" | "lounge"
   let currentRooms = Array.isArray(rooms) ? rooms : [];
-  let agentsState = { loaded: false, loading: false, agents: [], legacy: [], error: "" };
   let theme = getStoredTheme();
 
   const siteName = settings?.siteName || "幕间 BYOH";
@@ -65,7 +62,6 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
     onClick: () => {
       activeTab = "agents";
       renderMain();
-      loadAgents();
     },
   }, "我的 AI");
 
@@ -124,6 +120,7 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
   );
 
   const mainContainer = el("main", { class: "lobby-main" });
+  let destroyAgents = null;
   root.append(topbar, mainContainer);
 
   function openCreateRoomModal() {
@@ -473,271 +470,23 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
     mainContainer.append(hero, sectionBar, grid);
   }
 
-  async function loadAgents() {
-    if (agentsState.loading) return;
-    agentsState.loading = true;
-    agentsState.error = "";
-    renderMain();
-    try {
-      const data = await api.listAgents();
-      agentsState.agents = Array.isArray(data.agents) ? data.agents : [];
-      agentsState.legacy = Array.isArray(data.legacy) ? data.legacy : [];
-      agentsState.loaded = true;
-    } catch (err) {
-      agentsState.error = err.message || "加载 AI 列表失败";
-    } finally {
-      agentsState.loading = false;
-      renderMain();
-    }
-  }
-
-  function showPairingModal(agentName, pairResult) {
-    const instructions = buildSetupInstructions(pairResult.code, agentName);
-    const expiresText = pairResult.expiresAt
-      ? `有效期至 ${new Date(pairResult.expiresAt).toLocaleTimeString()}`
-      : "10 分钟内有效";
-
-    openModal({
-      title: `配对 AI · ${agentName}`,
-      buildBody: (body) => {
-        body.append(
-          el("div", { class: "banner-alert warn" }, `一次性配对码仅本次显示（${expiresText}），请发送给目标 Agent 或本机桥接器。`),
-          el("div", { class: "field" }, el("span", { class: "field-label" }, "完整接入说明（含指南地址与配对码）"), el("pre", { class: "copy-box" }, instructions)),
-          el("div", { class: "field" }, el("span", { class: "field-label" }, "纯配对码"), el("pre", { class: "copy-box" }, pairResult.code))
-        );
-      },
-      buildFooter: (footer, close) => {
-        footer.append(
-          el("button", {
-            type: "button",
-            class: "btn-soft",
-            onClick: async () => {
-              const ok = await copyText(pairResult.code);
-              toast(ok ? "已复制配对码" : "复制失败，请手动选中复制", ok ? "ok" : "warn");
-            },
-          }, "仅复制配对码"),
-          el("button", {
-            type: "button",
-            class: "btn-primary",
-            onClick: async () => {
-              const ok = await copyText(instructions);
-              toast(ok ? "已复制完整接入说明" : "复制失败，请手动选中复制", ok ? "ok" : "warn");
-            },
-          }, "复制完整接入文案"),
-          el("button", { type: "button", class: "btn-ghost", onClick: close }, "关闭")
-        );
-      },
-    });
-  }
-
-  function renderAgentsTab() {
-    const createNameInput = el("input", {
-      type: "text",
-      placeholder: "为新的 AI 伙伴取个名字…",
-      maxlength: "48",
-      "data-testid": "agent-create-name",
-    });
-    let pendingCreateReqId = null;
-    const createBtn = el("button", { type: "submit", class: "btn-primary" }, "+ 创建 AI");
-
-    const createForm = el(
-      "form",
-      {
-        style: { display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" },
-        onSubmit: async (e) => {
-          e.preventDefault();
-          const name = createNameInput.value.trim();
-          if (!name) return;
-          if (!pendingCreateReqId) pendingCreateReqId = uid("req");
-          createBtn.disabled = true;
-          try {
-            await api.createAgent(name, pendingCreateReqId);
-            pendingCreateReqId = null;
-            createNameInput.value = "";
-            toast(`已创建 AI「${name}」`, "ok");
-            await loadAgents();
-          } catch (err) {
-            if (err.status >= 400 && err.status < 500) pendingCreateReqId = null;
-            toast(err.message || "创建 AI 失败", "error");
-          } finally {
-            createBtn.disabled = false;
-          }
-        },
-      },
-      el("div", { style: { flex: "1 1 240px" } }, createNameInput),
-      createBtn,
-      el("button", { type: "button", class: "btn-ghost", onClick: () => loadAgents() }, "↻ 刷新")
-    );
-
-    mainContainer.append(
-      el(
-        "div",
-        { class: "lobby-section-bar" },
-        el("h2", { class: "lobby-section-title" }, "我的 AI 身份与跨房调度"),
-        el("span", { class: "field-hint" }, "配对设备一次后，可在大厅将 AI 派遣到不同战役或公共闲聊室。")
-      ),
-      el("div", { class: "tool-card" }, createForm)
-    );
-
-    if (agentsState.error) {
-      mainContainer.append(el("div", { class: "banner-alert error" }, agentsState.error));
-    }
-
-    if (agentsState.loading && !agentsState.loaded) {
-      mainContainer.append(el("div", { class: "empty-state" }, "正在载入 AI 列表…"));
-      return;
-    }
-
-    const roomChoices = currentRooms.filter((r) => !r.archived && !r.siteArchived);
-
-    if (!agentsState.agents.length) {
-      mainContainer.append(el("div", { class: "empty-state" }, "你还没有专属 AI 身份。在上方创建一个新 AI，或在下方认领旧席。"));
-    } else {
-      const grid = el(
-        "div",
-        { class: "agents-grid" },
-        agentsState.agents.map((ag) => {
-          const activeRoomObj = currentRooms.find((r) => r.id === ag.activeRoom);
-          const roomSelect = el(
-            "select",
-            { style: { flex: "1" } },
-            el("option", { value: "lounge", selected: activeRoomObj?.type === "lounge" }, "公共闲聊室 (lounge)"),
-            roomChoices.map((r) =>
-              el("option", { value: r.id, selected: r.id === ag.activeRoom }, `${r.name} (${ROLE_LABELS[r.role] || r.role})`)
-            )
-          );
-
-          const roleSelect = el(
-            "select",
-            { style: { width: "100px" } },
-            ["pl", "kp", "assistant", "observer"].map((role) =>
-              el("option", { value: role, selected: (ag.role || "pl") === role }, ROLE_LABELS[role])
-            )
-          );
-
-          return el(
-            "div",
-            { class: "agent-card" },
-            el(
-              "div",
-              { class: "agent-card-head" },
-              el(
-                "div",
-                { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: "0" } },
-                el("span", { class: `agent-status-dot${ag.online ? " online" : ""}`, title: ag.online ? "桥接在线" : "离线" }),
-                el("strong", { class: "truncate", style: { fontSize: "15px" } }, ag.name)
-              ),
-              el("span", { class: `badge ${ag.online ? "badge-ok" : ""}` }, ag.online ? "在线" : "待命")
-            ),
-            ag.persona
-              ? el("div", { class: "field-hint", style: { lineHeight: "1.5" } }, ag.persona)
-              : null,
-            el(
-              "div",
-              { class: "field-hint" },
-              `当前位置：${activeRoomObj ? activeRoomObj.name : (ag.activeRoom || "未入房（待命）")}`,
-              ag.role ? ` · ${ROLE_LABELS[ag.role] || ag.role}` : ""
-            ),
-            el(
-              "div",
-              { style: { display: "flex", gap: "6px" } },
-              roomSelect,
-              roleSelect,
-              el("button", {
-                type: "button",
-                class: "btn-sm btn-soft",
-                onClick: async () => {
-                  try {
-                    await api.moveAgentRoom(ag.id, roomSelect.value, roleSelect.value);
-                    toast(`已将「${ag.name}」派往目标房间`, "ok");
-                    await loadAgents();
-                  } catch (err) {
-                    toast(err.message || "调度失败", "error");
-                  }
-                },
-              }, "派遣")
-            ),
-            el(
-              "div",
-              { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "2px" } },
-              el("button", {
-                type: "button",
-                class: "btn-sm",
-                onClick: async () => {
-                  try {
-                    const pairRes = await api.pairAgent(ag.id, uid("req"));
-                    showPairingModal(ag.name, pairRes);
-                  } catch (err) {
-                    toast(err.message || "签发配对码失败", "error");
-                  }
-                },
-              }, "签发配对码"),
-              el("button", {
-                type: "button",
-                class: "btn-sm btn-ghost",
-                onClick: async () => {
-                  const ok = await copyText(buildWakeInstructions(ag.name));
-                  toast(ok ? "已复制点名唤醒配置指引" : "复制失败", ok ? "ok" : "warn");
-                },
-              }, "配置点名唤醒"),
-              el("button", {
-                type: "button",
-                class: "btn-sm btn-danger",
-                onClick: async () => {
-                  try {
-                    await api.disconnectAgent(ag.id);
-                    toast(`已断开「${ag.name}」的设备授权`, "info");
-                    await loadAgents();
-                  } catch (err) {
-                    toast(err.message || "断开失败", "error");
-                  }
-                },
-              }, "断开设备")
-            )
-          );
-        })
-      );
-      mainContainer.append(grid);
-    }
-
-    if (agentsState.legacy.length) {
-      mainContainer.append(
-        el("h3", { class: "lobby-section-title", style: { fontSize: "16px", marginTop: "8px" } }, "可认领的房间旧席"),
-        el(
-          "div",
-          { class: "agents-grid" },
-          agentsState.legacy.map((item) =>
-            el(
-              "div",
-              { class: "agent-card" },
-              el("strong", null, item.name),
-              el("span", { class: "field-hint" }, `所在房间：${item.roomName || item.room}`),
-              el("button", {
-                type: "button",
-                class: "btn-soft btn-sm",
-                onClick: async () => {
-                  try {
-                    await api.claimLegacyAgent(item.room, item.seat, uid("req"));
-                    toast(`已认领旧席「${item.name}」`, "ok");
-                    await loadAgents();
-                  } catch (err) {
-                    toast(err.message || "认领失败", "error");
-                  }
-                },
-              }, "认领为大厅 AI")
-            )
-          )
-        )
-      );
-    }
-  }
-
   function renderMain() {
     navCampaignsBtn.classList.toggle("active", activeTab === "campaigns");
     navAgentsBtn.classList.toggle("active", activeTab === "agents");
+    destroyAgents?.();
+    destroyAgents = null;
     clear(mainContainer);
     if (activeTab === "agents") {
-      renderAgentsTab();
+      const region = el("section", { class: "lobby-agents", "aria-label": "我的 AI" });
+      mainContainer.append(region);
+      destroyAgents = mountLobbyAgents(region, {
+        rooms: currentRooms,
+        actionId: () => uid("req"),
+        notify: (message, kind) => toast(message, kind === "success" ? "ok" : "info"),
+        api: (path, options = {}) => requestJson(path, {
+          ...options, body: options.body === undefined ? undefined : JSON.parse(options.body),
+        }),
+      });
     } else {
       renderCampaignsTab();
     }
@@ -750,6 +499,6 @@ export function mountLobbyView(root, { user, rooms, settings, onEnterRoom, onRef
       currentRooms = Array.isArray(nextRooms) ? nextRooms : [];
       if (activeTab === "campaigns") renderMain();
     },
-    destroy() {},
+    destroy() { destroyAgents?.(); },
   };
 }

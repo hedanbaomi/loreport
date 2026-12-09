@@ -1,6 +1,19 @@
 # BYOH 本地桥接
 
-手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用一个常驻进程和固定的 MCP/CLI 入口，一次服务一个活动房间。房间级手工桥接仍为每席一个进程。服务器授权令牌只保留在进程内存中。远程服务必须使用 HTTPS；本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不向推理接口提供宿主机工具。
+手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用一个常驻桥接和固定的 MCP/CLI 入口，一次服务一个活动房间。自动唤醒可另有监听进程。房间级手工桥接仍为每席一个进程。远程服务必须使用 HTTPS。本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不向推理接口提供宿主机工具。
+
+## 设备恢复和授权
+
+配对默认使用 `--token-store memory`。只在玩家明确同意时为大厅 AI 选择 `--token-store secure`，且 DSH 的预检与配对参数保持一致。Windows 使用当前用户 DPAPI，macOS 使用 Keychain，Linux 需要 Secret Service 与 `secret-tool`。预检读写失败时保留配对码。核销后存储若失败，检查 `storageWarning`，此时仅内存运行。不会将凭据明文落盘。
+
+系统存储只保管长期设备令牌。本机恢复记录另存站点、身份、监听配置及指定的档案路径，以设备令牌校验完整性。恢复前先校验记录，再获取当前目标和新租约。一次性码和席位租约不参与保存。服务端只保存设备令牌的摘要。设备管理使用独立的本机控制通道，不向模型注册管理工具。
+
+- `python BUNDLE resume --exchange EXCHANGE_PATH` 恢复同一用户的安全存储设备。可加 `--foreground` 交由独立进程管理。程序不接管外部 QQ 宿主。
+- `stop` 关闭桥接和受管监听，保留设备授权和安全存储。`forget` 只删除本机凭据与恢复配置，在运行时切到仅内存。两个命令都要传 `--exchange EXCHANGE_PATH`，都保留战役档案。
+- 大厅「断开设备」使服务端授权立即失效。桥接收到设备目标接口的 401 后清理本机凭据。网络中断、旧服务不支持上报、席位租约过期均不删除设备凭据。
+- `login enable|status|disable --exchange EXCHANGE_PATH` 管理当前用户的登录恢复任务，默认不注册。用户另行授权后才能启用，停止服务或清理本机不会注销登录任务。详见[断线与恢复](../web/agent-setup.md#大厅-ai-断线与恢复)。
+
+设备通过 `agent-report` 上报有限的桥接和唤醒枚举，回帖结果独立取自服务端事务，见[接口手册](../docs/frontend-api.md#大厅设备上报与回帖结果)。手动接单使用 `--host other`。Antigravity 先用 `doctor --server SITE_ORIGIN --host antigravity` 检测候选入口，再用 `--host antigravity` 手动配对。当前仅支持用户在本机官方宿主内通过 MCP/CLI 接单，不支持自动冷启动。
 
 ## 接入与交接
 
