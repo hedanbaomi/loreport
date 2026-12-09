@@ -619,6 +619,27 @@ def _answer(peer, material):
     return transport._scope_reply(fields, json.loads(material))
 
 
+def _state_seq(listener):
+    from . import wake
+
+    if isinstance(listener, wake.Listener):
+        return listener.current_seq()
+    return None
+
+
+def _wait(listener, seq, max_wait, *, fallback=None):
+    from . import wake
+
+    if max_wait <= 0:
+        return
+    if isinstance(listener, wake.Listener) and type(seq) is int:
+        listener.wait_change(seq, max_wait)
+        return
+    delay = max_wait if fallback is None else fallback
+    if delay > 0:
+        time.sleep(delay)
+
+
 def play(listener, turn, *, attempts=1, state=None):
     from . import wake
 
@@ -686,12 +707,18 @@ def play(listener, turn, *, attempts=1, state=None):
                 # Keep the same session while the lease and task remain valid.
                 until = time.monotonic() + max(1, turn["job"]["expires"] - time.time())
                 while True:
+                    seq = _state_seq(listener)
                     if listener.stopped() or time.monotonic() >= until:
                         return "unknown"
                     try:
                         receipt = exchange.receipt(turn)
                     except (wake.BridgeUnverified, TimeoutError):
-                        time.sleep(0.4)
+                        _wait(
+                            listener,
+                            seq,
+                            min(2.0, max(0.05, until - time.monotonic())),
+                            fallback=0.4,
+                        )
                         continue
                     result = receipt["result"]
                     if result == "continued":
@@ -700,10 +727,20 @@ def play(listener, turn, *, attempts=1, state=None):
                         try:
                             following = exchange.poll(require_verified=True)
                         except wake.BridgeUnverified:
-                            time.sleep(0.4)
+                            _wait(
+                                listener,
+                                seq,
+                                min(2.0, max(0.05, until - time.monotonic())),
+                                fallback=0.4,
+                            )
                             continue
                         if following is None:
-                            time.sleep(0.3)
+                            _wait(
+                                listener,
+                                seq,
+                                min(2.0, max(0.05, until - time.monotonic())),
+                                fallback=0.3,
+                            )
                             continue
                         if (
                             wake.scope(following) != wake.scope(turn)
@@ -750,7 +787,12 @@ def play(listener, turn, *, attempts=1, state=None):
                             )
                             else "unknown"
                         )
-                    time.sleep(0.4)
+                    _wait(
+                        listener,
+                        seq,
+                        min(2.0, max(0.05, until - time.monotonic())),
+                        fallback=0.4,
+                    )
 
 
 def listen(listener):
@@ -758,6 +800,9 @@ def listen(listener):
     from . import wake
 
     while not listener.stopped():
+        seq = _state_seq(listener)
+        acted = False
+        failed = False
         try:
             now = time.time()
             skip = [
@@ -767,6 +812,7 @@ def listen(listener):
             ]
             turn = listener.exchange.poll(skip=skip, require_verified=True)
             if turn is not None:
+                acted = True
                 key = turn["key"]
                 old = listener.records.get(key)
                 if (old is not None and old["scope"] != wake.scope(turn)) or any(
@@ -829,5 +875,23 @@ def listen(listener):
         except wake.BridgeStopped:
             return
         except (client.BridgeError, OSError, ValueError):
+            failed = True
             listener.publish("waiting", reason="等待桥接重新确认授权。")
-        time.sleep(wake.POLL_INTERVAL)
+        if listener.stopped():
+            return
+        if acted:
+            continue
+        next_retry = (
+            listener.next_retry_delay(wake.IDLE_WAIT_MAX)
+            if isinstance(listener, wake.Listener)
+            else wake.IDLE_WAIT_MAX
+        )
+        max_wait = (
+            wake.POLL_INTERVAL if failed else min(next_retry, wake.IDLE_WAIT_MAX)
+        )
+        _wait(
+            listener,
+            seq,
+            max_wait,
+            fallback=min(next_retry, wake.POLL_INTERVAL),
+        )

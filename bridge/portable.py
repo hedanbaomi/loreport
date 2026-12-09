@@ -22,6 +22,46 @@ ROUTE = "portable.json"
 IDENTITY = ("agentId", "owner", "persona")
 TARGET = (*client.IDENTITY_KEYS, "admin", "generation")
 POLL_INTERVAL = 2
+LONG_POLL_WAIT = 20
+UNASSIGNED_BACKOFF = (2, 4, 8)
+ERROR_BACKOFF = (2, 4, 8, 15)
+
+
+def _has_local_work(adapter):
+    if adapter.pending_replies:
+        return True
+    try:
+        active = client.load_json(adapter.root / "active.json", {})
+        if not isinstance(active, dict):
+            return False
+        for key in active.get("active", ()):
+            if not isinstance(key, str):
+                continue
+            if not (adapter.root / (key + ".request.json")).exists():
+                return True
+            if (
+                (adapter.root / (key + ".response.json")).exists()
+                and (adapter.receipts.get(key) or {}).get("result") != "rejected"
+            ):
+                return True
+        return False
+    except (OSError, client.BridgeError, ValueError):
+        return False
+
+
+def _exchange_snapshot(adapter):
+    try:
+        active = client.load_json(adapter.root / "active.json", {})
+        keys = tuple(active.get("active", ())) if isinstance(active, dict) else ()
+        requests = tuple(
+            key
+            for key in keys
+            if isinstance(key, str)
+            and (adapter.root / (key + ".request.json")).exists()
+        )
+        return keys, requests
+    except (OSError, client.BridgeError, ValueError):
+        return (), ()
 
 
 class PairingRevoked(client.BridgeError):
@@ -196,6 +236,16 @@ class Worker:
         self.persona_dir = persona_dir
         self.policy = client.HostPolicy({})
         self.lock = threading.RLock()
+        self.state_changed = threading.Condition(self.lock)
+        self.state_seq = 0
+        self.wakeup = threading.Event()
+        self.stopping = threading.Event()
+        self.poll_epoch = 0
+        self.needs_refresh = True
+        self._report_lock = threading.Lock()
+        self._report_pending = False
+        self._report_running = False
+        self.wake_host = None
         self.wake_session = secrets.token_hex(16)
         self.target = None
         self.route = None
@@ -213,14 +263,63 @@ class Worker:
         self.connection_error = False
         self.last_report, self.next_report = None, 0
 
+    def notify_state(self):
+        with self.lock:
+            self.state_seq += 1
+            self.state_changed.notify_all()
+
+    def nudge(self):
+        self.wakeup.set()
+        interrupt = getattr(self.server, "interrupt_poll", None)
+        if callable(interrupt):
+            interrupt()
+
+    def schedule_report(self):
+        with self.lock:
+            if (
+                self.stopping.is_set()
+                or self.revoked
+                or not self.token
+                or self.generation is None
+            ):
+                return
+            if self._report_running:
+                self._report_pending = True
+                return
+            self._report_running = True
+            self._report_pending = False
+
+        def _run():
+            while True:
+                try:
+                    if not self.stopping.is_set() and not self.revoked:
+                        device.report(self)
+                finally:
+                    with self.lock:
+                        if (
+                            self._report_pending
+                            and not self.stopping.is_set()
+                            and not self.revoked
+                        ):
+                            self._report_pending = False
+                        else:
+                            self._report_running = False
+                            return
+
+        threading.Thread(
+            target=_run, name="byoh-device-report", daemon=True
+        ).start()
+
     def detach(self):
         self.ready = False
         self.access_revision = None
         self.route = None
+        self.poll_epoch += 1
         try:
             self.resources.close()
         finally:
             self.server.identity = self.server.lease = None
+            self.notify_state()
 
     def refresh(self):
         if self.revoked:
@@ -238,10 +337,13 @@ class Worker:
                 raise
             self.revoked = True
             self.token = None
+            self.poll_epoch += 1
             # A broken seat directory or failed offline notification must not
             # prevent deleting a credential the server has already revoked.
             with contextlib.suppress(OSError, client.BridgeError, ValueError):
                 self.detach()
+            self.notify_state()
+            self.nudge()
             if self.recovery == "secure":
                 try:
                     device.forget(self.root)
@@ -252,6 +354,7 @@ class Worker:
             ) from None
         old_target = self.target
         self.target = target
+        self.needs_refresh = False
         if not exact_target(old_target, target):
             self.reason = (
                 "Switching to the selected room."
@@ -264,20 +367,30 @@ class Worker:
     def reset_exchange(self):
         self.ready = False
         self.access_revision = None
+        self.poll_epoch += 1
         self.reason = "The room's access changed. Refreshing visible context."
-        memory, adapter = self.route
-        adapter.disconnect()
-        adapter.scope = secrets.token_hex(32)
-        adapter.receipts.clear()
-        adapter.pending_replies.clear()
-        client.prune_job_cache(memory, [])
+        if self.route is not None:
+            memory, adapter = self.route
+            adapter.disconnect()
+            adapter.scope = secrets.token_hex(32)
+            adapter.receipts.clear()
+            adapter.pending_replies.clear()
+            client.prune_job_cache(memory, [])
+        self.notify_state()
 
     def verify_exchange(self):
+        old_target = self.target
+        old_ready = self.ready
         target = self.refresh()
+        if not exact_target(old_target, target):
+            self.nudge()
         if not self.ready:
+            if old_ready:
+                self.nudge()
             return False
-        if target["accessRevision"] != self.access_revision:
+        if target is None or target["accessRevision"] != self.access_revision:
             self.reset_exchange()
+            self.nudge()
             return False
         return True
 
@@ -315,48 +428,231 @@ class Worker:
             self.resources = stack.pop_all()
             self.route = (memory, adapter)
 
-    def tick(self):
+    def step(self, allow_wait=True):
+        # Phase 1: fast local/target check under self.lock; never hold lock across wait>0 I/O.
         with self.lock:
-            self.ready = False
+            if self.revoked:
+                raise PairingRevoked(
+                    "Agent pairing was replaced or revoked. Pair again from the lobby."
+                )
+            arm = getattr(self.server, "arm_poll", None)
+            if callable(arm):
+                arm()
+            woken = self.wakeup.is_set()
+            self.wakeup.clear()
             self.connection_error = False
             try:
-                target = self.refresh()
-                if target is None:
-                    return
-                if self.route is None:
-                    self.attach(target)
+                if self.route is None or self.needs_refresh:
+                    was_ready = self.ready
+                    self.ready = False
+                    if was_ready:
+                        self.notify_state()
+                    target = self.refresh()
+                    if target is None:
+                        return ("unassigned", None)
+                    if self.route is None:
+                        self.attach(target)
                 memory, adapter = self.route
-                revision = target["accessRevision"]
+                revision = self.target["accessRevision"]
                 if (
                     self.access_revision is not None
                     and self.access_revision != revision
                 ):
                     self.reset_exchange()
-                synced_access = client.process_once(
-                    self.server, memory, adapter, target["admin"], self.policy
+                cursor = client.load_json(memory.root / "sync.json", {}).get("cursor")
+                lease = self.server.lease
+                epoch = self.poll_epoch
+                has_local_work = _has_local_work(adapter)
+                wait = (
+                    LONG_POLL_WAIT
+                    if (
+                        allow_wait
+                        and self.ready
+                        and type(cursor) is int
+                        and not has_local_work
+                        and not woken
+                        and not self.wakeup.is_set()
+                        and not self.stopping.is_set()
+                    )
+                    else 0
                 )
-                if synced_access != revision:
-                    self.reset_exchange()
-                    return
-                self.access_revision = revision
-                self.ready = True
-                self.reason = None
             except PairingRevoked:
                 raise
             except client.HTTPFailure as exc:
+                self.ready = False
                 self.connection_error = True
                 if exc.status == 401:
                     self.reason = "The room lease expired. Checking the current selection before reconnecting."
                     self.detach()
-                elif exc.status == 409 and self.route is None:
+                    self.needs_refresh = True
+                    return ("retry_now", None)
+                if exc.status == 409 and self.route is None:
                     self.reason = "The active room changed while connecting. Retrying."
-                else:
-                    self.reason = str(exc)
+                    self.needs_refresh = True
+                    self.notify_state()
+                    return ("retry_now", None)
+                self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
             except client.DirectoryBusy:
+                self.ready = False
                 self.reason = "A local bridge is already using this seat memory or exchange. Stop that bridge to resume."
+                self.notify_state()
+                return ("backoff", None)
             except (client.BridgeError, OSError, ValueError) as exc:
+                self.ready = False
                 self.connection_error = isinstance(exc, client.TransportError)
                 self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
+
+        # Phase 2: fetch state OUTSIDE self.lock so IPC/wake/control stay responsive.
+        if wait > 0 and (self.wakeup.is_set() or self.stopping.is_set()):
+            return ("interrupted", None)
+        started = time.monotonic()
+        try:
+            state = self.server.state(cursor, wait=wait, lease=lease)
+        except client.HTTPFailure as exc:
+            with self.lock:
+                if epoch != self.poll_epoch or self.revoked:
+                    return ("stale", None)
+                self.connection_error = True
+                if exc.status in (401, 403):
+                    self.reason = (
+                        "The room lease expired. Checking the current selection before reconnecting."
+                        if exc.status == 401
+                        else str(exc)
+                    )
+                    self.detach()
+                    self.needs_refresh = True
+                    return ("retry_now", None)
+                self.ready = False
+                self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
+        except client.BridgeError as exc:
+            poll_interrupted = getattr(client, "PollInterrupted", None)
+            if poll_interrupted is not None and isinstance(exc, poll_interrupted):
+                return ("interrupted", None)
+            with self.lock:
+                if epoch != self.poll_epoch or self.revoked:
+                    return ("stale", None)
+                self.ready = False
+                self.connection_error = isinstance(exc, client.TransportError)
+                self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
+        except (OSError, ValueError) as exc:
+            with self.lock:
+                if epoch != self.poll_epoch or self.revoked:
+                    return ("stale", None)
+                self.ready = False
+                self.connection_error = False
+                self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
+        elapsed = time.monotonic() - started
+
+        # Phase 3: apply state under self.lock, guard against stale epochs and old servers.
+        with self.lock:
+            if epoch != self.poll_epoch or self.route is None or self.revoked:
+                return ("stale", None)
+            memory, adapter = self.route
+            prev_ready = self.ready
+            prev_access = self.access_revision
+            prev_snap = _exchange_snapshot(adapter)
+            prev_receipts = dict(adapter.receipts)
+            prev_pending = set(adapter.pending_replies)
+            try:
+                synced_access = state.get("view", {}).get("accessRevision")
+                if (
+                    type(synced_access) is int
+                    and synced_access >= 0
+                    and synced_access != self.target["accessRevision"]
+                ):
+                    self.reset_exchange()
+                    target = self.refresh()
+                    if (
+                        target is None
+                        or self.route is None
+                        or target["accessRevision"] != synced_access
+                    ):
+                        self.notify_state()
+                        return ("retry_now", None)
+                    memory, adapter = self.route
+                revision = self.target["accessRevision"]
+                result_access = client.process_once(
+                    self.server,
+                    memory,
+                    adapter,
+                    self.target["admin"],
+                    self.policy,
+                    state=state,
+                )
+                if result_access != revision:
+                    self.reset_exchange()
+                    self.needs_refresh = True
+                    return ("retry_now", None)
+                self.access_revision = revision
+                self.ready = True
+                self.reason = None
+                new_snap = _exchange_snapshot(adapter)
+                changed = (
+                    not prev_ready
+                    or prev_access != self.access_revision
+                    or new_snap != prev_snap
+                    or adapter.receipts != prev_receipts
+                    or set(adapter.pending_replies) != prev_pending
+                )
+                if changed:
+                    self.notify_state()
+            except PairingRevoked:
+                raise
+            except client.HTTPFailure as exc:
+                self.connection_error = True
+                if exc.status in (401, 403):
+                    self.reason = "The room lease expired. Checking the current selection before reconnecting."
+                    self.detach()
+                    self.needs_refresh = True
+                    return ("retry_now", None)
+                self.ready = False
+                self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
+            except client.DirectoryBusy:
+                self.ready = False
+                self.reason = "A local bridge is already using this seat memory or exchange. Stop that bridge to resume."
+                self.notify_state()
+                return ("backoff", None)
+            except (client.BridgeError, OSError, ValueError) as exc:
+                self.ready = False
+                self.connection_error = isinstance(exc, client.TransportError)
+                self.reason = str(exc)
+                self.notify_state()
+                return ("backoff", None)
+            if (
+                allow_wait
+                and elapsed < POLL_INTERVAL
+                and not changed
+                and not state.get("control")
+                and (
+                    (
+                        wait > 0
+                        and state.get("cursor") == cursor
+                        and not state.get("jobs")
+                    )
+                    or (
+                        wait == 0
+                        and prev_ready
+                        and (has_local_work or type(cursor) is not int)
+                    )
+                )
+            ):
+                return ("sleep_fallback", max(0.0, POLL_INTERVAL - elapsed))
+            return ("ok", None)
+
+    def tick(self):
+        return self.step(allow_wait=False)
 
     def status(self):
         return {
@@ -412,7 +708,10 @@ class Worker:
             return dict(self.status(), waiting=True)
         if not self.verify_exchange():
             raise ValueError("turn not active in the selected room")
-        return mcp_stdio.tool(self.route[1].root, name, args, require_live=True)
+        result = mcp_stdio.tool(self.route[1].root, name, args, require_live=True)
+        if name == "reply":
+            self.nudge()
+        return result
 
     def wake_tool(self, name, args):
         key = args.get("key")
@@ -448,7 +747,9 @@ class Worker:
                 if self.target is not None and not self.ready:
                     raise ExchangeDeadline("The bridge is refreshing authorization.")
                 raise ValueError("turn not active in the selected room")
-            return mcp_stdio.tool(self.route[1].root, "reply", args, require_live=True)
+            result = mcp_stdio.tool(self.route[1].root, "reply", args, require_live=True)
+            self.nudge()
+            return result
         return {
             "session": self.wake_session,
             "target": self.status()["target"],
@@ -470,18 +771,283 @@ class Worker:
             if not self.lock.acquire(timeout=1 if waking else -1):
                 raise ExchangeDeadline("The local bridge is synchronizing the room.")
             try:
+                seq = self.state_seq
                 result = self.current_tool(name, args)
+                if not result.get("waiting") or self.stopping.is_set() or self.revoked:
+                    return result
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    return result
+                if self.state_seq == seq:
+                    self.state_changed.wait(timeout=remaining)
             except (client.HTTPFailure, client.TransportError):
                 self.ready = False
                 self.reason = "The bridge could not verify the active room. Retrying."
+                self.notify_state()
                 if waking:
                     raise ExchangeDeadline(self.reason) from None
                 raise ValueError(self.reason) from None
             finally:
                 self.lock.release()
-            if not result.get("waiting") or time.monotonic() >= until:
-                return result
-            time.sleep(max(0, min(0.25, until - time.monotonic())))
+
+
+class LocalExchange:
+    """In-process wake.Exchange backed directly by Worker (zero local IPC)."""
+
+    native_wake = True
+
+    def __init__(self, worker):
+        self.worker = worker
+        self.session = None
+
+    def poll(self, *, key=None, skip=(), target=None, require_verified=False):
+        from . import wake
+
+        if self.worker.revoked or self.worker.stopping.is_set():
+            raise wake.BridgeStopped("The paired bridge has stopped.")
+        try:
+            result = self.worker.tool("wake_poll", {"key": key, "skip": list(skip)})
+        except ExchangeOffline as exc:
+            raise wake.BridgeStopped("The paired bridge has stopped.") from exc
+        except ExchangeDeadline as exc:
+            raise wake.BridgeUnverified(str(exc)) from None
+        session = result["session"]
+        if self.session is not None and self.session != session:
+            raise wake.BridgeStopped("The paired bridge was replaced.")
+        self.session = session
+        if result["uncertain"] and (
+            require_verified or (key is not None and result["target"] == target)
+        ):
+            raise wake.BridgeUnverified("The bridge is refreshing authorization.")
+        return result["turn"]
+
+    def reply(self, turn, result):
+        from . import wake
+
+        if self.worker.revoked or self.worker.stopping.is_set():
+            raise wake.BridgeStopped("The paired bridge has stopped.")
+        args = dict(result, key=turn["key"])
+        try:
+            return self.worker.tool("wake_reply", args)
+        except ExchangeOffline as exc:
+            raise wake.BridgeStopped("The paired bridge has stopped.") from exc
+        except ExchangeDeadline as exc:
+            raise wake.BridgeUnverified(str(exc)) from None
+
+    def receipt(self, turn):
+        from . import wake
+
+        if self.worker.revoked or self.worker.stopping.is_set():
+            raise wake.BridgeStopped("The paired bridge has stopped.")
+        try:
+            return self.worker.tool(
+                "wake_receipt",
+                {
+                    "key": turn["key"],
+                    "target": turn["target"],
+                    "session": self.session,
+                    "accessRevision": turn["context"]["snapshot"]["accessRevision"],
+                },
+            )
+        except ExchangeOffline:
+            raise wake.BridgeStopped("The paired bridge has stopped.") from None
+        except ExchangeDeadline:
+            raise wake.BridgeUnverified("Waiting for authority.") from None
+
+    def current_seq(self):
+        with self.worker.lock:
+            return self.worker.state_seq
+
+    def notify(self):
+        self.worker.notify_state()
+
+    def wait_change(self, seq, timeout, *, stop_event=None, extra_event=None):
+        with self.worker.lock:
+            if timeout <= 0:
+                return self.worker.state_seq
+            deadline = time.monotonic() + timeout
+            while (
+                self.worker.state_seq == seq
+                and not self.worker.stopping.is_set()
+                and not self.worker.revoked
+                and not (stop_event is not None and stop_event.is_set())
+                and not (extra_event is not None and extra_event.is_set())
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.worker.state_changed.wait(timeout=remaining)
+            return self.worker.state_seq
+
+
+class WakeHost:
+    """In-process wake thread sharing the portable Worker's process and memory."""
+
+    def __init__(self, worker):
+        self.worker = worker
+        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._thread = None
+        self._stop_event = None
+        self._signature = None
+        self._report = None
+        self._active = False
+
+    def status(self):
+        with self._state_lock:
+            if self._active and self._report is not None:
+                return dict(self._report)
+            return None
+
+    def start(self, config):
+        from . import wake, wake_transports
+
+        if config is None:
+            raise client.BridgeError("本机唤醒配置无效，请重新配置。")
+        config = dict(config)
+        try:
+            wake_transports.validate_config(config)
+        except wake_transports.WakeTransportError as exc:
+            raise client.BridgeError(str(exc)) from None
+        signature = client.archive_hash(config)
+        exchange = self.worker.root / "exchange"
+        directory = wake.state_path(exchange)
+
+        def existing_external():
+            state = wake.running(exchange)
+            if not state:
+                return None
+            if state["config"] != signature:
+                raise client.BridgeError(
+                    "A different wake configuration is running. Stop it before changing adapters."
+                )
+            return dict(ok=True, **state["report"])
+
+        with self._lock:
+            if self.worker.stopping.is_set() or self.worker.revoked:
+                raise client.BridgeError("设备正在停止。")
+            if self._thread is not None and self._thread.is_alive():
+                with self._state_lock:
+                    active_sig = self._signature
+                    current = dict(self._report) if self._report is not None else None
+                if active_sig == signature and current is not None:
+                    return current
+                raise client.BridgeError(
+                    "A different wake configuration is running. Stop it before changing adapters."
+                )
+            self._thread = None
+            if report := existing_external():
+                return report
+            client.check_path(directory)
+            directory.mkdir(mode=0o700, exist_ok=True)
+            stop_ev = threading.Event()
+            ready_ev = threading.Event()
+            startup = {}
+
+            def on_publish(report):
+                snapshot = dict(report, ok=True)
+                with self._state_lock:
+                    if self._stop_event is stop_ev:
+                        self._report = snapshot
+                self.worker.schedule_report()
+
+            def run_thread():
+                try:
+                    with client.directory_lock(directory, wait=0.25):
+                        wake.status_file(client.remove_file, directory / "status.json")
+                        wake.status_file(client.remove_file, directory / "stop.json")
+                        source = LocalExchange(self.worker)
+                        source.poll()
+                        if config["agent"] == "dsh":
+                            if not source.native_wake:
+                                raise client.BridgeError("独立 DSH 需要新版大厅桥接。")
+                            self.worker.tool("wake_receipt", {})
+                        listener = wake.Listener(
+                            source,
+                            config,
+                            directory,
+                            stop_event=stop_ev,
+                            on_publish=on_publish,
+                        )
+                        listener.retry_previous_failures()
+                        try:
+                            with self._state_lock:
+                                self._active = True
+                                self._signature = signature
+                                self._stop_event = stop_ev
+                            initial = listener.publish("waiting")
+                            snapshot = dict(initial, ok=True)
+                            with self._state_lock:
+                                if self._stop_event is stop_ev:
+                                    self._report = snapshot
+                            startup["report"] = snapshot
+                            ready_ev.set()
+                            if config["agent"] == "dsh":
+                                from . import dsh
+
+                                dsh.listen(listener)
+                            else:
+                                listener.run()
+                        finally:
+                            with contextlib.suppress(OSError, client.BridgeError):
+                                wake.status_file(
+                                    client.remove_file, directory / "status.json"
+                                )
+                            with contextlib.suppress(OSError, client.BridgeError):
+                                wake.status_file(
+                                    client.remove_file, directory / "stop.json"
+                                )
+                except BaseException as exc:
+                    if not ready_ev.is_set():
+                        startup["error"] = exc
+                        ready_ev.set()
+                finally:
+                    with self._state_lock:
+                        if self._stop_event is stop_ev:
+                            self._active = False
+                            self._signature = None
+                            self._stop_event = None
+                            self._report = None
+                    self.worker.schedule_report()
+
+            thread = threading.Thread(
+                target=run_thread, name="byoh-wake-inproc", daemon=True
+            )
+            self._thread = thread
+            thread.start()
+            if not ready_ev.wait(timeout=15):
+                stop_ev.set()
+                self.worker.notify_state()
+                thread.join(timeout=5)
+                self._thread = None
+                raise client.BridgeError("The local wake process did not become ready in time.")
+            if "error" in startup:
+                thread.join(timeout=5)
+                self._thread = None
+                err = startup["error"]
+                if isinstance(err, client.DirectoryBusy):
+                    if report := existing_external():
+                        return report
+                if isinstance(err, client.BridgeError):
+                    raise err
+                if isinstance(err, wake_transports.WakeTransportError):
+                    raise client.BridgeError(str(err)) from err
+                raise client.BridgeError("Could not start the local wake process.") from err
+            return dict(startup["report"])
+
+    def stop(self, timeout=15):
+        with self._lock:
+            thread = self._thread
+            with self._state_lock:
+                stop_ev = self._stop_event
+            if stop_ev is not None:
+                stop_ev.set()
+            self.worker.notify_state()
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=timeout)
+                if thread.is_alive():
+                    raise client.BridgeError("The local wake process has not stopped.")
+            self._thread = None
 
 
 def ipc_connection(exchange, name, args, *, reply_timeout=90):
@@ -797,36 +1363,123 @@ def resume(exchange, ready, mcp_command):
         return serve(worker, stack, lambda result: ready(result, config), mcp_command)
 
 
+def _wait_interruptible(worker, control, delay):
+    if delay <= 0 or control.stop.is_set() or worker.stopping.is_set():
+        return
+    worker.wakeup.wait(timeout=delay)
+
+
 def serve(worker, stack, ready, mcp_command):
-    from . import wake
+    from . import wake, wake_transports
 
     exchange = worker.root / "exchange"
+    worker.wake_host = WakeHost(worker)
     control = device.Control(worker)
     admin = worker.root / device.ADMIN
     private_directory(admin)
-    stack.enter_context(listen(admin, control, stack, sent=control.sent))
-    stack.callback(client.remove_file, admin / ROUTE)
+    # Remove any stale control descriptor before stopping leftover wake peers
+    # so wake.stop() never round-trips into our own device-control handler.
+    with contextlib.suppress(OSError, client.BridgeError):
+        client.remove_file(admin / ROUTE)
     try:
-        worker.tick()
+        worker.step(allow_wait=False)
         # A listener can briefly outlive a killed bridge. Never adopt it as the
         # new worker's listener or interfere with a separately owned QQ peer.
         prior = wake.status(exchange)
         if prior.get("enabled") and prior.get("agent") != "deepseek-qq":
             wake.stop(exchange)
-        ready(dict(worker.status(), ok=True, agentId=worker.identity["agentId"],
-                   pid=os.getpid(), exchange=str(exchange), mcp=mcp_command(exchange)))
+        stack.enter_context(listen(admin, control, stack, sent=control.sent))
+        stack.callback(client.remove_file, admin / ROUTE)
+        report = dict(
+            worker.status(),
+            ok=True,
+            agentId=worker.identity["agentId"],
+            pid=os.getpid(),
+            exchange=str(exchange),
+            mcp=mcp_command(exchange),
+        )
+        if worker.wake_config is not None:
+            try:
+                report["wake"] = worker.wake_host.start(worker.wake_config)
+            except (
+                client.BridgeError,
+                wake_transports.WakeTransportError,
+                OSError,
+                ValueError,
+            ):
+                report["wake"] = {
+                    "ok": False,
+                    "enabled": False,
+                    "status": "failed",
+                    "reason": "Could not start the local wake process.",
+                }
+        ready(report)
         device.report(worker)
-        while not control.stop.wait(POLL_INTERVAL):
-            worker.tick()
-            device.report(worker)
+        unassigned_attempts = 0
+        error_attempts = 0
+        retry_now_count = 0
+        while not control.stop.is_set() and not worker.stopping.is_set():
+            outcome, delay = worker.step(allow_wait=True)
+            if control.stop.is_set() or worker.stopping.is_set():
+                break
+            if outcome == "ok":
+                unassigned_attempts = 0
+                error_attempts = 0
+                retry_now_count = 0
+                device.report(worker)
+            elif outcome in ("interrupted", "stale"):
+                retry_now_count = 0
+                device.report(worker)
+            elif outcome == "retry_now":
+                device.report(worker)
+                retry_now_count += 1
+                if retry_now_count > 2:
+                    step_delay = ERROR_BACKOFF[
+                        min(retry_now_count - 3, len(ERROR_BACKOFF) - 1)
+                    ]
+                    _wait_interruptible(worker, control, step_delay)
+            elif outcome == "unassigned":
+                error_attempts = 0
+                retry_now_count = 0
+                device.report(worker)
+                step_delay = UNASSIGNED_BACKOFF[
+                    min(unassigned_attempts, len(UNASSIGNED_BACKOFF) - 1)
+                ]
+                unassigned_attempts += 1
+                _wait_interruptible(worker, control, step_delay)
+            elif outcome == "sleep_fallback":
+                unassigned_attempts = 0
+                error_attempts = 0
+                retry_now_count = 0
+                device.report(worker)
+                _wait_interruptible(worker, control, delay or 0)
+            else:
+                retry_now_count = 0
+                device.report(worker)
+                step_delay = ERROR_BACKOFF[
+                    min(error_attempts, len(ERROR_BACKOFF) - 1)
+                ]
+                error_attempts += 1
+                _wait_interruptible(worker, control, step_delay)
     finally:
+        worker.stopping.set()
+        worker.nudge()
+        worker.notify_state()
         if control.stop.is_set():
             control.sent.wait(2)
+        with contextlib.suppress(client.BridgeError, OSError, ValueError):
+            worker.wake_host.stop()
+        with contextlib.suppress(OSError, client.BridgeError):
+            client.remove_file(admin / ROUTE)
         with contextlib.suppress(client.BridgeError, OSError, ValueError):
             current = wake.status(exchange)
             if current.get("enabled") and current.get("agent") != "deepseek-qq":
                 wake.stop(exchange)
         with worker.lock:
             worker.detach()
-            device.report(worker, stopped=True)
+        device.report(worker, stopped=True)
+        close = getattr(worker.server, "close", None)
+        if callable(close):
+            with contextlib.suppress(OSError, client.BridgeError):
+                close()
     return 0

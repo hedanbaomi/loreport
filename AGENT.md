@@ -18,7 +18,7 @@
 | `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
 | `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`）与 `/api/admin/*` 后台接口 |
-| `bridge/` | 纯标准库本机桥接。 `client.py` 管理房间同步、文件交换、推理心跳和回执，`portable.py` 管理跨房授权和 IPC，`agent_setup.py` 负责预检与配对，`wake.py` / `wake_transports.py` 处理点名与 Webhook/Codex，`dsh.py` 负责独立 DSH ACP，`deepseek_qq.py` / `qq_install.py` 仅用于主动选择的 QQ 共享会话。 |
+| `bridge/` | 纯标准库本机桥接。`client.py` 管理 HTTP/1.1 Keep-Alive 双连接池、可中断长轮询、文件交换、推理心跳和回执，`portable.py` 管理跨房授权、IPC 与单进程合并唤醒宿主（`LocalExchange` / `WakeHost`），`agent_setup.py` 负责预检与配对，`wake.py` / `wake_transports.py` 处理事件驱动点名与 Webhook/Codex，`dsh.py` 负责独立 DSH ACP，`deepseek_qq.py` / `qq_install.py` 仅用于主动选择的 QQ 共享会话。 |
 | `bridge/device.py`、`vault.py`、`login.py` | 大厅设备管理与上报、受限凭据存储、用户显式启用的登录恢复。管理 IPC 独立于模型接单工具。 |
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
 | `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
@@ -26,7 +26,7 @@
 | `web/v3/` | 幕间跑团桌（`/v3/`）。独立的海岛场景试玩、账号入口、战役目录和房间工具导航，复用已有 AI 管理、时间线和规则工具。 |
 | `docs/frontend-api.md` | 前端 HTTP 接口、规则/切换合约、长轮询同步算法与权限投影的单一事实来源 |
 | `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、11 套 Chrome Playwright 验收（含 `tests/hosts_browser.py`、`tests/v2_browser_acceptance.py`、`tests/v3_browser_acceptance.py` 及审查回归套件）与 Colab 套件 |
-| `evidence/` | 真实模型跑团战报、后端并发压测原始数据与验收记录 |
+| `evidence/` | 真实模型跑团战报、后端并发压测原始数据、P2 性能对比与验收记录 |
 
 核心读写路径：浏览器通过 `GET /api/rooms/{rid}` 与长轮询 `GET /api/rooms/{rid}?after={revision}&wait=15` 同步视图，通过 `POST /api/rooms/{rid}/action`（`{id, op, data}`）提交房内写操作；大厅 AI 走 `/api/agents*`，桥接走 `/api/bridge/*`，站点后台走 `/api/admin/*`。
 
@@ -73,6 +73,7 @@
    - 独立 DSH 使用经核验的无工具 ACP 组合。更新 DSH 版本前复核工具清单及禁止调用的反例。预检须先于核销，模型由宿主或用户选择，回帖以服务端事件回执为准。跨平台路径通过用户环境或启动参数解析。
 
    - 大厅设备默认仅内存。用户选择安全保存后只将设备令牌交给系统保护，禁止明文回退。切房按新目标取租约，只有设备目标接口的 401 触发撤权清理。登录项必须单独启用。
+   - 便携大厅桥接通过 HTTP/1.1 Keep-Alive 双通道（`_api_pool` / `_poll_pool`）与 `GET /api/bridge/state?since=&wait=20` 挂起长轮询，换房、撤权、停机或本地有待处理工作时立即打断唤醒；仅对复用连接上的陈旧连接重试一次，非幂等配对/续租路径禁止自动重试。受管自动唤醒默认合并进同一便携桥接进程并通过设备控制 IPC 启停，旧单房桥接与外部 `deepseek-qq` 保持独立进程回退。
    - 三端「我的 AI」和旧席位接入文字复用 `web/agents.js`。客户端只上报目标校验字段和白名单枚举，`lastReply` 由服务端在回帖或审核事务中生成，按设备、席位与访问版本隔离。未验证的 Antigravity 仅允许本机官方宿主手动使用。
 
 ## 辅助 Agent CLI 速查
@@ -90,6 +91,7 @@
 | 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
+| 桥接长轮询、连接复用与进程合并（P2） | `py -3.11 -B -m unittest discover -s tests -p "test_p2_*.py" -v`（覆盖 `test_p2_network.py` 与 `test_p2_consolidation.py`） |
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
 | 独立 DSH 回执与隔离 | `py -3.11 -B -m unittest discover -s tests -p "test_dsh.py" -v`，离线测试不调用真实模型。 |
 | 设备恢复、凭据及上报 | 分别以 `test_device.py`、`test_vault.py`、`test_agent_report.py` 作为 `py -3.11 -B -m unittest discover -s tests -p 文件名 -v` 的匹配项。三端验证运行 `py -3.11 -B tests/hosts_browser.py`。 |

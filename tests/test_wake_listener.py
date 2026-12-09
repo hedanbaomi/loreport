@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from test_room import Player
 
-from bridge import client, wake, wake_transports
+from bridge import agent_setup, client, device, dsh, portable, wake, wake_transports
 from integrations import mcp_stdio
 from server import make_server
 from storage import uid
@@ -292,6 +292,389 @@ class WakeSelectionTests(unittest.TestCase):
             listener.finish()
             self.assertEqual(listener.records[second["key"]]["attempts"], 1)
 
+    def test_event_driven_listener_wakes_immediately_on_turn_dispatch_and_stop(self):
+        first = turn("c" * 64)
+
+        class EventExchange:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.cond = threading.Condition(self.lock)
+                self.seq = 0
+                self.pending = None
+                self.polls = 0
+                self.replies = []
+                self.replied = threading.Event()
+
+            def current_seq(self):
+                with self.lock:
+                    return self.seq
+
+            def notify(self):
+                with self.lock:
+                    self.seq += 1
+                    self.cond.notify_all()
+
+            def wait_change(self, seq, timeout, *, stop_event=None, extra_event=None):
+                deadline = time.monotonic() + timeout
+                with self.lock:
+                    while (
+                        self.seq == seq
+                        and not (stop_event and stop_event.is_set())
+                        and not (extra_event and extra_event.is_set())
+                    ):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self.cond.wait(remaining)
+                    return self.seq
+
+            def poll(self, *, key=None, skip=(), target=None, require_verified=False):
+                with self.lock:
+                    self.polls += 1
+                    selected = self.pending
+                    if selected is None:
+                        return None
+                    if selected["key"] in skip:
+                        return None
+                    if key is not None and selected["key"] != key:
+                        return None
+                    return selected
+
+            def reply(self, pending, response):
+                with self.lock:
+                    self.replies.append((pending["key"], response))
+                    self.replied.set()
+                return {"queued": True}
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                wake_transports, "dispatch", return_value={"text": "fast reply"}
+            ),
+        ):
+            exchange = EventExchange()
+            stop_event = threading.Event()
+            delivered = threading.Event()
+            published = []
+
+            def on_publish(report):
+                published.append(report)
+                if report.get("status") == "delivered":
+                    delivered.set()
+
+            listener = wake.Listener(
+                exchange,
+                {"agent": "codex"},
+                Path(directory),
+                stop_event=stop_event,
+                on_publish=on_publish,
+            )
+            worker = threading.Thread(target=listener.run, daemon=True)
+            worker.start()
+            try:
+                time.sleep(0.15)
+                self.assertEqual(exchange.polls, 1)
+                started_at = time.monotonic()
+                with exchange.lock:
+                    exchange.pending = first
+                exchange.notify()
+                self.assertTrue(delivered.wait(0.8))
+                elapsed = time.monotonic() - started_at
+                self.assertLess(elapsed, 0.5)
+                self.assertEqual(
+                    exchange.replies, [(first["key"], {"text": "fast reply"})]
+                )
+                self.assertTrue(any(item["status"] == "dispatching" for item in published))
+                self.assertTrue(any(item["status"] == "delivered" for item in published))
+                self.assertTrue(all(item.get("ok") is True for item in published))
+                stop_started = time.monotonic()
+                stop_event.set()
+                exchange.notify()
+                worker.join(0.8)
+                self.assertFalse(worker.is_alive())
+                self.assertLess(time.monotonic() - stop_started, 0.5)
+            finally:
+                stop_event.set()
+                exchange.notify()
+                worker.join(3)
+
+    def test_event_driven_listener_cancels_inflight_immediately_on_scope_change(self):
+        initial = turn("d" * 64)
+        ready, cancelled = threading.Event(), threading.Event()
+
+        class EventExchange:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.cond = threading.Condition(self.lock)
+                self.seq = 0
+                self.pending = initial
+                self.replies = []
+
+            def current_seq(self):
+                with self.lock:
+                    return self.seq
+
+            def notify(self):
+                with self.lock:
+                    self.seq += 1
+                    self.cond.notify_all()
+
+            def wait_change(self, seq, timeout, *, stop_event=None, extra_event=None):
+                deadline = time.monotonic() + timeout
+                with self.lock:
+                    while (
+                        self.seq == seq
+                        and not (stop_event and stop_event.is_set())
+                        and not (extra_event and extra_event.is_set())
+                    ):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self.cond.wait(remaining)
+                    return self.seq
+
+            def poll(self, *, key=None, skip=(), target=None, require_verified=False):
+                with self.lock:
+                    selected = self.pending
+                    if selected is None or selected["key"] in skip:
+                        return None
+                    if key is not None and selected["key"] != key:
+                        return None
+                    return selected
+
+            def reply(self, pending, response):
+                self.replies.append((pending, response))
+
+        def slow_dispatch(_config, _turn, cancel):
+            ready.set()
+            if cancel.wait(3):
+                cancelled.set()
+            return {"text": "late"}
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(wake_transports, "dispatch", side_effect=slow_dispatch),
+        ):
+            exchange = EventExchange()
+            stop_event = threading.Event()
+            listener = wake.Listener(
+                exchange, {"agent": "codex"}, Path(directory), stop_event=stop_event
+            )
+            worker = threading.Thread(target=listener.run, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(ready.wait(2))
+                changed_at = time.monotonic()
+                with exchange.lock:
+                    exchange.pending = dict(
+                        initial,
+                        context={"snapshot": {"id": "room", "accessRevision": 1}},
+                    )
+                exchange.notify()
+                self.assertTrue(cancelled.wait(0.8))
+                self.assertLess(time.monotonic() - changed_at, 0.5)
+                stop_event.set()
+                exchange.notify()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(
+                    listener.records[initial["key"]]["status"], "cancelled"
+                )
+                self.assertFalse(exchange.replies)
+            finally:
+                stop_event.set()
+                exchange.notify()
+                worker.join(3)
+
+    def test_event_driven_dsh_play_wakes_immediately_on_receipt(self):
+        current = {
+            "key": "e" * 64,
+            "target": {"room": "room", "seat": "guest", "generation": 1},
+            "job": {
+                "id": "job-dsh-fast",
+                "step": 0,
+                "seat": "guest",
+                "channel": "ic",
+                "expires": time.time() + 60,
+                "event": {"channel": "ic", "knowers": "public"},
+            },
+            "context": {"snapshot": {"id": "room", "accessRevision": 0}},
+        }
+
+        class EventExchange:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.cond = threading.Condition(self.lock)
+                self.seq = 0
+                self.receipt_value = {"result": "queued"}
+                self.replied = threading.Event()
+
+            def current_seq(self):
+                with self.lock:
+                    return self.seq
+
+            def notify(self):
+                with self.lock:
+                    self.seq += 1
+                    self.cond.notify_all()
+
+            def wait_change(self, seq, timeout, *, stop_event=None, extra_event=None):
+                deadline = time.monotonic() + timeout
+                with self.lock:
+                    while self.seq == seq and not (stop_event and stop_event.is_set()):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self.cond.wait(remaining)
+                    return self.seq
+
+            def poll(self, **_options):
+                return current
+
+            def reply(self, _turn, _answer):
+                self.replied.set()
+                return {"queued": True}
+
+            def receipt(self, _turn):
+                with self.lock:
+                    return dict(self.receipt_value)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            exchange = EventExchange()
+            listener = wake.Listener(
+                exchange,
+                {"agent": "dsh", "workspace": tmp, "session": None},
+                Path(tmp),
+            )
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "fast-session"
+            peer.prompt.return_value = '{"text":"quick"}'
+
+            def publish_receipt():
+                exchange.replied.wait(2)
+                time.sleep(0.05)
+                with exchange.lock:
+                    exchange.receipt_value = {"result": "published", "eventId": 9}
+                exchange.notify()
+
+            notifier = threading.Thread(target=publish_receipt, daemon=True)
+            notifier.start()
+            started = time.monotonic()
+            result = dsh.play(listener, current)
+            elapsed = time.monotonic() - started
+            notifier.join(2)
+            self.assertEqual(result, "published")
+            self.assertLess(elapsed, 0.35)
+
+    def test_attach_wake_start_wake_and_stop_delegate_to_device_control_ipc(self):
+        config = {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exchange = root / "exchange"
+            exchange.mkdir()
+            admin = root / device.ADMIN
+            admin.mkdir()
+            (admin / portable.ROUTE).write_text("{}", encoding="utf-8")
+
+            # attach_wake leaves report untouched if portable already started wake.
+            preattached = {
+                "ok": True,
+                "exchange": str(exchange),
+                "wake": {"ok": True, "enabled": True, "pid": 99},
+            }
+            with patch.object(agent_setup, "start_wake") as start_mock:
+                self.assertEqual(
+                    agent_setup.attach_wake(preattached, config), preattached
+                )
+                start_mock.assert_not_called()
+
+            # start_wake uses device-control IPC wake-start when available.
+            inproc = {"ok": True, "enabled": True, "status": "waiting", "pid": 777}
+            with (
+                patch.object(
+                    portable, "ipc_connection", return_value=inproc
+                ) as ipc_mock,
+                patch.object(agent_setup, "launch_worker") as spawn_mock,
+            ):
+                self.assertEqual(agent_setup.start_wake(exchange, config), inproc)
+                ipc_mock.assert_called_once_with(
+                    admin, "wake-start", {"config": config}, reply_timeout=25
+                )
+                spawn_mock.assert_not_called()
+
+            # Old portable worker error falls back cleanly to standalone _wake-worker.
+            standalone = {"ok": True, "enabled": True, "status": "waiting", "pid": 888}
+            with (
+                patch.object(
+                    portable,
+                    "ipc_connection",
+                    side_effect=ValueError("无效的设备管理请求。"),
+                ),
+                patch.object(
+                    agent_setup, "launch_worker", return_value=standalone
+                ) as spawn_mock,
+            ):
+                self.assertEqual(agent_setup.start_wake(exchange, config), standalone)
+                spawn_mock.assert_called_once()
+
+            # Real validation/conflict errors propagate without spawning standalone worker.
+            with (
+                patch.object(
+                    portable,
+                    "ipc_connection",
+                    side_effect=ValueError(
+                        "A different wake configuration is running. Stop it before changing adapters."
+                    ),
+                ),
+                patch.object(agent_setup, "launch_worker") as spawn_mock,
+            ):
+                with self.assertRaisesRegex(
+                    client.BridgeError, "different wake configuration"
+                ):
+                    agent_setup.start_wake(exchange, config)
+                spawn_mock.assert_not_called()
+
+            # wake.stop delegates to device-control IPC wake-stop when non-QQ.
+            stopped = {"ok": True, "enabled": False, "status": "stopped"}
+            with (
+                patch.object(
+                    wake, "status", return_value={"ok": True, "enabled": True, "agent": "webhook"}
+                ),
+                patch.object(
+                    portable, "ipc_connection", return_value=stopped
+                ) as ipc_mock,
+            ):
+                self.assertEqual(wake.stop(exchange), stopped)
+                ipc_mock.assert_called_once_with(
+                    admin, "wake-stop", {}, reply_timeout=23
+                )
+
+            # wake.stop skips IPC for deepseek-qq and falls back cleanly on old workers.
+            with (
+                patch.object(
+                    wake,
+                    "status",
+                    return_value={"ok": True, "enabled": True, "agent": "deepseek-qq"},
+                ),
+                patch.object(portable, "ipc_connection") as ipc_mock,
+                patch.object(wake, "running", return_value=None),
+            ):
+                wake.stop(exchange)
+                ipc_mock.assert_not_called()
+
+            with (
+                patch.object(
+                    wake, "status", return_value={"ok": True, "enabled": False, "status": "stopped"}
+                ),
+                patch.object(
+                    portable,
+                    "ipc_connection",
+                    side_effect=ValueError("无效的设备管理请求。"),
+                ),
+                patch.object(wake, "running", return_value=None),
+            ):
+                self.assertEqual(wake.stop(exchange), stopped)
+
 
 class WakeCliTests(unittest.TestCase):
     def setUp(self):
@@ -409,7 +792,7 @@ class WakeCliTests(unittest.TestCase):
         code = self.owner.api(api + "/pair", {"requestId": uid()})["code"]
         process, report = self.pair(code, *self.flags)
         self.assertTrue(report["wake"]["enabled"])
-        self.assertNotEqual(report["pid"], report["wake"]["pid"])
+        self.assertEqual(report["pid"], report["wake"]["pid"])
         self.assertEqual(
             self.in_exchange("wake", *self.flags)["pid"], report["wake"]["pid"]
         )
@@ -434,7 +817,9 @@ class WakeCliTests(unittest.TestCase):
             lambda: self.in_exchange("wake-status")["status"] == "delivered"
         )
         self.assertFalse(self.in_exchange("wake-stop")["enabled"])
-        self.assertTrue(self.in_exchange("wake", *self.flags)["enabled"])
+        restarted = self.in_exchange("wake", *self.flags)
+        self.assertTrue(restarted["enabled"])
+        self.assertEqual(restarted["pid"], report["pid"])
         with self.assertRaises(queue.Empty):
             self.posts.get(timeout=2)
         self.assertTrue(self.in_exchange("next-turn", "--key", "0" * 64)["waiting"])
@@ -462,7 +847,9 @@ class WakeCliTests(unittest.TestCase):
         code = self.owner.action(self.room, "seat.pair", {"seat": seat})["code"]
         _, report = self.pair(code)
         self.assertNotIn("wake", report)
-        self.assertTrue(self.in_exchange("wake", *self.flags)["enabled"])
+        started = self.in_exchange("wake", *self.flags)
+        self.assertTrue(started["enabled"])
+        self.assertNotEqual(report["pid"], started["pid"])
         self.owner.action(self.room, "ai.wake", {"seat": seat})
         payload, _ = self.posts.get(timeout=12)
         self.assertEqual(payload["target"], {"room": self.room, "seat": seat})

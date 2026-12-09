@@ -137,7 +137,7 @@ def lock_seat_directory(stack, path):
 
 
 def attach_wake(report, config):
-    if config is None:
+    if config is None or "wake" in report:
         return report
     try:
         listener = start_wake(Path(report["exchange"]), config)
@@ -384,7 +384,25 @@ def read_wake_config():
     return config
 
 
-def start_wake(exchange, config):
+def _start_wake_ipc(exchange, config):
+    admin = exchange.parent / device.ADMIN
+    if not (admin / portable.ROUTE).is_file():
+        return None
+    try:
+        return portable.ipc_connection(
+            admin, "wake-start", {"config": config}, reply_timeout=25
+        )
+    except portable.ExchangeOffline:
+        return None
+    except portable.ExchangeDeadline as exc:
+        raise client.BridgeError(str(exc)) from None
+    except ValueError as exc:
+        if str(exc) == "无效的设备管理请求。":
+            return None
+        raise client.BridgeError(str(exc)) from None
+
+
+def _start_wake_standalone(exchange, config):
     from . import wake
 
     def existing():
@@ -408,6 +426,12 @@ def start_wake(exchange, config):
         if report := existing():
             return report
         raise
+
+
+def start_wake(exchange, config):
+    if (result := _start_wake_ipc(exchange, config)) is not None:
+        return result
+    return _start_wake_standalone(exchange, config)
 
 
 def wake_command(command, argv):
@@ -470,8 +494,10 @@ def wake_command(command, argv):
         except KeyboardInterrupt:
             return 0
     else:
-        result = start_wake(exchange, selected)
-        device.persist_listener(exchange, selected)
+        result = _start_wake_ipc(exchange, selected)
+        if result is None:
+            result = _start_wake_standalone(exchange, selected)
+            device.persist_listener(exchange, selected)
         emit(result)
     return 0
 

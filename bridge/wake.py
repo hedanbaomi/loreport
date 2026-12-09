@@ -11,9 +11,11 @@ from pathlib import Path
 
 from integrations import mcp_stdio
 
-from . import client, portable, wake_transports
+from . import client, device, portable, wake_transports
 
 POLL_INTERVAL = 1
+IDLE_WAIT_MAX = 5.0
+INFLIGHT_CHECK_INTERVAL = 1.0
 IPC_TIMEOUT = 7
 LEGACY_REFRESH = 0.5
 # Existing bridges publish a sixty-second manifest after their two-second poll.
@@ -270,8 +272,30 @@ class Exchange:
         return stamp, attested
 
 
+def _supports_wait(exchange):
+    cls = type(exchange)
+    attrs = getattr(exchange, "__dict__", ())
+    has_wait = callable(getattr(cls, "wait_change", None)) or (
+        "wait_change" in attrs and callable(attrs["wait_change"])
+    )
+    has_seq = callable(getattr(cls, "current_seq", None)) or (
+        "current_seq" in attrs and callable(attrs["current_seq"])
+    )
+    return has_wait and has_seq
+
+
+def _notify_exchange(exchange):
+    cls = type(exchange)
+    if callable(getattr(cls, "notify", None)):
+        exchange.notify()
+        return
+    attrs = getattr(exchange, "__dict__", ())
+    if "notify" in attrs and callable(attrs["notify"]):
+        attrs["notify"]()
+
+
 class Dispatch:
-    def __init__(self, config, turn):
+    def __init__(self, config, turn, *, on_done=None):
         self.turn = turn
         self.scope = scope(turn)
         self.cancel = threading.Event()
@@ -279,6 +303,7 @@ class Dispatch:
         self.answer = None
         self.reply_attempts = 0
         self.reply_at = 0
+        self._on_done = on_done
         self.thread = threading.Thread(
             target=self.run, args=(config,), daemon=True, name="byoh-wake-dispatch"
         )
@@ -293,10 +318,15 @@ class Dispatch:
             self.result.put((None, str(exc)))
         except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             self.result.put((None, "The local wake transport failed."))
+        finally:
+            if self._on_done is not None:
+                self._on_done()
 
 
 class Listener:
-    def __init__(self, exchange, config, directory):
+    def __init__(
+        self, exchange, config, directory, *, stop_event=None, on_publish=None
+    ):
         self.exchange = exchange
         self.directory = directory
         self.config = config
@@ -306,6 +336,10 @@ class Listener:
         self.inflight = None
         self.published = None
         self.last_reply = None
+        self.stop_event = stop_event
+        self.on_publish = on_publish
+        self.dispatch_done = threading.Event()
+        self._marks = 0
 
     def publish(self, status, *, attempts=0, reason=None):
         report = {
@@ -317,6 +351,7 @@ class Listener:
             **({"lastReply": self.last_reply} if self.last_reply else {}),
             **({"reason": reason} if reason else {}),
         }
+        public = dict(ok=True, **report)
         if report != self.published:
             status_file(
                 client.atomic_json,
@@ -324,7 +359,9 @@ class Listener:
                 {"run": self.run_id, "config": self.signature, "report": report},
             )
             self.published = report
-        return dict(ok=True, **report)
+            if self.on_publish is not None:
+                self.on_publish(dict(public))
+        return public
 
     def mark(self, turn, status, attempts, *, next_at=0):
         key = turn["key"]
@@ -338,6 +375,7 @@ class Listener:
         }
         if len(self.records) > MAX_RECORDS:
             del self.records[next(iter(self.records))]
+        self._marks += 1
         client.atomic_json(self.directory / "jobs.json", self.records)
 
     def retry_previous_failures(self):
@@ -350,11 +388,66 @@ class Listener:
             client.atomic_json(self.directory / "jobs.json", self.records)
 
     def stopped(self):
+        if self.stop_event is not None and self.stop_event.is_set():
+            return True
         return status_file(
             client.load_json, self.directory / "stop.json", limit=1024
         ) == {
             "run": self.run_id,
         }
+
+    def _on_dispatch_done(self):
+        self.dispatch_done.set()
+        _notify_exchange(self.exchange)
+
+    def current_seq(self):
+        if not _supports_wait(self.exchange):
+            return None
+        seq = self.exchange.current_seq()
+        return seq if type(seq) is int else None
+
+    def next_retry_delay(self, max_wait=IDLE_WAIT_MAX):
+        now = time.time()
+        delay = max_wait
+        for record in self.records.values():
+            if record.get("status") == "retrying" and record.get("next_at", 0) > now:
+                delay = min(delay, max(0.0, record["next_at"] - now))
+        return delay
+
+    def wait_change(self, seq, timeout):
+        if timeout <= 0:
+            return
+        if self.stop_event is not None and self.stop_event.is_set():
+            return
+        waiting_dispatch = self.inflight is not None and self.inflight.answer is None
+        if waiting_dispatch and self.dispatch_done.is_set():
+            return
+        if type(seq) is int and _supports_wait(self.exchange):
+            extra = self.dispatch_done if waiting_dispatch else None
+            try:
+                self.exchange.wait_change(
+                    seq,
+                    timeout,
+                    stop_event=self.stop_event,
+                    extra_event=extra,
+                )
+            except TypeError:
+                self.exchange.wait_change(seq, timeout)
+            return
+        if waiting_dispatch:
+            if self.stop_event is not None:
+                deadline = time.monotonic() + timeout
+                while not self.stop_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or self.dispatch_done.wait(min(remaining, 0.2)):
+                        return
+                return
+            self.dispatch_done.wait(timeout)
+            return
+        if self.stop_event is not None:
+            self.stop_event.wait(timeout)
+            return
+        time.sleep(timeout)
 
     def fail(self, turn, attempts, reason):
         if attempts <= len(RETRY_DELAYS):
@@ -406,7 +499,8 @@ class Listener:
             turn = safe_turn
         self.mark(turn, "dispatching", attempts)
         self.publish("dispatching", attempts=attempts)
-        self.inflight = Dispatch(self.config, turn)
+        self.dispatch_done.clear()
+        self.inflight = Dispatch(self.config, turn, on_done=self._on_dispatch_done)
 
     def finish(self):
         started = self.inflight
@@ -481,18 +575,46 @@ class Listener:
     def run(self):
         try:
             while not self.stopped():
+                seq = self.current_seq()
+                was_inflight = self.inflight is not None
+                before_marks = self._marks
+                failed = False
                 try:
-                    if self.inflight is not None:
+                    if was_inflight:
+                        self.dispatch_done.clear()
                         self.finish()
                     else:
                         self.begin()
                 except BridgeStopped:
                     break
                 except (OSError, ValueError, client.BridgeError):
+                    failed = True
                     self.publish(
                         "waiting", reason="The bridge could not verify an active turn."
                     )
-                time.sleep(POLL_INTERVAL)
+                if self.stopped():
+                    break
+                if (
+                    self.inflight is None
+                    and not failed
+                    and (was_inflight or self._marks != before_marks)
+                ):
+                    continue
+                if self.inflight is not None:
+                    delay = INFLIGHT_CHECK_INTERVAL
+                    if self.inflight.answer is not None:
+                        delay = min(
+                            INFLIGHT_CHECK_INTERVAL,
+                            max(0.0, self.inflight.reply_at - time.monotonic()),
+                        )
+                    self.wait_change(seq, delay)
+                else:
+                    max_wait = (
+                        POLL_INTERVAL
+                        if failed or type(seq) is not int
+                        else IDLE_WAIT_MAX
+                    )
+                    self.wait_change(seq, self.next_retry_delay(max_wait))
         finally:
             if self.inflight is not None:
                 self.inflight.cancel.set()
@@ -546,6 +668,26 @@ def status(exchange):
 
 
 def stop(exchange, *, timeout=23):
+    admin = exchange.parent / device.ADMIN
+    if (
+        (admin / portable.ROUTE).is_file()
+        and status(exchange).get("agent") != "deepseek-qq"
+    ):
+        try:
+            result = portable.ipc_connection(
+                admin, "wake-stop", {}, reply_timeout=timeout
+            )
+        except (
+            portable.ExchangeOffline,
+            portable.ExchangeDeadline,
+            ValueError,
+            OSError,
+            client.BridgeError,
+        ):
+            pass
+        else:
+            if isinstance(result, dict) and not result.get("enabled"):
+                return result
     state = running(exchange, wait=8)
     if state is None:
         return status(exchange)

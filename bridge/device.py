@@ -15,7 +15,7 @@ from . import client, vault, wake_transports
 
 PROFILE = "device.json"
 ADMIN = "device-control"
-REPORT_INTERVAL = 15
+REPORT_INTERVAL = 19
 MANUAL_HOSTS = ("other", "antigravity", "qq")
 ACTIVE_STATES = {"waiting", "dispatching", "queued", "retrying", "failed", "stopped"}
 
@@ -156,12 +156,15 @@ def remember(worker):
         )
 
 
-def wake_summary(worker, stopped=False):
+def _wake_summary(config, host, probed, wake_host, exchange, *, stopped=False):
     from . import wake
 
-    config = worker.wake_config
-    selected = config["agent"] if config else worker.host
-    raw = wake.status(worker.root / "exchange") if not stopped else {}
+    selected = config["agent"] if config else host
+    if stopped:
+        raw = {}
+    else:
+        inproc = wake_host.status() if wake_host is not None else None
+        raw = inproc if inproc is not None else wake.status(exchange)
     running = raw.get("enabled") is True
     agent = raw.get("agent") if running else selected
     if agent == "deepseek-qq":
@@ -180,7 +183,7 @@ def wake_summary(worker, stopped=False):
     capability, verification = "manual", "unknown"
     if agent in ("dsh", "codex") and running:
         capability = "cold"
-        verification = "probed" if worker.probed and agent == "dsh" else "detected"
+        verification = "probed" if probed and agent == "dsh" else "detected"
     elif agent in ("qq", "webhook") and running:
         capability, verification = "session", "detected"
     elif config:
@@ -190,43 +193,86 @@ def wake_summary(worker, stopped=False):
     )
 
 
+def wake_summary(worker, stopped=False):
+    with worker.lock:
+        config = worker.wake_config
+        host = worker.host
+        probed = worker.probed
+        wake_host = getattr(worker, "wake_host", None)
+        exchange = worker.root / "exchange"
+    return _wake_summary(config, host, probed, wake_host, exchange, stopped=stopped)
+
+
 def report(worker, *, stopped=False):
     """Send only bounded enums and the current assignment, never raw status."""
-    if not worker.token or worker.generation is None:
-        return
+    with worker.lock:
+        token = worker.token
+        generation = worker.generation
+        if not token or generation is None:
+            return
+        ready = worker.ready
+        connection_error = worker.connection_error
+        recovery = worker.recovery
+        target = dict(worker.target) if worker.target else None
+        config = dict(worker.wake_config) if worker.wake_config else None
+        host = worker.host
+        probed = worker.probed
+        wake_host = getattr(worker, "wake_host", None)
+        exchange = worker.root / "exchange"
+        server = worker.server
+    got_409 = False
     try:
         state = (
             "stopped"
             if stopped
             else "ready"
-            if worker.ready
+            if ready
             else "reconnecting"
-            if worker.connection_error
+            if connection_error
             else "waiting"
         )
-        target = worker.target
         payload = {
-            "generation": worker.generation,
+            "generation": generation,
             "target": {k: target[k] for k in ("room", "seat", "accessRevision")}
             if target
             else None,
-            "bridge": {"state": state, "recovery": worker.recovery},
-            "wake": wake_summary(worker, stopped),
+            "bridge": {"state": state, "recovery": recovery},
+            "wake": _wake_summary(
+                config, host, probed, wake_host, exchange, stopped=stopped
+            ),
         }
-        now = time.monotonic()
-        if payload == worker.last_report and now < worker.next_report:
-            return
-        # Reporting is optional for old servers. A report failure cannot
-        # invalidate a device: only agent-target authenticates its revocation.
-        worker.last_report, worker.next_report = payload, now + REPORT_INTERVAL
-        client.request_json(
-            worker.server.base + "/api/bridge/agent-report",
-            payload,
-            token=worker.token,
-            timeout=3,
-        )
+        with worker._report_lock:
+            now = time.monotonic()
+            if not stopped and payload == worker.last_report and now < worker.next_report:
+                return
+            # Reporting is optional for old servers. A report failure cannot
+            # invalidate a device: only agent-target authenticates its revocation.
+            try:
+                agent_report = getattr(server, "agent_report", None)
+                if callable(agent_report):
+                    agent_report(token, payload, timeout=3)
+                else:
+                    client.request_json(
+                        server.base + "/api/bridge/agent-report",
+                        payload,
+                        token=token,
+                        timeout=3,
+                    )
+            except client.HTTPFailure as exc:
+                if exc.status == 409:
+                    worker.last_report = None
+                    got_409 = True
+                else:
+                    worker.last_report, worker.next_report = payload, now + REPORT_INTERVAL
+                # Never revoke or forget credentials on agent-report 401/409.
+            else:
+                worker.last_report, worker.next_report = payload, now + REPORT_INTERVAL
     except (client.BridgeError, ValueError, OSError, TypeError, KeyError):
         return
+    if got_409 and not stopped:
+        with worker.lock:
+            worker.needs_refresh = True
+        worker.nudge()
 
 
 class Control:
@@ -236,19 +282,104 @@ class Control:
         self.worker = worker
         self.stop = threading.Event()
         self.sent = threading.Event()
+        self._wake_op_lock = threading.Lock()
+
+    def _ensure_active(self):
+        if self.stop.is_set() or self.worker.stopping.is_set() or self.worker.revoked:
+            raise ValueError("设备正在停止。")
 
     def __call__(self, name, data):
         worker = self.worker
-        with worker.lock:
-            if not isinstance(data, dict) or self.stop.is_set() or worker.revoked:
-                raise ValueError("设备正在停止。")
-            if name == "stop" and not data:
+        if not isinstance(data, dict):
+            raise ValueError("设备正在停止。")
+        if name == "stop" and not data:
+            with worker.lock:
+                self._ensure_active()
                 self.sent.clear()
                 self.stop.set()
-            elif name == "forget" and not data:
-                forget(worker.root)
-                worker.recovery = "memory"
-            elif name == "set-wake" and set(data) == {"config"}:
+                worker.stopping.set()
+                recovery = worker.recovery
+            worker.nudge()
+            worker.notify_state()
+            return {"ok": True, "pid": os.getpid(), "recovery": recovery}
+        if name == "wake-start" and set(data) == {"config"}:
+            config = data["config"]
+            if config is None:
+                raise client.BridgeError("本机唤醒配置无效，请重新配置。")
+            validate_wake(config)
+            with self._wake_op_lock:
+                with worker.lock:
+                    self._ensure_active()
+                    wake_host = getattr(worker, "wake_host", None)
+                if wake_host is None:
+                    raise ValueError("无效的设备管理请求。")
+                already_running = wake_host.status() is not None
+                wake_report = wake_host.start(config)
+                rollback = False
+                stopping_race = False
+                with worker.lock:
+                    if (
+                        self.stop.is_set()
+                        or worker.stopping.is_set()
+                        or worker.revoked
+                    ):
+                        stopping_race = True
+                    else:
+                        prior = worker.wake_config
+                        prior_probed = worker.probed
+                        worker.wake_config = dict(config)
+                        try:
+                            if worker.recovery == "secure":
+                                save_profile(worker)
+                        except (client.BridgeError, OSError):
+                            worker.wake_config = prior
+                            worker.probed = prior_probed
+                            rollback = True
+                        else:
+                            worker.probed = bool(
+                                worker.wake_config
+                                and worker.wake_config["agent"] == "dsh"
+                            )
+                if stopping_race:
+                    if not already_running:
+                        with contextlib.suppress(client.BridgeError, OSError):
+                            wake_host.stop()
+                    raise ValueError("设备正在停止。")
+                if rollback:
+                    if not already_running:
+                        with contextlib.suppress(client.BridgeError, OSError):
+                            wake_host.stop()
+                    raise ValueError("无法保存唤醒设置。")
+                worker.schedule_report()
+                return wake_report
+        if name == "wake-stop" and not data:
+            from . import wake
+
+            with self._wake_op_lock:
+                with worker.lock:
+                    self._ensure_active()
+                    wake_host = getattr(worker, "wake_host", None)
+                    exchange = worker.root / "exchange"
+                if wake_host is not None:
+                    wake_host.stop()
+                with worker.lock:
+                    self._ensure_active()
+                    prior = worker.wake_config
+                    prior_probed = worker.probed
+                    worker.wake_config = None
+                    worker.probed = False
+                    try:
+                        if worker.recovery == "secure":
+                            save_profile(worker)
+                    except (client.BridgeError, OSError):
+                        worker.wake_config = prior
+                        worker.probed = prior_probed
+                        raise ValueError("无法保存唤醒设置。") from None
+                worker.schedule_report()
+                return wake.status(exchange)
+        if name == "set-wake" and set(data) == {"config"}:
+            with self._wake_op_lock, worker.lock:
+                self._ensure_active()
                 validate_wake(data["config"])
                 prior = worker.wake_config
                 worker.wake_config = data["config"]
@@ -261,9 +392,22 @@ class Control:
                 worker.probed = bool(
                     worker.wake_config and worker.wake_config["agent"] == "dsh"
                 )
-            elif name != "inspect" or data:
+                recovery = worker.recovery
+            worker.schedule_report()
+            return {"ok": True, "pid": os.getpid(), "recovery": recovery}
+        with worker.lock:
+            self._ensure_active()
+            if name == "forget" and not data:
+                forget(worker.root)
+                worker.recovery = "memory"
+                recovery = worker.recovery
+            elif name == "inspect" and not data:
+                recovery = worker.recovery
+            else:
                 raise ValueError("无效的设备管理请求。")
-            return {"ok": True, "pid": os.getpid(), "recovery": worker.recovery}
+        if name == "forget":
+            worker.schedule_report()
+        return {"ok": True, "pid": os.getpid(), "recovery": recovery}
 
 
 def manage(exchange, name):

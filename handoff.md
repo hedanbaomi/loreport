@@ -4,6 +4,32 @@
 
 ## 当前交接点 · 2026-12-10
 
+### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P2 长轮询、连接复用与监听进程合并
+
+基于 `d860803` 实现并完成独立安全/并发审查收口与同口径基准验收后，已提交至本地 `main`，尚未推送或部署。本轮服务端零代码改动（直接复用既有 `/api/bridge/state?since=&wait=` 长轮询协议）。详细基准对比见[P2 性能对比证据](evidence/p2-benchmark/README.md)。
+
+- **P2-1（`bridge/client.py`、`bridge/portable.py`、`bridge/device.py`）**　引入 HTTP/1.1 Keep-Alive 双通道连接池（`_api_pool` 服务常规 API 与上报，`_poll_pool` 专用于长轮询，直连无代理并按 `SSL_CERT_FILE`/`SSL_CERT_DIR` 缓存 `SSLContext`）；通过 `PollInterrupted` 与 `Server.arm_poll()` / `interrupt_poll()`（懒加载 `socketpair` + `select`，TLS 侧使用安全 `socket.socket.shutdown`）在换房、撤权、停机或本地有待提交工作时 `<1s` 打断阻塞长轮询；`Worker.step()` 重构为无锁三阶段长轮询（`GET /api/bridge/state?since=&wait=20`，`LONG_POLL_WAIT = 20`，`REPORT_INTERVAL = 19` 兼顾 45s 在线心跳与 90s 上报有效期）；严格限定仅在复用连接（`reused is True`）遇到陈旧套接字错误且 `retry_stale=True` 时重试一次，对 `pair_agent`、`redeem`、`enter_agent`、`connect`、`handover` 保持 `retry_stale=False`。零服务端改动。
+- **P2-2（`bridge/portable.py`、`bridge/wake.py`、`bridge/dsh.py`、`bridge/agent_setup.py`）**　新增进程内 `LocalExchange` 与 `WakeHost`，将便携桥接与受管自动唤醒监听合并为单个 Python 进程；`Listener`、`dsh.listen()` 与 `dsh.play()` 转为事件驱动等待，消除原 1 秒文件轮询；`device.Control` 的 `device-control` 本机 IPC 新增 `wake-start` / `wake-stop` 委托以支持不停桥接启停受管监听；保留独立监听进程回退路径，兼容旧版单房手工桥接、旧版便携进程以及外部 `deepseek-qq` 宿主隔离。
+- **审查收口（提交前修复）**　① 解决 `Worker.step()` 阶段 2 与 `_PollPool.request()` 之间的丢失唤醒竞态，引入 `_PollPool._interrupt_seq` 与 `Server.arm_poll()`（在持有 `Worker.lock` 时于 `wakeup.clear()` 前武装），并在 `tests/test_p2_network.py` 与 `tests/test_p2_consolidation.py` 补齐回归；② 修复连续被拒回复（`_bridge_reply_denials >= 3`）、损坏/残留 `.response.json` 或非整型 `cursor` 可能触发 `wait=0` 空转的风险，将 `_has_local_work()` 收紧为仅统计有效待处理工作（排除 `"rejected"` 回执）并在阶段 3 增加 `sleep_fallback` 兜底，补齐单元测试。
+
+**P2-3 验收记录**
+
+- **全量 Python 回归**（Windows Python 3.11.9，注入 `openssl`）：`py -3.11 -B -m unittest discover -s tests` 运行 **377 项，371 通过，6 项按环境跳过，0 失败**（含 `tests/test_p2_network.py` 16/16、`tests/test_p2_consolidation.py` 14/14 及扩展的 `tests/test_wake_listener.py`；跳过项为 Windows 符号链接权限、Linux bubblewrap、3 项 `BYOH_TEST_QQ_BRIDGE`、1 项 `BYOH_PREVIOUS_SOURCE`）。
+- **旧版升级回归**：`test_previous_release.py`（`BYOH_PREVIOUS_SOURCE` 指向 `git archive d860803` 独立副本）**1/1 通过**。
+- **Node QQ 宿主与浏览器验收**：`node --test integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 浏览器验收 **5/5 通过**（`tests/hosts_browser.py`、`tests/lobby_agents_browser.py`、`tests/agent_onboarding_browser.py`、`tests/v2_browser_acceptance.py`、`tests/v3_browser_acceptance.py`）。
+- **打包与静态检查**：`server.agent_download()` 生成的 `.pyz` 共 17 项，CRC 与工作树逐字节一致（0 差异），`--help` 执行正常；全部变更/新增 Python 文件通过 `py_compile`、`ruff check`（0 新增告警）、`git diff --check` 与 `codegraph sync`。
+
+**P1（`d860803`）vs P2 基准实测摘要**（详见[P2 性能对比证据](evidence/p2-benchmark/README.md)）
+
+- **1 席本机 HTTP 空闲（10s 预热 + 60s 采样）**：进程 `2 → 1`（-50.0%），HTTP 请求/分 `62 → 6`（-90.3%，`agent-target` `29 → 0`），新建连接 `62 → 0`（-100.0%），流量 `102,249 → 9,960 B/min`（-90.3%），RSS 中位数 `53.48 → 26.72 MiB`（-50.0%），CPU `1.375s (2.29%) → 0.156s (0.26%)`（-88.6%）。
+- **1 席本机 HTTPS 空闲**：进程 `2 → 1`（-50.0%），请求/分 `58 → 6`（-89.7%），新建 TLS 连接 `58 → 0`（-100.0%），RSS 中位数 `59.06 → 32.35 MiB`（-45.2%），CPU `4.672s (7.79%) → 0.125s (0.21%)`（-97.3%）。
+- **4 席 / 8 席本机 HTTP 空闲**：进程 `8 → 4` / `16 → 8`（每席 1 进程），请求/分 `248 → 24` / `491 → 48`（每席 6 次/分，0 新建连接），RSS 中位数 `212.90 → 106.99 MiB` / `427.31 → 214.14 MiB`（约 -50%），CPU `5.078s → 0.703s` / `10.672s → 1.438s`（-86.2% / -86.5%）。
+- **1 席主动点名延迟（10 次连续 `@` 点名）**：`点名 → Webhook` P50 `1565.0 → 136.5 ms`（-91.3%）、P95 `2552.5 → 151.7 ms`（-94.1%）；`点名 → 服务端发布` P50 `3191.3 → 687.4 ms`（-78.5%）、P95 `3969.1 → 709.5 ms`（-82.1%），10/10 均在原 `ic` 频道精准产出单条回复。全部 7 项 P2 验收门禁通过。
+
+**当前状态与剩余实机检查**
+
+- P2 已提交至本地 `main`，尚未推送或部署。仍待在对应真实环境完成手工验收：真人浏览器冷启动 `@` 点名联动独立 DSH、真实远程公网 HTTPS 域名链路，以及 macOS/Linux 实机宿主检查。
+
 ### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P1 设备恢复、三端大厅与第二宿主
 
 基于 `107f8fe` 实现并完成审查收口后已提交至本地 `main`，尚未推送或部署，未修改系统启动配置。使用说明见[接入指南](web/agent-setup.md#大厅-ai-断线与恢复)，协议见[接口手册](docs/frontend-api.md#大厅设备上报与回帖结果)。

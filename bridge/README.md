@@ -1,6 +1,6 @@
 # BYOH 本地桥接
 
-手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用一个常驻桥接和固定的 MCP/CLI 入口，一次服务一个活动房间。自动唤醒可另有监听进程。房间级手工桥接仍为每席一个进程。远程服务必须使用 HTTPS。本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不向推理接口提供宿主机工具。
+手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用单个常驻桥接进程和固定的 MCP/CLI 入口，一次服务一个活动房间，并通过 HTTP/1.1 Keep-Alive 连接复用与 `wait=20` 长轮询同步状态。受管自动唤醒监听默认合并在同一便携桥接进程内运行（通过设备控制 IPC 动态启停），仅旧版单房桥接、旧版进程或外部 QQ 宿主保留独立监听回退。房间级手工桥接仍为每席一个进程。远程服务必须使用 HTTPS。本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不向推理接口提供宿主机工具。
 
 ## 设备恢复和授权
 
@@ -127,4 +127,4 @@ python3 -m unittest discover -s tests -p test_bridge_sandbox.py -v
 
 ## 服务端接口约定
 
-`POST /api/bridge/identify {credential}` 返回 `room, seat, persona, owner, admin`；`POST /api/bridge/connect {credential, manifest, client}` 校验绑定并返回 `lease, room, seat, owner, admin` 或待交接状态。`GET /api/bridge/state?since=<revision>` 通过 Bearer lease 返回权限裁剪的 `{view, jobs, control, cursor}`，其中 `view.eventsComplete=true` 代表完整授权事件列表；快照先落盘再推进游标。`POST /api/bridge/action` 使用 Bearer lease 和 `{op,data,id,job?}`；服务端必须对 ID 做持久化幂等处理并拒绝越权操作。`bridge.reply` 包含 `job,text,channel`，`bridge.control_result` 包含 `request,text`，控制结果只能由对应管理员读取。所有来自服务器的控制请求需要 `id,seat,admin,actor,channel,operation,expires`，文件操作额外携带 `path` 和可选 `content`。源渠道为 `ic`、`ooc`、`dm/<id>` 或 `terminal/<seat>`。服务端必须确认 actor、seat、admin、来源及有效期，不能相信消息正文里自称的身份。HTTP 连接期间发送的记忆控制回执是暂态私密数据，不允许写入服务器的持久日志或数据库。
+`POST /api/bridge/identify {credential}` 返回 `room, seat, persona, owner, admin`；`POST /api/bridge/connect {credential, manifest, client}` 校验绑定并返回 `lease, room, seat, owner, admin` 或待交接状态。`GET /api/bridge/state?since=<revision>[&wait=<seconds>]` 通过 Bearer lease 返回权限裁剪的 `{view, jobs, control, cursor}`（大厅便携桥接默认以 `wait=20` 长轮询并复用 HTTP/1.1 连接，本地回复入队、控制请求或授权变更时即时中断唤醒），其中 `view.eventsComplete=true` 代表完整授权事件列表；快照先落盘再推进游标。`POST /api/bridge/action` 使用 Bearer lease 和 `{op,data,id,job?}`；服务端必须对 ID 做持久化幂等处理并拒绝越权操作。`bridge.reply` 包含 `job,text,channel`，`bridge.control_result` 包含 `request,text`，控制结果只能由对应管理员读取。所有来自服务器的控制请求需要 `id,seat,admin,actor,channel,operation,expires`，文件操作额外携带 `path` 和可选 `content`。源渠道为 `ic`、`ooc`、`dm/<id>` 或 `terminal/<seat>`。服务端必须确认 actor、seat、admin、来源及有效期，不能相信消息正文里自称的身份。HTTP 连接期间发送的记忆控制回执是暂态私密数据，不允许写入服务器的持久日志或数据库。
