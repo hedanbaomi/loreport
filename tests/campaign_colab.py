@@ -15,7 +15,6 @@ from urllib.request import Request
 
 from bridge.client import (
     HTTPAdapter,
-    HTTPFailure,
     HostPolicy,
     Memory,
     Server,
@@ -560,7 +559,7 @@ def play(table, out, report):
         )
     )
     assert not table.seats["kp"][1].state()["jobs"], "私聊自动回合未在上限停止"
-    transition = table.run_phase(
+    table.run_phase(
         Phase(
             "战斗先攻",
             "kp",
