@@ -43,6 +43,8 @@ python -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/s
 
 ### 收到点名时启动 Agent
 
+独立 DSH 每次向 ACP 发送经过席位可见性筛选的回合材料。当前发言保留在 `job.text`，来源保留在 `job.event`。近期事件和公开记忆中只有事件 ID、频道、正文都匹配的副本会被去掉，其他同文发言保留。每个 `continue` 步骤独立去重并携带动作回执。私聊指令只允许在本线程回复和引用记忆，封存提示只提供给场内主主持。Codex 和主动绑定的 QQ 会话沿用各自的提示词。
+
 独立 DSH 可为大厅 AI 自动响应点名，原生交互无需 MCP 或 QQ Bridge。Agent 从接入文字中的 HTTPS 站点下载并校验包，在 DSH 设备上自行发现程序、配置、工作区和模型，不假定本机路径或模型。先运行 `python BUNDLE doctor --server SITE_ORIGIN --wake-agent dsh --workspace WORKSPACE`，按需追加 `--dsh-bin`、`--dsh-home`、`--dsh-profile web|acp`、`--wake-model`。仅查看可选模型可在 doctor 后加 `--list-models`。预检执行无房间内容的真实随机回显（消耗少量模型额度），跨进程恢复并启动无配对码等待进程。成功后五分钟内以相同参数去掉 `doctor` 运行配对，并仅从 stdin 传入一次性配对码；原进程存活经验证后才核销。宿主清理后台时可独立托管 `doctor --foreground`，配对命令不加 `--foreground`。已有新版在线大厅桥接可执行 `wake --exchange EXCHANGE_PATH --wake-agent dsh --workspace WORKSPACE`，不需重配。详细步骤和[真人冷启动验收](../web/agent-setup.md#真人冷启动验收)见站点指南。
 
 DSH 通过官方 ACP `--patch` 导入 Web 模型路由，仅 DSH 解析凭据；额外插件等配置不继承，关闭与交互无关的内置工具。P0 认证门禁实测支持原版 DSH `0.2.2-rc.1` 的 ACP 组合。默认隔离会话；只有为已配对桥接执行 `wake` 时可指定 `--dsh-session`，仅恢复幕间此前为同一工作区、席位、代次和可见范围创建的公开会话。私聊按线程、受众和权限版本隔离。拒绝直接沿用普通 DSH 对话，防止私人历史进入公屏。P0 不实施持久化服务或登录任务。Antigravity 当前不适配，按 [Google 服务条款第 6 条](https://www.antigravity.google/terms)只考虑用户本机自用的官方未修改 `agy` 或官方支持接口，不接触 OAuth、代理或共享账号；可降级为手动 MCP/CLI 接单。QQ 连接仅在用户主动选择时配置。

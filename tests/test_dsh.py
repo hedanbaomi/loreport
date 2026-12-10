@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bridge import client, dsh, portable, wake
+from bridge import client, dsh, portable, wake, wake_transports
 from storage import uid
 from test_bridge import FakeServer
 
@@ -33,6 +33,106 @@ def options(model, *others):
             }
         ]
     }
+
+
+class TurnPromptTests(unittest.TestCase):
+    def prompt(self, turn, answer=None):
+        material = wake_transports._prompt(turn)
+        peer = Mock()
+        peer.prompt.return_value = json.dumps(answer or {"text": "收到"})
+        reply = dsh._answer(peer, material)
+        header, body = peer.prompt.call_args.args[0].rsplit("\n", 1)
+        self.assertLess(len(header), 750)
+        self.assertNotIn("QQ", header)
+        self.assertNotIn("Codex", header)
+        return header, json.loads(body), reply
+
+    def test_trigger_removed_from_history_and_public_memories_only(self):
+        events = [{"id": i, "channel": "ic", "text": f"发言 {i}"} for i in range(1, 18)]
+        events[-1].update(text="开门", name="团友", seat="player")
+        events[-2]["text"] = "开门"  # A different message with the same words.
+        turn = {
+            "job": {"channel": "ic", "text": "开门", "event": events[-1]},
+            "context": {
+                "snapshot": {"id": "r", "me": {"role": "pl"}, "events": events},
+                "shared_persona": {
+                    "public_memories": [
+                        {"source": {"room": "r", "event": i}} for i in (4, 17)
+                    ]
+                },
+            },
+        }
+        original = wake_transports._prompt(turn)
+        header, data, _ = self.prompt(turn)
+        self.assertIn("action_receipts", header)
+        self.assertNotIn("room.archive", header)
+        self.assertEqual(data["job"]["text"], "开门")
+        self.assertEqual(
+            data["job"]["event"], {"id": 17, "name": "团友", "seat": "player"}
+        )
+        context = data["context"]
+        self.assertEqual(context["snapshot"]["events"], events[1:-1])
+        self.assertEqual(context["public_memories"], [events[3]])
+        self.assertEqual(original, wake_transports._prompt(turn))
+        self.assertIn(events[-1], json.loads(original)["context"]["snapshot"]["events"])
+
+    def test_keep_history_when_trigger_is_missing_or_different(self):
+        event = {"channel": "ic", "id": 5, "text": "继续"}
+        for channel, source, text in (
+            ("ic", {}, "继续"),
+            ("ic", {"id": 5}, "其他任务"),
+            ("ooc", {"id": 5}, "继续"),
+        ):
+            with self.subTest(channel=channel, source=source, text=text):
+                header, data, _ = self.prompt(
+                    {
+                        "job": {"channel": channel, "event": source, "text": text},
+                        "context": {
+                            "snapshot": {"me": {"role": "kp"}, "events": [event]}
+                        },
+                    }
+                )
+                self.assertEqual(data["context"]["snapshot"]["events"], [event])
+                self.assertEqual("room.archive" in header, channel == "ic")
+
+    def test_private_trigger_stays_citable_without_exposing_other_audiences(self):
+        current = {
+            "channel": "dm/thread",
+            "id": 8,
+            "text": "看纸条",
+            "knowers": ["a", "b"],
+        }
+        turn = {
+            "job": {"channel": "dm/thread", "event": current, "text": current["text"]},
+            "context": {
+                "snapshot": {
+                    "threads": [{"id": "thread", "members": ["a", "b"]}],
+                    "events": [
+                        dict(current, id=6, knowers=["a"], text="不可见"),
+                        dict(current, id=7, channel="dm/other", text="其他线程"),
+                        current,
+                    ],
+                }
+            },
+        }
+        memo = {"event": 8, "text": "纸条"}
+        header, data, reply = self.prompt(
+            turn,
+            {
+                "text": "看到了",
+                "intents": [{"op": "game.roll", "data": {"expression": "1d6"}}],
+                "continue": True,
+                "memory": {"campaign": [memo, {"event": 6, "text": "越权"}]},
+            },
+        )
+        self.assertNotIn("intents", header)
+        self.assertNotIn("room.archive", header)
+        self.assertEqual(data["job"]["text"], current["text"])
+        self.assertNotIn("events", data["context"]["snapshot"])
+        self.assertEqual(reply, {"text": "看到了", "memory": {"campaign": [memo]}})
+        turn["context"]["snapshot"]["threads"][0]["members"].append("c")
+        with self.assertRaises(dsh.Error):
+            self.prompt(turn)
 
 
 class NativeProtocolTests(unittest.TestCase):
@@ -1230,6 +1330,10 @@ class DSHBridgeTests(unittest.TestCase):
             self.assertIn("action_receipts", peer.prompt.call_args.args[0])
             self.assertEqual(cls.call_count, 1)
             self.assertEqual(peer.prompt.call_count, 2)
+            for call in peer.prompt.call_args_list:
+                body = json.loads(call.args[0].rsplit("\n", 1)[1])
+                self.assertEqual(body["job"]["text"], turn["job"]["text"])
+                self.assertEqual(call.args[0].count(turn["job"]["text"]), 1)
             with self.assertRaises(ValueError):
                 listener.exchange.reply(turn, {"text": "second"})
         view = self.site.owner.api("/api/rooms/" + self.site.a)
