@@ -129,6 +129,19 @@ dialog::backdrop { background: #07122186; }
 .lobby-agent-create label, .lobby-agent-move label { flex: 1; min-width: 120px; }
 .lobby-agent-row { padding: 20px; margin-top: 12px; background: white; }
 .lobby-agent-dialog textarea { width: 100%; }
+.lobby-agent-dialog { max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: auto; }
+.lobby-agent-dialog [data-host-options] label:not([hidden]) { display: block; margin-block: 10px; }
+.lobby-agent-dialog [data-host-options] select { display: block; max-width: 100%; }
+[data-agent-details] { white-space: pre-line; overflow-wrap: anywhere; font-size: 14px; color: var(--muted); line-height: 1.7; }
+.directory-content .lobby-agent-head, .directory-content .lobby-agent-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.directory-content .lobby-agent-head { justify-content: space-between; }
+.directory-content .lobby-agent-head h3, .directory-content .lobby-agent-head p { margin: 4px 0; }
+.directory-content .lobby-agent-dialog [data-host-secure] { width: 16px; height: 16px; padding: 0; margin: 0 7px 0 0; vertical-align: middle; accent-color: var(--blue); }
+.directory-content .lobby-agent-move [hidden] { display: none; }
+.directory-content .lobby-agent-dialog textarea { padding: 10px; font: inherit; font-size: 14px; margin-bottom: 10px; }
+.directory-content .lobby-agent-move select, .directory-content .lobby-agent-create input, .directory-content .lobby-agent-dialog select { display: block; margin-top: 6px; width: 100%; }
+.directory-content .lobby-agent-row button, .directory-content .lobby-agent-create button, .directory-content .lobby-agent-dialog button { border-radius: 4px; border: 1px solid var(--rule); padding: 9px 11px; background: var(--sheet); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+.directory-content .lobby-agent-create .primary, .directory-content .lobby-agent-dialog .primary { background: var(--blue); color: white; }
 .lobby-agent-buttons { margin-block: 12px; }
 .session-desk {
   display: grid; grid-template-columns: minmax(145px, .68fr) minmax(0, 4fr); grid-template-rows: auto auto 1fr;

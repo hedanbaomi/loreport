@@ -14,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import client, portable
+from . import client, device, portable
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 STARTUP_TIMEOUT = 90
@@ -136,26 +136,27 @@ def lock_seat_directory(stack, path):
         ) from exc
 
 
-def run_bridge(server, code, restore, persona_dir, ready, wake_config=None):
-    if wake_config is not None:
-        announce = ready
+def attach_wake(report, config):
+    if config is None or "wake" in report:
+        return report
+    try:
+        listener = start_wake(Path(report["exchange"]), config)
+    except (client.BridgeError, OSError, ValueError):
+        listener = {"ok": False, "enabled": False, "status": "failed",
+                    "reason": "Could not start the local wake process."}
+    return dict(report, wake=listener)
 
-        def ready(report):
-            try:
-                wake_report = start_wake(Path(report["exchange"]), wake_config)
-            except (client.BridgeError, OSError, ValueError) as exc:
-                wake_report = {
-                    "ok": False,
-                    "enabled": False,
-                    "status": "failed",
-                    "reason": str(exc)
-                    if isinstance(exc, client.BridgeError)
-                    else "Could not start the local wake process.",
-                }
-            announce(dict(report, wake=wake_report))
 
+def run_bridge(server, code, restore, persona_dir, ready, wake_config=None, *,
+               recovery="memory", host="other"):
+    announce = ready
+    def ready(report):
+        announce(attach_wake(report, wake_config))
     if portable.CODE.fullmatch(code):
-        return portable.run(server, code, restore, persona_dir, ready, mcp_command)
+        return portable.run(server, code, restore, persona_dir, ready, mcp_command,
+                            recovery=recovery, host=host, wake_config=wake_config)
+    if recovery != "memory":
+        raise client.BridgeError("仅大厅 AI 支持设备恢复。旧席位请使用仅内存模式，或先从大厅认领。")
     identity = pairing_snapshot(server, code)
 
     home = Path.home()
@@ -304,8 +305,10 @@ def launch_worker(command, payload, timeout, subject):
             process.stdout.close()
 
 
-def launch(server, code, restore, persona_dir, wake_config=None):
-    command = [*installer_command(), "--server", server.base, "--worker"]
+def launch(server, code, restore, persona_dir, wake_config=None, *,
+           recovery="memory", host="other"):
+    command = [*installer_command(), "--server", server.base, "--worker",
+               "--token-store", recovery, "--host", host]
     if restore:
         command.extend(("--memory", restore))
     if persona_dir:
@@ -318,7 +321,12 @@ def launch(server, code, restore, persona_dir, wake_config=None):
 
 
 def add_wake_args(parser, *, required=False):
-    parser.add_argument("--wake-agent", choices=("codex", "webhook"), required=required)
+    parser.add_argument("--wake-agent", choices=("codex", "webhook", "dsh", "antigravity"), required=required)
+    parser.add_argument("--workspace")
+    parser.add_argument("--dsh-bin")
+    parser.add_argument("--dsh-home")
+    parser.add_argument("--dsh-profile", choices=("web", "acp"))
+    parser.add_argument("--dsh-session")
     parser.add_argument("--wake-model", metavar="MODEL")
     parser.add_argument("--codex-bin", metavar="PATH")
     parser.add_argument("--wake-url", metavar="URL")
@@ -327,6 +335,15 @@ def add_wake_args(parser, *, required=False):
 def get_wake_config(args):
     from . import wake_transports
 
+    if args.wake_agent == "antigravity":
+        raise client.BridgeError("当前接入工具没有可验证的 Antigravity 原生冷启动入口。可手动调用 MCP/CLI 接单，未使用配对码。")
+    if args.wake_agent == "dsh":
+        from . import dsh
+        if args.codex_bin or args.wake_url:
+            raise client.BridgeError("DSH uses its native ACP entry.")
+        return dsh.discover(args)
+    if any((args.workspace, args.dsh_bin, args.dsh_home, args.dsh_profile, args.dsh_session)):
+        raise client.BridgeError("DSH options require --wake-agent dsh.")
     if args.wake_agent is None:
         if any(
             value is not None
@@ -367,7 +384,25 @@ def read_wake_config():
     return config
 
 
-def start_wake(exchange, config):
+def _start_wake_ipc(exchange, config):
+    admin = exchange.parent / device.ADMIN
+    if not (admin / portable.ROUTE).is_file():
+        return None
+    try:
+        return portable.ipc_connection(
+            admin, "wake-start", {"config": config}, reply_timeout=25
+        )
+    except portable.ExchangeOffline:
+        return None
+    except portable.ExchangeDeadline as exc:
+        raise client.BridgeError(str(exc)) from None
+    except ValueError as exc:
+        if str(exc) == "无效的设备管理请求。":
+            return None
+        raise client.BridgeError(str(exc)) from None
+
+
+def _start_wake_standalone(exchange, config):
     from . import wake
 
     def existing():
@@ -393,6 +428,12 @@ def start_wake(exchange, config):
         raise
 
 
+def start_wake(exchange, config):
+    if (result := _start_wake_ipc(exchange, config)) is not None:
+        return result
+    return _start_wake_standalone(exchange, config)
+
+
 def wake_command(command, argv):
     from . import wake, wake_transports
 
@@ -405,18 +446,34 @@ def wake_command(command, argv):
         )
     args = parser.parse_args(argv)
     exchange = wake.exchange_path(args.exchange)
+    if command == "wake":
+        selected = get_wake_config(args)
+        if selected["agent"] == "dsh":
+            from . import dsh
+            if not (exchange / portable.ROUTE).is_file():
+                raise client.BridgeError("独立 DSH 需要已配对的大厅 AI。")
+            portable.ipc_connection(exchange, "wake_receipt", {})
+            if wake.locked(wake.state_path(exchange)):
+                raise client.BridgeError("已有监听正在运行，请先停止该监听。")
+            dsh.preflight(selected, wake.state_path(exchange))
     if command == "wake-status":
         emit(wake.status(exchange))
     elif command == "wake-stop":
         if wake.status(exchange).get("agent") == "deepseek-qq":
             raise client.BridgeError("请使用 qq-unlink --bridge-dir QQ桥接目录解除同会话绑定。")
-        emit(wake.stop(exchange))
+        result = wake.stop(exchange)
+        device.persist_listener(exchange, None)
+        emit(result)
     elif command == "_wake-worker" or args.foreground:
         worker = command == "_wake-worker"
         try:
-            config = read_wake_config() if worker else get_wake_config(args)
+            config = read_wake_config() if worker else selected
             signal.signal(signal.SIGTERM, stop_bridge)
-            wake.run(exchange, config, emit)
+            def started(report):
+                if not worker:
+                    device.persist_listener(exchange, config)
+                emit(report)
+            wake.run(exchange, config, started)
         except (
             client.BridgeError,
             wake_transports.WakeTransportError,
@@ -437,7 +494,11 @@ def wake_command(command, argv):
         except KeyboardInterrupt:
             return 0
     else:
-        emit(start_wake(exchange, get_wake_config(args)))
+        result = _start_wake_ipc(exchange, selected)
+        if result is None:
+            result = _start_wake_standalone(exchange, selected)
+            device.persist_listener(exchange, selected)
+        emit(result)
     return 0
 
 
@@ -463,6 +524,8 @@ def exchange_command(command, argv):
     if marker.is_file():
 
         def dispatch(name, payload):
+            if name not in ("next_turn", "reply", "status"):
+                raise ValueError("unknown tool")
             return portable.exchange_tool(directory, name, payload)
 
     if command == "mcp":
@@ -494,14 +557,153 @@ def exchange_command(command, argv):
     return 0
 
 
+def dsh_stage(server, config, args, doctor, argv):
+    """The preflight process becomes the bridge, so a reaped child cannot redeem."""
+    from . import dsh
+    from .wake_transports import WakeTransportError
+
+    key = client.archive_hash([server.origin, config, args.memory, args.persona_dir, args.token_store])
+    stage = Path.home() / ".byoh-agents" / ("probe-" + key)
+    if not doctor:
+        if not (stage / portable.ROUTE).is_file():
+            raise client.BridgeError(
+                "先运行 doctor。若等待进程被宿主回收，请独立托管 doctor --foreground。"
+            )
+        code = read_code()
+        if not portable.CODE.fullmatch(code):
+            raise client.BridgeError("独立 DSH 需要大厅 AI 配对码。")
+        try:
+            result = portable.ipc_connection(
+                stage, "activate", {"code": code}, reply_timeout=STARTUP_TIMEOUT + 5
+            )
+        except portable.ExchangeOffline:
+            raise client.BridgeError(
+                "预检进程不可用。请检查大厅状态，重新运行 doctor 或独立托管 doctor --foreground。"
+            ) from None
+        emit(result)
+        return 0 if result.get("ok") else 1
+    if doctor == "doctor" and not args.foreground:
+        emit(
+            launch_worker(
+                [*installer_command(), "_doctor", *argv], "", 300, "DSH doctor"
+            )
+        )
+        return 0
+
+    signal.signal(signal.SIGTERM, stop_bridge)
+    private_directory(stage.parent)
+    private_directory(stage)
+    incoming, outcome = queue.Queue(1), queue.Queue(1)
+    accepted = threading.Lock()
+    sent = threading.Event()
+
+    def receive(name, data):
+        if (
+            name != "activate"
+            or not isinstance(data, dict)
+            or not portable.CODE.fullmatch(data.get("code", ""))
+        ):
+            raise ValueError("需要大厅 AI 的一次性配对码。")
+        if not accepted.acquire(False):
+            raise ValueError("已有配对正在进行。")
+        incoming.put(data["code"])
+        try:
+            return outcome.get(timeout=STARTUP_TIMEOUT)
+        except queue.Empty:
+            raise ValueError("配对结果未知，请先检查大厅。") from None
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(client.directory_lock(stage))
+        fingerprint = client.archive_hash(dsh.settings(config))
+        report = dsh.preflight(config)
+        stack.enter_context(portable.listen(stage, receive, stack, sent=sent))
+        stack.callback(client.remove_file, stage / portable.ROUTE)
+        emit(
+            dict(
+                report, ok=True, status="awaiting_pair", expiresIn=300, pid=os.getpid()
+            )
+        )
+        try:
+            code = incoming.get(timeout=300)
+        except queue.Empty:
+            return 0
+
+        def paired(result):
+            stack.close()
+            outcome.put(result)
+
+        try:
+            if not Path(
+                config["workspace"]
+            ).is_dir() or fingerprint != client.archive_hash(dsh.settings(config)):
+                raise client.BridgeError("DSH 工作区或模型配置已变化，请重新预检。")
+            return run_bridge(
+                server, code, args.memory, args.persona_dir, paired, config,
+                recovery=args.token_store, host=args.host
+            )
+        except (client.BridgeError, WakeTransportError, OSError, ValueError) as exc:
+            outcome.put_nowait(
+                {
+                    "ok": False,
+                    "error": str(exc)
+                    if isinstance(exc, client.BridgeError)
+                    else "DSH 接入失败，请重新检查大厅和授权。",
+                }
+            )
+            # Allow the IPC response to drain before process teardown.
+            sent.wait(2)
+            return 1
+
+
 def stop_bridge(_signum, _frame):
     raise KeyboardInterrupt
+
+
+def lifecycle(command, argv):
+    parser = argparse.ArgumentParser(prog=f"byoh-agent {command}")
+    parser.add_argument("--exchange", type=Path, required=True)
+    if command == "resume":
+        parser.add_argument("--foreground", action="store_true")
+    if command == "login":
+        parser.add_argument("action", choices=("enable", "disable", "status"))
+    args = parser.parse_args(argv)
+    exchange = device.device_root(args.exchange) / "exchange"
+    if command == "login":
+        from . import login
+        emit(login.configure(exchange, args.action, installer_command(), bundle_path()))
+        return 0
+    if command in ("stop", "forget"):
+        emit(device.manage(exchange, command))
+        return 0
+    if command == "resume" and not args.foreground:
+        emit(launch_worker([*installer_command(), "_resume", "--exchange", str(exchange)],
+                           "", STARTUP_TIMEOUT, "bridge"))
+        return 0
+    announced = False
+    def ready(report, config):
+        nonlocal announced
+        emit(attach_wake(report, config))
+        announced = True
+    signal.signal(signal.SIGTERM, stop_bridge)
+    try:
+        return portable.resume(exchange, ready, mcp_command)
+    except KeyboardInterrupt:
+        return 0 if announced else 1
+    except (client.BridgeError, OSError, ValueError) as exc:
+        if announced or command != "_resume":
+            raise
+        emit({"ok": False, "error": str(exc) if isinstance(exc, client.BridgeError)
+              else "设备恢复失败，请检查本机安全存储。"})
+        return 1
 
 
 def main(argv=None):
     from .wake_transports import WakeTransportError
 
     argv = sys.argv[1:] if argv is None else argv
+    doctor = argv[0] if argv and argv[0] in ("doctor", "_doctor") else None
+    if doctor:
+        argv = argv[1:]
     worker = False
     ready = False
 
@@ -511,6 +713,8 @@ def main(argv=None):
         ready = True
 
     try:
+        if not doctor and argv and argv[0] in ("resume", "_resume", "stop", "forget", "login"):
+            return lifecycle(argv[0], argv[1:])
         if argv and argv[0] in ("qq-install", "qq-link", "qq-status", "qq-unlink", "qq-session"):
             from . import deepseek_qq
 
@@ -526,6 +730,8 @@ def main(argv=None):
             description="Pair a local BYOH Agent or room seat"
         )
         parser.add_argument("--server", required=True, metavar="ORIGIN")
+        parser.add_argument("--token-store", choices=("memory", "secure"), default="memory")
+        parser.add_argument("--host", choices=device.MANUAL_HOSTS, default="other")
         parser.add_argument(
             "--memory", metavar="PATH", help="restore matching seat memory"
         )
@@ -539,28 +745,53 @@ def main(argv=None):
             "--wake-config-stdin", action="store_true", help=argparse.SUPPRESS
         )
         add_wake_args(parser)
+        if doctor:
+            parser.add_argument("--list-models", action="store_true")
         args = parser.parse_args(argv)
         worker = args.worker
         server = client.Server(args.server)
         if server.origin[3]:
             raise client.BridgeError("Supply the server origin without a path.")
+        if doctor and (args.wake_agent == "antigravity" or args.host == "antigravity"):
+            emit(device.antigravity_probe())
+            return 0
         config = get_wake_config(args)
+        if args.host != "other" and (config or args.wake_config_stdin):
+            raise client.BridgeError("选择手动或 QQ 共享入口时不能混用其他唤醒方式。")
+        if config and config["agent"] == "dsh":
+            if doctor and args.list_models:
+                from . import dsh
+                emit(dsh.catalog(config))
+                return 0
+            return dsh_stage(server, config, args, doctor, argv)
+        if doctor:
+            emit({"ok": True, "host": config["agent"] if config else args.host,
+                  "capability": "manual" if not config else "cold" if config["agent"] == "codex" else "session",
+                  "verification": "detected" if config else "unknown", "coldVerified": False})
+            return 0
         if args.wake_config_stdin and (not worker or config is not None):
             raise client.BridgeError("Invalid local wake configuration input.")
         code = read_code()
         if args.wake_config_stdin:
             config = read_wake_config()
+            if config["agent"] == "dsh":
+                raise client.BridgeError("Run doctor first.")
         if worker or args.foreground:
             signal.signal(signal.SIGTERM, stop_bridge)
             return run_bridge(
-                server, code, args.memory, args.persona_dir, announce, config
+                server, code, args.memory, args.persona_dir, announce, config,
+                recovery=args.token_store, host=args.host
             )
-        announce(launch(server, code, args.memory, args.persona_dir, config))
+        announce(launch(server, code, args.memory, args.persona_dir, config,
+                        recovery=args.token_store, host=args.host))
         return 0
     except KeyboardInterrupt:
         return 0 if ready else 1
     except (client.BridgeError, WakeTransportError, OSError, ValueError) as exc:
-        if worker and not ready:
+        if doctor:
+            message = str(exc) if isinstance(exc, (client.BridgeError, WakeTransportError)) else "宿主预检失败，请检查配置和本机启动权限。"
+            emit({"ok": False, "error": message, "capability": "manual", "verification": "failed"})
+        elif worker and not ready:
             emit({"ok": False, "error": str(exc)})
         else:
             print(str(exc), file=sys.stderr)

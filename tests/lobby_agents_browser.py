@@ -95,7 +95,8 @@ def exercise_lobby(base, browser):
     panel.get_by_role("button", name="登记 AI").click()
     dialog = pair_dialog(page, "候鸟")
     code, message = read_code(dialog, base)
-    assert "--wake-agent codex" in message and "wake-status" in message
+    assert "--wake-agent dsh" in message and "wake-status" in message and "doctor" in message
+    assert "--wake-agent codex" not in message and "qq-link" not in message
     dialog.get_by_role("button", name="复制给 Agent").click()
     expect(page.locator("#notices")).to_have_text("已复制接入文字，可以粘贴给 Agent。")
     assert (

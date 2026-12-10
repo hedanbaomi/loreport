@@ -8,6 +8,8 @@ from threading import RLock
 
 
 PRESENCE_TTL = 45
+AGENT_REPORT_TTL = 90
+AGENT_REPLY_TTL = 3600
 
 
 class RoomRuntime:
@@ -18,6 +20,8 @@ class RoomRuntime:
         self._records = defaultdict(dict)
         self._receipts = {}
         self._presence = {}
+        self._agent_reports = {}
+        self._agent_replies = {}
         self._next_purge = 0
 
     def transaction(self, *, write=False):
@@ -41,6 +45,10 @@ class RoomRuntime:
         for key, expires in list(self._presence.items()):
             if expires < now:
                 del self._presence[key]
+        for bucket in (self._agent_reports, self._agent_replies):
+            for key, value in list(bucket.items()):
+                if value[0] <= now:
+                    del bucket[key]
 
 
 class RuntimeTransaction:
@@ -51,6 +59,8 @@ class RuntimeTransaction:
         self._records = defaultdict(dict)
         self._receipts = {}
         self._presence = {}
+        self._agent_reports = {}
+        self._agent_replies = {}
 
     @contextmanager
     def _private_guard(self):
@@ -146,8 +156,38 @@ class RuntimeTransaction:
             expires = max(self._presence.get(key, -1), runtime._presence.get(key, -1))
             return expires >= runtime.monotonic()
 
+    def _agent_value(self, pending, stored, key):
+        with self._private_guard():
+            value = pending.get(key) or stored.get(key)
+            if value and value[0] > self._runtime.monotonic():
+                return deepcopy(value[1])
+        return None
+
+    def agent_report(self, key):
+        return self._agent_value(self._agent_reports, self._runtime._agent_reports, key)
+
+    def save_agent_report(self, key, bridge, wake):
+        self._require_write()
+        with self._private_guard():
+            self._agent_reports[key] = (
+                self._runtime.monotonic() + AGENT_REPORT_TTL,
+                {"bridge": {**bridge, "lastSeenAt": int(self._runtime.clock() * 1000)},
+                 "wake": dict(wake)},
+            )
+
+    def agent_reply(self, key):
+        return self._agent_value(self._agent_replies, self._runtime._agent_replies, key)
+
+    def save_agent_reply(self, key, result, *, draft=None):
+        self._require_write()
+        with self._private_guard():
+            self._agent_replies[key] = (
+                self._runtime.monotonic() + AGENT_REPLY_TTL,
+                {"result": result, "at": int(self._runtime.clock() * 1000), "draft": draft},
+            )
+
     def commit(self):
-        if not (self._records or self._receipts or self._presence):
+        if not (self._records or self._receipts or self._presence or self._agent_reports or self._agent_replies):
             return
         runtime = self._runtime
         with runtime._lock:
@@ -155,6 +195,8 @@ class RuntimeTransaction:
             for rid, records in self._records.items():
                 runtime._records[rid].update(records)
             runtime._receipts.update(self._receipts)
+            runtime._agent_reports.update(self._agent_reports)
+            runtime._agent_replies.update(self._agent_replies)
             for key, expires in self._presence.items():
                 runtime._presence[key] = max(expires, runtime._presence.get(key, -1))
 
@@ -162,6 +204,8 @@ class RuntimeTransaction:
         self._records.clear()
         self._receipts.clear()
         self._presence.clear()
+        self._agent_reports.clear()
+        self._agent_replies.clear()
         if self._locked:
             self._locked = False
             self._runtime._lock.release()

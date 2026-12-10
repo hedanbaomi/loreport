@@ -1,0 +1,247 @@
+"""Three lobby clients against a temporary server and actual bridge reports."""
+
+import re
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_acceptance import local_server, register
+import room_runtime
+
+
+def run(base, browser):
+    context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    register(page, base, "宿主验收")
+    created = context.request.post(base + "api/rooms", data={"name": "状态换房"})
+    assert created.ok, created.text()
+    room_id = created.json()["id"]
+    page.reload()
+    panel = page.get_by_role("region", name="我的 AI")
+    panel.get_by_label("AI 名称").fill("旅伴")
+    panel.get_by_role("button", name="登记 AI").click()
+    dialog = page.get_by_role("dialog", name="连接 Agent · 旅伴")
+    field = dialog.get_by_label("发给 Agent 的接入文字")
+    expect(field).to_be_visible()
+    code = re.search(r"一次性配对码：(a1_[A-Za-z0-9_-]+)", field.input_value()).group(1)
+    result = context.request.post(base + "api/bridge/agent-pair", data={"code": code})
+    assert result.ok, result.text()
+    token = result.json()["token"]
+    agent_id = context.request.get(base + "api/agents").json()["agents"][0]["id"]
+    headers = {"Authorization": "Bearer " + token}
+    target_response = context.request.get(
+        base + "api/bridge/agent-target", headers=headers
+    ).json()
+    target = target_response["target"]
+    report = {
+        "generation": target_response["generation"],
+        "target": {k: target[k] for k in ("room", "seat", "accessRevision")},
+        "bridge": {"state": "reconnecting", "recovery": "memory"},
+        "wake": {
+            "host": "dsh",
+            "capability": "cold",
+            "verification": "probed",
+            "state": "queued",
+        },
+    }
+    response = context.request.post(
+        base + "api/bridge/agent-report", headers=headers, data=report
+    )
+    assert response.ok, response.text()
+    dialog.get_by_role("button", name="完成").click()
+
+    for route in ("", "v2/", "v3/"):
+        page.goto(base + route)
+        if route == "v2/":
+            page.get_by_test_id("lobby-tab-agents").click()
+        if route == "v3/":
+            page.get_by_role("link", name="我的 AI").click()
+        row = page.locator(f'[data-agent="{agent_id}"]')
+        expect(row.locator("[data-agent-details]")).to_contain_text(
+            "重连中", timeout=10000
+        )
+        details = row.locator("[data-agent-details]").inner_text()
+        assert all(
+            word in details
+            for word in ("仅内存", "已排队", "已探测", "最近回复：未知", "不代表真人")
+        ), details
+        room_select = row.get_by_label("目标房间")
+        room_select.select_option(room_id)
+        room_select.focus()
+        if route == "v3/":
+            extra = context.request.post(
+                base + "api/agents", data={"name": "新旅伴", "requestId": str(uuid4())}
+            )
+            assert extra.ok, extra.text()
+        page.wait_for_timeout(4200)
+        expect(room_select).to_have_value(room_id)
+        if route == "v3/":
+            assert page.locator("[data-agent]").count() == 1
+            room_select.blur()
+            expect(page.locator("[data-agent]")).to_have_count(2, timeout=8000)
+            row = page.locator(f'[data-agent="{agent_id}"]')
+            expect(row.get_by_label("目标房间")).to_have_value(room_id)
+        row.get_by_role("button", name="连接 Agent").click()
+        dialog = page.get_by_role("dialog", name="连接 Agent · 旅伴")
+        field = dialog.get_by_label("发给 Agent 的接入文字")
+        expect(field).to_be_visible()
+        page.set_viewport_size({"width": 320, "height": 700})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert dialog.evaluate("e => e.getBoundingClientRect().width <= innerWidth")
+        choices = {
+            "dsh": "--wake-agent dsh",
+            "qq": "qq-link",
+            "codex": "--wake-agent codex",
+            "other": "--host other",
+            "antigravity": "--host antigravity",
+        }
+        for host, expected in choices.items():
+            dialog.get_by_label("选择宿主").select_option(host)
+            text = field.input_value()
+            assert expected in text and "--token-store memory" in text
+            if host != "qq":
+                assert "qq-link" not in text
+            if host != "dsh":
+                assert "--wake-agent dsh" not in text
+            dialog.get_by_role("button", name="复制给 Agent").click()
+            page.wait_for_function(
+                "expected => navigator.clipboard.readText().then(text => text === expected)",
+                arg=text,
+            )
+        dialog.get_by_label("我授权在个人设备安全保存凭证（默认仅内存）").check()
+        assert "--token-store secure" in field.input_value()
+        dialog.get_by_role("button", name="完成").click()
+        for width in (320, 390, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth"
+            ), (route, width)
+        row.get_by_role("button", name="连接 QQ 会话").click()
+        qq = page.get_by_role("dialog", name="连接 QQ 会话 · 旅伴")
+        qq.get_by_label("群号或 QQ 号").fill("456")
+        for kind in ("group", "private"):
+            qq.get_by_label("QQ 会话类型").select_option(kind)
+            assert (
+                f"--conversation {kind}:456"
+                in qq.get_by_label("DeepSeek QQ Bridge 本机接入说明").input_value()
+            )
+        qq.get_by_role("button", name="完成").click()
+        page.set_viewport_size({"width": 1440, "height": 900})
+    old_ttl = room_runtime.AGENT_REPORT_TTL
+    try:
+        room_runtime.AGENT_REPORT_TTL = 1
+        assert context.request.post(
+            base + "api/bridge/agent-report", headers=headers, data=report
+        ).ok
+        expect(row.locator("[data-agent-details]")).to_contain_text(
+            "桥接状态：未知", timeout=10000
+        )
+    finally:
+        room_runtime.AGENT_REPORT_TTL = old_ttl
+    assert context.request.post(
+        base + "api/bridge/agent-report", headers=headers, data=report
+    ).ok
+    expect(row.locator("[data-agent-details]")).to_contain_text("重连中", timeout=10000)
+    assert context.request.post(
+        base + f"api/agents/{agent_id}/room", data={"room": room_id, "role": "pl"}
+    ).ok
+    expect(row.locator("[data-agent-details]")).to_contain_text(
+        "桥接状态：未知", timeout=10000
+    )
+    expect(row.locator("[data-agent-details]")).to_contain_text("最近回复：未知")
+    # Produce actual server-owned outcomes using a fresh seat lease. No status
+    # payload is allowed to provide these values.
+    target = context.request.get(
+        base + "api/bridge/agent-target", headers=headers
+    ).json()["target"]
+    entered = context.request.post(
+        base + "api/bridge/agent-enter",
+        headers=headers,
+        data={**target, "manifest": target},
+    )
+    assert entered.ok
+    lease = {"Authorization": "Bearer " + entered.json()["lease"]}
+
+    def action(op, **data):
+        r = context.request.post(
+            base + f"api/rooms/{room_id}/action",
+            data={"id": str(uuid4()), "op": op, "data": data},
+        )
+        assert r.ok, op
+        return r.json()
+
+    def answer():
+        pending = context.request.get(base + "api/bridge/state", headers=lease).json()[
+            "jobs"
+        ]
+        job = pending[0]["id"]
+        reply = context.request.post(
+            base + "api/bridge/action",
+            headers=lease,
+            data={
+                "id": "job:" + job,
+                "op": "bridge.reply",
+                "data": {"job": job, "text": "private-fixture-contents"},
+            },
+        )
+        assert reply.ok
+        return job, reply.json()
+
+    def check_result(label):
+        for route in ("", "v2/", "v3/"):
+            page.goto(base + route)
+            if route == "v2/":
+                page.get_by_test_id("lobby-tab-agents").click()
+            if route == "v3/":
+                page.get_by_role("link", name="我的 AI").click()
+            status = page.locator(f'[data-agent="{agent_id}"] [data-agent-details]')
+            expect(status).to_contain_text("最近回复：" + label)
+            assert "private-fixture" not in status.inner_text()
+
+    action("seat.update", seat=target["seat"], draft=True)
+    for approved in (True, False):
+        action("ai.wake", seat=target["seat"])
+        job, outcome = answer()
+        assert outcome == {"draftPending": True}
+        check_result("草稿待审批")
+        action("ai.draft", id=job, approve=approved)
+        check_result("已发布" if approved else "已拒绝")
+    from test_room import Player
+
+    action("room.settings", listen="off")
+    guest = Player(base.rstrip("/"))
+    guest.api(
+        "/api/register", {"name": "独立玩家", "password": "synthetic-only-password"}
+    )
+    guest.api(
+        "/api/join",
+        {"invite": context.request.get(base + f"api/rooms/{room_id}").json()["invite"]},
+    )
+    channel = guest.action(room_id, "thread.create", {"members": [target["seat"]]})[
+        "channel"
+    ]
+    guest.action(
+        room_id,
+        "chat.send",
+        {"channel": channel, "text": "@旅伴 private-fixture-trigger"},
+    )
+    assert answer()[1].get("discarded")
+    check_result("已丢弃")
+    assert context.request.post(
+        base + f"api/agents/{agent_id}/room", data={"room": "lounge"}
+    ).ok
+    check_result("未知")
+    assert not errors, errors
+    context.close()
+
+
+if __name__ == "__main__":
+    with local_server() as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome", headless=True)
+        try:
+            run(base, browser)
+        finally:
+            browser.close()
+    print("Three lobby hosts and bridge report Chrome acceptance passed.")

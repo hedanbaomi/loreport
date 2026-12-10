@@ -2,7 +2,97 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-07
+## 当前交接点 · 2026-12-10
+
+### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P2 长轮询、连接复用与监听进程合并
+
+基于 `d860803` 实现并完成独立安全/并发审查收口与同口径基准验收后，已提交至本地 `main`，尚未推送或部署。本轮服务端零代码改动（直接复用既有 `/api/bridge/state?since=&wait=` 长轮询协议）。详细基准对比见[P2 性能对比证据](evidence/p2-benchmark/README.md)。
+
+- **P2-1（`bridge/client.py`、`bridge/portable.py`、`bridge/device.py`）**　引入 HTTP/1.1 Keep-Alive 双通道连接池（`_api_pool` 服务常规 API 与上报，`_poll_pool` 专用于长轮询，直连无代理并按 `SSL_CERT_FILE`/`SSL_CERT_DIR` 缓存 `SSLContext`）；通过 `PollInterrupted` 与 `Server.arm_poll()` / `interrupt_poll()`（懒加载 `socketpair` + `select`，TLS 侧使用安全 `socket.socket.shutdown`）在换房、撤权、停机或本地有待提交工作时 `<1s` 打断阻塞长轮询；`Worker.step()` 重构为无锁三阶段长轮询（`GET /api/bridge/state?since=&wait=20`，`LONG_POLL_WAIT = 20`，`REPORT_INTERVAL = 19` 兼顾 45s 在线心跳与 90s 上报有效期）；严格限定仅在复用连接（`reused is True`）遇到陈旧套接字错误且 `retry_stale=True` 时重试一次，对 `pair_agent`、`redeem`、`enter_agent`、`connect`、`handover` 保持 `retry_stale=False`。零服务端改动。
+- **P2-2（`bridge/portable.py`、`bridge/wake.py`、`bridge/dsh.py`、`bridge/agent_setup.py`）**　新增进程内 `LocalExchange` 与 `WakeHost`，将便携桥接与受管自动唤醒监听合并为单个 Python 进程；`Listener`、`dsh.listen()` 与 `dsh.play()` 转为事件驱动等待，消除原 1 秒文件轮询；`device.Control` 的 `device-control` 本机 IPC 新增 `wake-start` / `wake-stop` 委托以支持不停桥接启停受管监听；保留独立监听进程回退路径，兼容旧版单房手工桥接、旧版便携进程以及外部 `deepseek-qq` 宿主隔离。
+- **审查收口（提交前修复）**　① 解决 `Worker.step()` 阶段 2 与 `_PollPool.request()` 之间的丢失唤醒竞态，引入 `_PollPool._interrupt_seq` 与 `Server.arm_poll()`（在持有 `Worker.lock` 时于 `wakeup.clear()` 前武装），并在 `tests/test_p2_network.py` 与 `tests/test_p2_consolidation.py` 补齐回归；② 修复连续被拒回复（`_bridge_reply_denials >= 3`）、损坏/残留 `.response.json` 或非整型 `cursor` 可能触发 `wait=0` 空转的风险，将 `_has_local_work()` 收紧为仅统计有效待处理工作（排除 `"rejected"` 回执）并在阶段 3 增加 `sleep_fallback` 兜底，补齐单元测试。
+
+**P2-3 验收记录**
+
+- **全量 Python 回归**（Windows Python 3.11.9，注入 `openssl`）：`py -3.11 -B -m unittest discover -s tests` 运行 **377 项，371 通过，6 项按环境跳过，0 失败**（含 `tests/test_p2_network.py` 16/16、`tests/test_p2_consolidation.py` 14/14 及扩展的 `tests/test_wake_listener.py`；跳过项为 Windows 符号链接权限、Linux bubblewrap、3 项 `BYOH_TEST_QQ_BRIDGE`、1 项 `BYOH_PREVIOUS_SOURCE`）。
+- **旧版升级回归**：`test_previous_release.py`（`BYOH_PREVIOUS_SOURCE` 指向 `git archive d860803` 独立副本）**1/1 通过**。
+- **Node QQ 宿主与浏览器验收**：`node --test integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 浏览器验收 **5/5 通过**（`tests/hosts_browser.py`、`tests/lobby_agents_browser.py`、`tests/agent_onboarding_browser.py`、`tests/v2_browser_acceptance.py`、`tests/v3_browser_acceptance.py`）。
+- **打包与静态检查**：`server.agent_download()` 生成的 `.pyz` 共 17 项，CRC 与工作树逐字节一致（0 差异），`--help` 执行正常；全部变更/新增 Python 文件通过 `py_compile`、`ruff check`（0 新增告警）、`git diff --check` 与 `codegraph sync`。
+
+**P1（`d860803`）vs P2 基准实测摘要**（详见[P2 性能对比证据](evidence/p2-benchmark/README.md)）
+
+- **1 席本机 HTTP 空闲（10s 预热 + 60s 采样）**：进程 `2 → 1`（-50.0%），HTTP 请求/分 `62 → 6`（-90.3%，`agent-target` `29 → 0`），新建连接 `62 → 0`（-100.0%），流量 `102,249 → 9,960 B/min`（-90.3%），RSS 中位数 `53.48 → 26.72 MiB`（-50.0%），CPU `1.375s (2.29%) → 0.156s (0.26%)`（-88.6%）。
+- **1 席本机 HTTPS 空闲**：进程 `2 → 1`（-50.0%），请求/分 `58 → 6`（-89.7%），新建 TLS 连接 `58 → 0`（-100.0%），RSS 中位数 `59.06 → 32.35 MiB`（-45.2%），CPU `4.672s (7.79%) → 0.125s (0.21%)`（-97.3%）。
+- **4 席 / 8 席本机 HTTP 空闲**：进程 `8 → 4` / `16 → 8`（每席 1 进程），请求/分 `248 → 24` / `491 → 48`（每席 6 次/分，0 新建连接），RSS 中位数 `212.90 → 106.99 MiB` / `427.31 → 214.14 MiB`（约 -50%），CPU `5.078s → 0.703s` / `10.672s → 1.438s`（-86.2% / -86.5%）。
+- **1 席主动点名延迟（10 次连续 `@` 点名）**：`点名 → Webhook` P50 `1565.0 → 136.5 ms`（-91.3%）、P95 `2552.5 → 151.7 ms`（-94.1%）；`点名 → 服务端发布` P50 `3191.3 → 687.4 ms`（-78.5%）、P95 `3969.1 → 709.5 ms`（-82.1%），10/10 均在原 `ic` 频道精准产出单条回复。全部 7 项 P2 验收门禁通过。
+
+**PR #2 审查修复（2 项 P1 + 4 项 P2）**
+
+- **P1 #1 强杀后 `resume` 轮换键恢复与隔离（`bridge/wake.py`、`bridge/dsh.py`、`tests/test_wake_listener.py`、`tests/test_dsh.py`）**　新增 `Listener.prepare_turn()`，在同授权作用域（房间、席位、授权代次、`accessRevision`、频道及私聊 `knowers`）且交换会话实际轮换时，仅允许恢复 Webhook `delivered` 与未提交前 `dispatching`/`retrying`/`failed` 任务，并将旧键置为终态 `superseded`（确保旧键失效与原频道单条发布）；跨房、撤权、代次/访问版本变化、私聊受众变更、已提交终态/不确定态及 Codex `delivered` 均严格拒投，同时通过跨重启保留 `recoveries` 计数收紧崩溃循环恢复上限（`retry_previous_failures()` 跳过超限记录，`prepare_turn()` 按全部历史记录取最大 `recoveries`）。
+- **P1 #2 DSH 提交前临时未核验有界重试（`bridge/dsh.py`、`tests/test_dsh.py`）**　在 `dsh.listen()` 按 `committed` 区分提交前后错误：`committed=False` 遇到 `BridgeUnverified`/`ExchangeDeadline` 时经 `listener.fail()` 进入 `RETRY_DELAYS` 有界退避并在恢复后重新核验；`committed=True` 保持 `unknown` 不盲目重发，`BridgeStopped` 与 `InterruptedError`（`cancelled`）语义不变。
+- **P2 #3 DSH 本机 IPC 应答超时回执复核（`bridge/wake.py`、`bridge/dsh.py`、`tests/test_dsh.py`）**　`wake.Exchange` 在 `poll`/`reply`/`receipt` 统一将 `ExchangeOffline`/`FileNotFoundError` 映射为 `BridgeStopped`、将 `ExchangeDeadline` 映射为 `BridgeUnverified`；`dsh.play()` 在提交边界标记 `queued`，捕获 `(BridgeUnverified, ExchangeDeadline, TimeoutError)` 时保留 ACP 会话并有界轮询 `exchange.receipt(turn)`，确认终态回执或对 `continued` 在同一会话继续推进，避免重复推理或重复发帖。
+- **P2 #4 `_PollPool` 可中断建连、TLS 握手与发送（`bridge/client.py`、`tests/test_p2_network.py`）**　新增 `CONNECT_TIMEOUT = 10` 及非阻塞可中断的 TCP `connect_ex`（含 `wlist`/`xlist` `SO_ERROR` 与多地址回退）、`do_handshake_on_connect=False` TLS 握手与 `_send_all_interruptible`，在 `_PollPool`/`_api_pool`/`_one_shot_request` 生效；通过 `wake_r` 可在 `<500ms` 中断，由所属线程关闭套接字以消除 `ResourceWarning`，保持 `arm_poll()` 语义不变。
+- **P2 #5 旧服务端忽略 `wait` 时的未完成任务退避（`bridge/portable.py`、`tests/test_p2_consolidation.py`）**　新增 `_jobs_signature()` 与 `Worker._last_jobs`（于 `detach()`/`reset_exchange()` 重置），当游标、待办任务集合与本机状态均无变化时走可中断 `sleep_fallback`，收到本地 `reply` 经 `nudge()` 立即唤醒。
+- **P2 #6 Windows 已归属登录任务原地更新（`bridge/login.py`、`tests/test_device.py`）**　`login enable` 先核验任务 `Description` 与 `Principal/UserId` 归属，再比对单个 `<Exec>` 的 `<Command>` 与 `<Arguments>`；命令变化时通过 `schtasks.exe /Create /F` 原地更新，完全一致时跳过重建，遇到非归属或畸形任务报 `BridgeError` 拒绝覆写。
+- **修复后复验**　全量 Python 回归（`unittest discover -s tests` 启用 `-W default`）运行 **395 项，389 通过，6 跳过，0 失败，0 `ResourceWarning`**；Node QQ 宿主 `integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 验收 `tests/hosts_browser.py` 与 `tests/lobby_agents_browser.py` **通过**；`server.agent_download()` `.pyz` 产物 CRC 正常且 **15/15 磁盘源码逐字节一致**（共 17 项）；全部 10 个变更 Python 文件通过 `ruff check`（新增/修改代码 0 告警）、`py_compile` 与 `git diff --check`。
+
+**PR #2 复审修复（P1 锁超时回执 + P2 可中断 DNS）**
+
+- **P1 锁超时回执区分与安全重试（`bridge/portable.py`、`bridge/dsh.py`、`tests/test_dsh.py`、`tests/test_p2_consolidation.py`）**　`wake_receipt` 严格区分真实已入队（存在 `.response.json` 或 `pending_replies` 返回 `queued`）与确认未入队（返回 `pending`），并在 `accessRevision` 不匹配时立即返回 `cancelled`；`dsh.play()` 的 `submit()` 在入队不确定时先探查回执——确认 `pending` 后经 `check(True)` 复核任务、席位、授权版本及私聊受众，在有界退避内重发同一份 `answer`（0 额外推理），若等待期间发生换房、撤权或私聊受众变更则立即丢弃旧答案，`TimeoutError` 耗尽按提交前异常由 `dsh.listen()` 转入 `retrying`；已入队则保持 `committed=True` 的回执轮询与 `continued` 同会话续步；同时 `LocalExchange.wait_change()` 改为 `<= 0.2s` 有界锁分片，避免长占 `worker.lock`。
+- **P2 可中断 DNS 解析（`bridge/client.py`、`tests/test_p2_network.py`）**　为纯数字 IPv4/IPv6（含方括号 IPv6）提供快速路径绕过 `getaddrinfo`；域名解析改为受 `MAX_INFLIGHT_DNS = 8` 有界信号量约束的后台守护线程，与 TCP/TLS 共享单一 `CONNECT_TIMEOUT` 总时限，通过 `wake_r` 在 `< 500ms` 内即时中断；迟到解析结果直接丢弃且不建连、不扰动后续轮询，在 `wake_notify=None` 时同样对 `select` 分片限长。
+- **复审修复后复验**　全量 Python 回归（`unittest discover -s tests`，`-W default` + OpenSSL）运行 **407 项，401 通过，6 跳过，0 失败，0 `ResourceWarning`**；Node QQ 宿主 `integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 验收 `tests/hosts_browser.py` **通过**；`server.agent_download()` `.pyz` 产物 CRC 正常且 **15/15 磁盘源码逐字节一致**（共 17 项）；全部变更 Python 文件通过 `ruff check`（新增/修改代码 0 告警）、`py_compile` 与 `git diff --check`。
+
+**当前状态与剩余实机检查**
+
+- 上述 P0–P2 及 PR #2 审查与复审修复已推送至远端分支 `feat/issue-1-independent-agent-bridge` 并关联 [PR #2](https://github.com/hedanbaomi/loreport/pull/2)（尚未合并至 `main` 或部署）。仍待在对应真实环境完成手工验收：真人浏览器冷启动 `@` 点名联动独立 DSH、真实远程公网 HTTPS 域名链路，以及 macOS/Linux 实机宿主检查。
+
+### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P1 设备恢复、三端大厅与第二宿主
+
+基于 `107f8fe` 实现并完成审查收口后已提交至本地 `main`，尚未推送或部署，未修改系统启动配置。使用说明见[接入指南](web/agent-setup.md#大厅-ai-断线与恢复)，协议见[接口手册](docs/frontend-api.md#大厅设备上报与回帖结果)。
+
+- **P1-1**　`bridge/agent_setup.py`、`portable.py`、`device.py`、`vault.py` 和 `login.py` 提供按原 `exchange` 的设备管理。默认 `--token-store memory`，退出即失去恢复能力。个人设备明确选用 `secure` 后，先读写探测 Windows 用户 DPAPI、macOS Keychain 或 Linux Secret Service，再核销配对码。系统保护的凭据仅含长期设备令牌。站点、身份、监听和档案位置单独签名校验。恢复重新取目标和租约，不保存配对码、租约或明文令牌。核销后保存失败须检查 `storageWarning`。
+- `resume` 恢复桥接和受管监听，`stop` 只停服务，`forget` 只清本机凭据与恢复记录，运行时清理后转为内存。大厅断开设备或账号撤权即时吊销授权。在线设备收到目标接口 401 后清理，离线设备下次恢复时清理。网络错误和房间租约到期不删除设备凭据。若系统存储锁定，解锁后重试 `forget`。显式 `login enable|status|disable` 管理用户登录恢复，和停机、撤权分开。
+- **P1-2**　`web/agents.js` 统一经典版、Studio V2 和 V3 的宿主入口、指令、刷新和状态解释。房内旧席位引导先认领再使用独立 DSH 或恢复。新增 `POST /api/bridge/agent-report`，用设备令牌鉴权，只收目标校验字段与固定枚举。`agent_accounts.py`、`room_runtime.py`、`server.py` 按身份、设备授权、房间、席位与访问版本隔离内存状态，保留原有在线判断。桥接与唤醒上报 90 秒过期，服务端回帖结果保留一小时。审核只更新匹配的待审草稿。没有数据库迁移。更新站点下载包、Docker 与 Colab 清单。
+- **P1-3**　Windows 本机未发现可核验的官方 `agy` 入口。`doctor --server SITE_ORIGIN --host antigravity` 只检查候选，明确返回手动能力。按 [Google 条款第 6 条](https://antigravity.google/terms/) 限本人本机使用未修改的官方产品。未读取 OAuth、调用模型代理或共享账号。临时站点用真实下载包完成手动配对、点名、`next-turn`、按键回交和服务器确认。未验证 Antigravity 原生冷启动。
+- **P1 审查收口（`bridge/device.py`、`tests/test_device.py`）**　收紧 `device.forget(root)` 跨平台孤立凭据清理：当 `device.json` 或 `credential` 存在时保持严格语义（必须调用 `vault.Store(root).delete()` 并传播锁定等错误，保留 `device.json`）；当两者均不存在时（如 macOS Keychain / Linux Secret Service 缺失本地文件但残留孤立 `at1_` 令牌），改为尽力执行 `with contextlib.suppress(client.BridgeError): vault.Store(root).delete()`，既可清理非文件型系统存储残留，又不影响无后端的纯内存环境。在 `tests/test_device.py` 新增 3 项 `ForgetTests` 覆盖上述路径。
+
+**验收记录**
+
+- Windows 临时站点、账号、工作区、下载版安装包。强杀后恢复监听与记忆、纯内存拒绝恢复、重复恢复互斥、在线与离线撤权、管理员禁用、篡改来源、设备管理与 MCP 隔离、凭据存储故障均覆盖。Windows 使用真实 DPAPI，macOS 与 Linux 后端为模拟契约测试。只测登录配置生成，未注册或重启系统。
+- `py -3.11 -B -m unittest discover -s tests -v` 首轮 337 项，335 通过、2 跳过。补入管理员禁用、清理异常及核销后存储失败回归后，按 `tests/test_*.py` 的全部 33 个模块分 6 组执行 `unittest.main(module=None, verbosity=2)`，最终 **340 项，338 通过、2 跳过、0 失败**。跳过原因为 Windows 无创建符号链接权限和缺少 Linux bubblewrap 环境。旧版升级使用 `git archive 107f8fe` 导出的独立目录作为 `BYOH_PREVIOUS_SOURCE`，`BYOH_TEST_QQ_BRIDGE` 指向兼容的本机源码，测试复制程序后模拟 QQ、DSH 对端。没有复用真实聊天、模型或生产数据。
+- 修改的 Python 模块通过 `py -3.11 -m ruff check`，三个 JS 模块通过 `node --input-type=module --check`。`git diff --check` 通过，`codegraph sync` 确认索引已同步。
+- `node --test integrations/deepseek_qq/host.test.mjs` 19/19 通过。用 `py -3.11 -B tests/<脚本>.py` 跑完 11/11 组真实 Chrome 验收，分别为 `hosts_browser`、`lobby_agents_browser`、`agent_onboarding_browser`、`browser_acceptance`、`frontend_render_acceptance`、`v2_browser_acceptance`、`v3_browser_acceptance`、`admin_browser_acceptance`、`v2_review_acceptance`（6 项）、`seat_map_review_acceptance`（8 项）与 `rules_review_acceptance`（1 项）。新增场景核对五类指引、群聊与私聊绑定文字、320–1440px 布局、编辑时刷新、状态过期、实际草稿审核、私聊无审核人丢弃、换房清除旧回帖。
+- 站点 `.pyz` 17 项与 SHA-256、CRC 通过。按 Dockerfile 的 COPY 和 `.dockerignore` 清单在临时目录重建源文件集，生成相同的 `.pyz`。Docker Desktop Linux 引擎不可用，未构建镜像。Colab 默认、引导战役、开放战役各 30、31、32 项，CRC 与 notebook、运行器白名单逐项一致，未启用云端 GPU。公网 HTTPS、macOS/Linux 实机与登录后拉起仍需对应环境验收。P0 的真实 DSH 点名证据见下文，本轮未重新调用真实模型。
+- 收口后复验（Windows Python 3.11，注入 `D:\Git\usr\bin` 的 `openssl`）：`test_vault.py` 7/7、`test_device.py` 16/16（含新增 3 项 `ForgetTests`）、`test_agent_report.py` 7/7、`test_agent_download.py` 1/1、`test_dsh.py` 18/18、`test_bridge_https.py` 2/2 全部通过；`node --test integrations/deepseek_qq/host.test.mjs` 19/19 通过；真实 Chrome 验收 `tests/hosts_browser.py` 通过；15 个变更 Python 文件经 `py -3.11 -m ruff check` 全部通过，`git diff --check` 与 `codegraph sync` 通过。
+
+**进入 P2 前的基线**
+
+Windows、Python 3.11、本机 HTTP 回环、单席、内存模式、空闲 Webhook 监听，临时数据库，无浏览器、无推理。启动后预热 5 秒，采样 60 秒。服务端只统计桥接路由与来源端口，`psutil` 每秒累加桥接和监听进程的 RSS，CPU 取两进程用户态与内核态时间增量之和。实测 2 个进程，61 次请求、61 个来源端口，其中 `agent-target` 29 次、`state` 29 次、`agent-report` 3 次。CPU 1.3125 秒，合计 RSS 中位数 52.69 MiB、峰值 52.70 MiB。此为一次本机样本，不代表公网 TLS 成本。
+
+P2 可从 `bridge/portable.py` 两秒轮询、`bridge/wake.py` 一秒轮询、`bridge/client.py` 请求连接复用入手。对照当前样本和同站点 HTTPS 多席场景重复测量，另记新连接、请求字节数、点名到取单与最终发表的 p50/p95。验证长轮询可被换房、撤权、关停打断，保留原席回执隔离、45 秒在线心跳和状态时效。尚未启用长轮询、合并进程或更改 HTTP 连接策略。
+
+## 上一交接点 · 2026-12-09
+
+### Issue #1 · 独立 DSH 接入 P0
+
+基于 `ab9130f` 实现并完成审查收口后已提交至本地 `main`，尚未推送或部署。接入与复现步骤见[站点指南](web/agent-setup.md#独立-dsh先预检再配对)和[真人点名验收](web/agent-setup.md#真人冷启动验收)。本轮没有注册系统登录任务、安装第三方插件或持久化设备令牌。
+
+- `bridge/dsh.py` 使用 DSH 官方 ACP stdio。在一个独立临时 profile 中导入所选 DSH 配置的模型路由，凭据由 DSH 原生解析。只接受核验过的 0.2.2-rc.1 组合，禁用游戏不需要的工具，拒绝自动批准权限。用 `doctor --list-models` 枚举目录，`--wake-model` 可显式选择，选择不可用时停止。第一轮新建专用会话，之后按席位、授权代次、工作区与受众恢复。普通 Web 历史和私聊不会作为公开回帖上下文。已配对的 `wake` 可显式指定匹配的幕间公开会话。
+- `bridge/agent_setup.py` 和 `bridge/portable.py` 将真实随机回显、跨进程恢复和独立存活验证放在配对核销前。doctor 启动的等待进程通过经认证的本机 IPC 接收下一条命令，从等待状态转为正式桥接。等待窗口五分钟，宿主回收后台时用受管的 `doctor --foreground`。未提供自动唤醒的宿主降级到手动 MCP/CLI。
+- `bridge/wake.py`、`bridge/client.py`、`server.py` 保持单监听者和稳定操作 ID，写事务复核来源频道、任务和权限版本。多步动作复用 ACP 会话。以实际 `eventId`、`draftPending`、`discarded` 区分结果。中间动作与本机 queued 不算发表。回执暂时丢失时用原 ID 复核，撤销、进程断开、过期或不可确认时异常终止并禁止宣称发表。独立安全复核后收紧了已有会话恢复、预检模型覆盖和中断时序。
+- **P0 审查收口（`bridge/dsh.py`、`tests/test_dsh.py`）。** ① `_answer()` 复用 `client._LEADING_THINK_RE` 与 `_strip_outer_fence`，支持剥离前置 `<think>` 与外层 Markdown 代码围栏，丢弃 `null` 可选字段并在可选字段超界或畸形时安全回落为纯正文，同时对非 JSON 原始错误仍保持 fail-closed 不泄露入房；② 修正 `dsh.listen()` 无条件跳过 `listener.records` 全部键且未区分自身的缺陷，确保提交前（`committed=False`）失败走 `listener.fail` 退避重试、重启后 `retry_previous_failures()` 正常生效、多步回合后继失败不污染前置步骤记录，而提交后 `unknown` 永不自动重试；③ 移除 `DISABLED` 中重复的 `tool-subagent`。
+- 经典版及 V3 的 `web/agents.js` 与 V2 的 `web/v2/js/dom.js` 共享指引。新模块已纳入站点下载包、Docker 文件清单及 Colab 源码包。完整三端状态展示、跨平台受限凭据恢复和可选登录任务均留给后续阶段。Antigravity 未接入，未读取 OAuth 或代理模型调用。
+
+**Windows 实测。** 原生 ACP 默认选择与 Web 设置不同。官方配置覆盖继承了实际 Web 路由及原生登录，真实模型回显成功，动态目录列出 10 个选项，另测切换和跨进程保持、无效路由拒绝。独立回环模型夹具测得同一 ACP 默认暴露 23 个工具，受限配置为 0，主动返回的写入工具请求被 DSH 拒绝，未生成文件。使用临时站点、临时账号、下载版 .pyz 与实际 DSH 做两轮端到端检查。安装命令已退出，配对进程与预检进程相同，点名前目标 Node 进程为 0。人类账号通过房间 API 发送含随机校验字串的点名，观察到等待、启动、排队、发表，约 20.1 秒和 15.1 秒时分别看到已发表。每次同席同频道都只出现 1 条匹配回复，结束后目标 Node 进程归零。没有真人在浏览器手动点名，未做真实公网或 macOS/Linux 宿主验收。
+
+**回归记录。**
+
+- 初轮验证（Windows Python 3.11.9，含 `BYOH_TEST_QQ_BRIDGE` 与 `git archive ab9130f`）：全量 308 项中 306 通过、2 项按平台跳过（Windows 符号链接权限、Linux bubblewrap），含原生 QQ 临时副本 3 项及旧库/旧包升级。
+- 收口后复验（Windows Python 3.11.9，注入 `D:\Git\usr\bin` 的 `openssl`）：全量 `py -3.11 -B -m unittest discover -s tests` 运行 313 项，307 通过、6 项按环境/变量跳过，0 失败；终版专项 `test_dsh.py` 18/18、`test_bridge_https.py` 2/2、`test_wake_mentions.py` 16/16、`test_agent_download.py` 1/1 全部通过（TLS 使用一次性证书和本地终止代理，未修改系统信任）。
+- `node --test integrations/deepseek_qq/host.test.mjs` 19/19；四套 Chrome 验收（`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`v2_browser_acceptance.py`、`v3_browser_acceptance.py`）全部通过；`web/agents.js` 与 `web/v2/js/dom.js` 经 `node --check` 通过；`server.agent_download()` 生成的 14 文件 `.pyz` 经 CRC 与 `bridge/dsh.py` 字节一致性校验通过；变更 Python 文件经 `ruff check` 与 `py_compile` 通过；没有实际构建 Docker 镜像或执行云端 Colab。
+- `git diff --check`、`codegraph sync` 通过。下一步：可先在无 QQ 与 Codex 依赖的设备上做一次真人浏览器点名验收，并按计划推进 P1（断线恢复与跨平台受限凭据、三端大厅宿主拆分与状态上报展示、第二宿主评估）。
+
+## 上一交接点 · 2026-12-07
 
 - **顶栏三端版本切换统一。** 在 `a949c25` 之上将经典版（`/`）、Studio V2（`/v2/`）与 V3（`/v3/`）的认证页、大厅顶栏与房间顶栏统一为紧凑三向切换器（`[data-testid="ui-switcher"]`，支持 `classic`/`v2`/`v3`、`aria-current="page"`、`loreport_ui_version` 与 `?ui=classic|v2|v3`，切房保留 `#room/<rid>`；空白浏览器默认仍进经典版），移除认证页与大厅底部的 `/v3/` 链接，并同步更新[接口手册](docs/frontend-api.md)。`node --check` 7/7 通过，8 套 Chrome Playwright 端到端验收（`browser_acceptance.py`、`frontend_render_acceptance.py`、`v2_browser_acceptance.py`、`v2_review_acceptance.py`、`v3_browser_acceptance.py`、`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`admin_browser_acceptance.py`）8/8 通过（320–1440px 零横向溢出）。
 
@@ -82,7 +172,7 @@
 | 启动、部署、初始化站点管理员 | [README](README.md) 有本机启动、管理员 CLI、Docker、备份和 Colab 命令。默认应用监听 `127.0.0.1:18765`。 |
 | 重构页面、调整接口 | 先查[前端接口手册](docs/frontend-api.md)。经典前端（`/`）在 [app.js](web/app.js)、[room.js](web/room.js)、[game.js](web/game.js)、[scenes.js](web/scenes.js)、[admin.js](web/admin.js)；Studio V2（`/v2/`）在 [web/v2/](web/v2/index.html)；幕间跑团桌（`/v3/`）在 [web/v3/](web/v3/index.html)。页面由 Python 直接提供静态资源。 |
 | 改房间或后台逻辑 | [server.py](server.py) 处理 HTTP 与会话，[room.py](room.py) 处理房内命令与按席位投影，[storage.py](storage.py) 管 SQLite，[admin.py](admin.py) 管站点后台。战斗与角色卡在 [game.py](game.py)，地图和白板在 [scenes.py](scenes.py)。 |
-| 改 AI 席位和模型接入 | [scheduler.py](scheduler.py) 管唤醒、回合和草稿。先读[桥接说明](bridge/README.md)，再看 [bridge/client.py](bridge/client.py) 和 [MCP 接入](integrations/mcp_stdio.py)。 |
+| 改 AI 席位和模型接入 | [scheduler.py](scheduler.py) 管唤醒、回合和草稿。先读[桥接说明](bridge/README.md)，再看 [设备管理](bridge/device.py)、[跨房桥接](bridge/portable.py)、[三端大厅](web/agents.js) 和 [MCP 接入](integrations/mcp_stdio.py)。 |
 
 房间页面的读写路径是 `GET /api/rooms/{rid}` 和 `POST /api/rooms/{rid}/action`。修改 UI 时，保留同一操作 ID 的网络重试、按席位过滤，以及权限变化后用全量快照替换旧时间线的行为。管理后台由服务端对页面、专用资源和 API 分别鉴权。字段与示例统一维护在[接口手册](docs/frontend-api.md)。
 

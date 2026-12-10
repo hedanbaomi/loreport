@@ -7,23 +7,28 @@ The platform is responsible for authenticating control-event attribution.
 from __future__ import annotations
 
 import argparse
+import collections.abc
 import contextlib
+import errno
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import math
 import os
 import re
+import select
+import socket
+import ssl
 import stat
 import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
+import weakref
 from pathlib import Path
 
 MAX_FILE = 1024 * 1024
@@ -32,6 +37,32 @@ MAX_MAP = 8 * 1024 * 1024
 MAX_STEPS = 3
 HEARTBEAT_INTERVAL = 15
 HEARTBEAT_TIMEOUT = 10
+CONNECT_TIMEOUT = 10
+IDLE_TTL = 25.0
+API_POOL_MAX = 2
+MAX_INFLIGHT_DNS = 8
+_DNS_SEMAPHORE = threading.BoundedSemaphore(MAX_INFLIGHT_DNS)
+_DNS_SLOT_POLL_INTERVAL = 0.02
+_CONNECT_IN_PROGRESS = frozenset(
+    code
+    for name in (
+        "EINPROGRESS",
+        "EWOULDBLOCK",
+        "WSAEWOULDBLOCK",
+        "WSAEINVAL",
+        "EALREADY",
+        "EINTR",
+    )
+    if (code := getattr(errno, name, None)) is not None
+)
+_STALE_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    ConnectionResetError,
+    BrokenPipeError,
+    ConnectionAbortedError,
+    ssl.SSLEOFError,
+)
 IDENTITY_KEYS = ("room", "seat", "persona", "owner")
 BUSINESS_REFUSALS = (400, 403, 404, 409)
 MODEL_RESPONSE_KEYS = frozenset({"text", "aside", "intents", "memory", "continue"})
@@ -89,6 +120,10 @@ class HTTPFailure(BridgeError):
 
 
 class TransportError(BridgeError):
+    pass
+
+
+class PollInterrupted(BridgeError):
     pass
 
 
@@ -458,9 +493,1284 @@ class Memory:
         atomic_json(self.root / "sync.json", state)
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise BridgeError("redirect refused")
+def _close_conn(conn):
+    if conn is None:
+        return
+    with contextlib.suppress(OSError, http.client.HTTPException):
+        conn.close()
+
+
+def _close_idle_list(idle):
+    while idle:
+        conn, _ = idle.pop()
+        _close_conn(conn)
+
+
+def _close_wake_pair(pair):
+    if pair is None:
+        return
+    for sock in pair:
+        with contextlib.suppress(OSError):
+            sock.close()
+
+
+def _close_wake_holder(holder):
+    pair = holder[0]
+    holder[0] = None
+    _close_wake_pair(pair)
+
+
+def _drain_socket(sock):
+    while True:
+        try:
+            if not sock.recv(1024):
+                return False
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+
+
+def _shutdown_socket(sock):
+    with contextlib.suppress(OSError):
+        if isinstance(sock, ssl.SSLSocket):
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        else:
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+def _effective_connect_timeout(timeout, connect_timeout=None):
+    limit = CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
+    if timeout is None or timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
+        return max(0.0, float(limit))
+    return max(0.0, min(float(limit), float(timeout)))
+
+
+def _restore_socket_timeout(sock, timeout):
+    if timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
+        sock.settimeout(socket.getdefaulttimeout())
+    else:
+        sock.settimeout(timeout)
+
+
+def _numeric_ip_addrs(host, port):
+    if not isinstance(host, str):
+        return None
+    bracketed = host.startswith("[") and host.endswith("]")
+    candidate = host[1:-1] if bracketed else host
+    try:
+        ip = ipaddress.ip_address(candidate)
+        port_num = int(port)
+    except (TypeError, ValueError):
+        return None
+    if ip.version == 4 and not bracketed:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (str(ip), port_num))]
+    if ip.version == 6 and ip.scope_id is None and socket.has_ipv6:
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", (str(ip), port_num, 0, 0))
+        ]
+    return None
+
+
+def _consume_wake_or_abort(wake_r, is_aborted, drain_wake):
+    if is_aborted is None or is_aborted():
+        raise PollInterrupted("poll interrupted")
+    if drain_wake is not None:
+        if not drain_wake():
+            raise PollInterrupted("poll interrupted")
+    elif not _drain_socket(wake_r):
+        raise PollInterrupted("poll interrupted")
+
+
+def _acquire_dns_slot(sem, deadline, wake_r, is_aborted, drain_wake):
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    if sem.acquire(blocking=False):
+        return
+    if wake_r is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not sem.acquire(timeout=remaining):
+            raise TimeoutError("DNS resolver busy")
+        return
+    while True:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        if sem.acquire(blocking=False):
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DNS resolver busy")
+        wait_for = min(remaining, _DNS_SLOT_POLL_INTERVAL)
+        try:
+            readable, _, _ = select.select([wake_r], [], [], wait_for)
+        except (OSError, ValueError):
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted") from None
+            raise
+        if wake_r in readable:
+            _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+
+
+def _resolve_host_interruptible(
+    host,
+    port,
+    deadline,
+    wake_r,
+    is_aborted,
+    *,
+    wake_notify=None,
+    drain_wake=None,
+):
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    numeric = _numeric_ip_addrs(host, port)
+    if numeric is not None:
+        return numeric
+    if deadline - time.monotonic() <= 0:
+        raise TimeoutError("timed out")
+    sem = _DNS_SEMAPHORE
+    _acquire_dns_slot(sem, deadline, wake_r, is_aborted, drain_wake)
+
+    state_lock = threading.Lock()
+    done = threading.Event()
+    state = {"addrs": None, "error": None, "closed": False, "notified": False}
+
+    def _resolve_worker():
+        addrs = None
+        err = None
+        try:
+            addrs = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except BaseException as exc:
+            err = exc
+        finally:
+            try:
+                with state_lock:
+                    state["addrs"] = addrs
+                    state["error"] = err
+                    done.set()
+                    if not state["closed"] and wake_notify is not None:
+                        state["notified"] = bool(wake_notify())
+            finally:
+                sem.release()
+
+    started = False
+    try:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        thread = threading.Thread(
+            target=_resolve_worker, name="bridge-dns", daemon=True
+        )
+        thread.start()
+        started = True
+    finally:
+        if not started:
+            sem.release()
+
+    if wake_r is None:
+        remaining = deadline - time.monotonic()
+        if not done.is_set() and remaining > 0:
+            done.wait(timeout=remaining)
+        with state_lock:
+            state["closed"] = True
+            ready = done.is_set()
+            addrs = state["addrs"]
+            err = state["error"]
+        if not ready:
+            raise TimeoutError("timed out")
+        if err is not None:
+            raise err
+        return addrs
+
+    saw_wake_readable = False
+    while True:
+        if is_aborted is not None and is_aborted():
+            with state_lock:
+                state["closed"] = True
+            raise PollInterrupted("poll interrupted")
+        if done.is_set():
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        wait_for = (
+            remaining
+            if wake_notify is not None
+            else min(remaining, _DNS_SLOT_POLL_INTERVAL)
+        )
+        try:
+            readable, _, _ = select.select([wake_r], [], [], wait_for)
+        except (OSError, ValueError):
+            with state_lock:
+                state["closed"] = True
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted") from None
+            raise
+        if wake_r in readable:
+            saw_wake_readable = True
+            try:
+                _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+            except BaseException:
+                with state_lock:
+                    state["closed"] = True
+                raise
+            if done.is_set():
+                break
+            saw_wake_readable = False
+        elif not readable and wake_notify is not None:
+            break
+
+    with state_lock:
+        state["closed"] = True
+        ready = done.is_set()
+        notified = state["notified"]
+        addrs = state["addrs"]
+        err = state["error"]
+    if notified and not saw_wake_readable:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        with contextlib.suppress(OSError, ValueError):
+            select.select([wake_r], [], [], 0.05)
+        _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    if not ready:
+        raise TimeoutError("timed out")
+    if err is not None:
+        raise err
+    return addrs
+
+
+def _connect_socket_interruptible(
+    host,
+    port,
+    deadline,
+    wake_r,
+    is_aborted,
+    source_address=None,
+    *,
+    wake_notify=None,
+    drain_wake=None,
+):
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    addrs = _resolve_host_interruptible(
+        host,
+        port,
+        deadline,
+        wake_r,
+        is_aborted,
+        wake_notify=wake_notify,
+        drain_wake=drain_wake,
+    )
+    if not addrs:
+        raise OSError("getaddrinfo returns an empty list")
+    last_err = None
+    for af, socktype, proto, _canonname, sa in addrs:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out")
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if source_address:
+                sock.bind(source_address)
+            sock.setblocking(False)
+            err = sock.connect_ex(sa)
+            if err != 0:
+                if err not in _CONNECT_IN_PROGRESS:
+                    raise OSError(err, os.strerror(err))
+                while True:
+                    if is_aborted is not None and is_aborted():
+                        raise PollInterrupted("poll interrupted")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("timed out")
+                    rlist = [wake_r] if wake_r is not None else []
+                    try:
+                        readable, writable, exceptional = select.select(
+                            rlist, [sock], [sock], remaining
+                        )
+                    except (OSError, ValueError):
+                        if is_aborted is not None and is_aborted():
+                            raise PollInterrupted("poll interrupted") from None
+                        raise
+                    if is_aborted is not None and is_aborted():
+                        raise PollInterrupted("poll interrupted")
+                    if wake_r is not None and wake_r in readable:
+                        _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+                        if not writable and not exceptional:
+                            continue
+                    if not writable and not exceptional:
+                        raise TimeoutError("timed out")
+                    so_err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if so_err != 0:
+                        raise OSError(so_err, os.strerror(so_err))
+                    if sock not in writable:
+                        raise OSError(
+                            errno.ECONNREFUSED, os.strerror(errno.ECONNREFUSED)
+                        )
+                    break
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted")
+            return sock
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+        except BaseException:
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+            raise
+    if last_err is not None:
+        raise last_err
+    raise OSError("getaddrinfo returns an empty list")
+
+
+def _handshake_tls_interruptible(
+    tls_sock, deadline, wake_r, is_aborted, *, drain_wake=None
+):
+    tls_sock.setblocking(False)
+    while True:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        want_write = False
+        try:
+            tls_sock.do_handshake()
+            return
+        except ssl.SSLWantReadError:
+            pass
+        except ssl.SSLWantWriteError:
+            want_write = True
+        except BlockingIOError:
+            pass
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out")
+        if want_write:
+            rlist = [wake_r] if wake_r is not None else []
+            wlist = [tls_sock]
+        else:
+            rlist = [tls_sock, wake_r] if wake_r is not None else [tls_sock]
+            wlist = []
+        try:
+            readable, writable, _ = select.select(rlist, wlist, [], remaining)
+        except (OSError, ValueError):
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted") from None
+            raise
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        if wake_r is not None and wake_r in readable:
+            _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+            if not writable and tls_sock not in readable:
+                continue
+        if not readable and not writable:
+            raise TimeoutError("timed out")
+
+
+def _send_all_interruptible(
+    sock, data, deadline, wake_r, is_aborted, *, drain_wake=None
+):
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    raw_view = memoryview(data)
+    view = raw_view if raw_view.format == "B" else raw_view.cast("B")
+    try:
+        total = len(view)
+        if total == 0:
+            return
+        saved_timeout = sock.gettimeout()
+        sock.setblocking(False)
+        sent = 0
+        try:
+            while sent < total:
+                if is_aborted is not None and is_aborted():
+                    raise PollInterrupted("poll interrupted")
+                want_read = False
+                try:
+                    with view[sent:] as chunk:
+                        n = sock.send(chunk)
+                    if n == 0:
+                        raise ConnectionResetError("socket connection broken")
+                    sent += n
+                    continue
+                except ssl.SSLWantReadError:
+                    want_read = True
+                except ssl.SSLWantWriteError:
+                    pass
+                except BlockingIOError:
+                    pass
+                if is_aborted is not None and is_aborted():
+                    raise PollInterrupted("poll interrupted")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out")
+                rlist = [sock, wake_r] if want_read else [wake_r]
+                wlist = [] if want_read else [sock]
+                try:
+                    readable, writable, _ = select.select(rlist, wlist, [], remaining)
+                except (OSError, ValueError):
+                    if is_aborted is not None and is_aborted():
+                        raise PollInterrupted("poll interrupted") from None
+                    raise
+                if is_aborted is not None and is_aborted():
+                    raise PollInterrupted("poll interrupted")
+                if wake_r in readable:
+                    _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+                    if not writable and sock not in readable:
+                        continue
+                if not readable and not writable:
+                    raise TimeoutError("timed out")
+        finally:
+            with contextlib.suppress(OSError):
+                sock.settimeout(saved_timeout)
+    finally:
+        if view is not raw_view:
+            view.release()
+        raw_view.release()
+
+
+class _InterruptibleConnectionMixin:
+    def _init_interruptible(
+        self,
+        *,
+        on_socket=None,
+        wake_r=None,
+        is_aborted=None,
+        connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
+    ):
+        self._on_socket = on_socket
+        self._wake_r = wake_r
+        self._is_aborted = is_aborted
+        self._connect_timeout = connect_timeout
+        self._wake_notify = wake_notify
+        self._drain_wake = drain_wake
+
+    def _notify_socket(self):
+        if self._on_socket is not None and self.sock is not None:
+            try:
+                self._on_socket(self.sock)
+            except BaseException:
+                self.close()
+                raise
+
+    def send(self, data):
+        if self._wake_r is None:
+            return super().send(data)
+        if self._is_aborted is not None and self._is_aborted():
+            raise PollInterrupted("poll interrupted")
+        if self.sock is None:
+            if self.auto_open:
+                self.connect()
+            else:
+                raise http.client.NotConnected()
+        if self.debuglevel > 0:
+            print("send:", repr(data))
+        write_timeout = _effective_connect_timeout(self.timeout, self._connect_timeout)
+        deadline = time.monotonic() + write_timeout
+        if hasattr(data, "read"):
+            encode = self._is_textIO(data)
+            while True:
+                datablock = data.read(self.blocksize)
+                if not datablock:
+                    break
+                if encode:
+                    datablock = datablock.encode("iso-8859-1")
+                sys.audit("http.client.send", self, datablock)
+                _send_all_interruptible(
+                    self.sock,
+                    datablock,
+                    deadline,
+                    self._wake_r,
+                    self._is_aborted,
+                    drain_wake=self._drain_wake,
+                )
+            return
+        sys.audit("http.client.send", self, data)
+        try:
+            view = memoryview(data)
+        except TypeError:
+            if isinstance(data, collections.abc.Iterable):
+                for chunk in data:
+                    _send_all_interruptible(
+                        self.sock,
+                        chunk,
+                        deadline,
+                        self._wake_r,
+                        self._is_aborted,
+                        drain_wake=self._drain_wake,
+                    )
+                return
+            raise TypeError(
+                f"data should be a bytes-like object or an iterable, got {type(data)!r}"
+            ) from None
+        with view:
+            _send_all_interruptible(
+                self.sock,
+                view,
+                deadline,
+                self._wake_r,
+                self._is_aborted,
+                drain_wake=self._drain_wake,
+            )
+
+
+class _HTTPConnection(_InterruptibleConnectionMixin, http.client.HTTPConnection):
+    def __init__(
+        self,
+        host,
+        port=None,
+        *,
+        timeout=30,
+        on_socket=None,
+        wake_r=None,
+        is_aborted=None,
+        connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
+    ):
+        super().__init__(host, port, timeout=timeout)
+        self._init_interruptible(
+            on_socket=on_socket,
+            wake_r=wake_r,
+            is_aborted=is_aborted,
+            connect_timeout=connect_timeout,
+            wake_notify=wake_notify,
+            drain_wake=drain_wake,
+        )
+
+    def connect(self):
+        sys.audit("http.client.connect", self, self.host, self.port)
+        connect_timeout = _effective_connect_timeout(
+            self.timeout, self._connect_timeout
+        )
+        deadline = time.monotonic() + connect_timeout
+        sock = _connect_socket_interruptible(
+            self.host,
+            self.port,
+            deadline,
+            self._wake_r,
+            self._is_aborted,
+            self.source_address,
+            wake_notify=self._wake_notify,
+            drain_wake=self._drain_wake,
+        )
+        try:
+            if self._is_aborted is not None and self._is_aborted():
+                raise PollInterrupted("poll interrupted")
+            _restore_socket_timeout(sock, self.timeout)
+            self.sock = sock
+            sock = None
+            if self._tunnel_host:
+                self._tunnel()
+        except BaseException:
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+            self.close()
+            raise
+        self._notify_socket()
+
+
+class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnection):
+    def __init__(
+        self,
+        host,
+        port=None,
+        *,
+        timeout=30,
+        context=None,
+        on_socket=None,
+        wake_r=None,
+        is_aborted=None,
+        connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
+    ):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._init_interruptible(
+            on_socket=on_socket,
+            wake_r=wake_r,
+            is_aborted=is_aborted,
+            connect_timeout=connect_timeout,
+            wake_notify=wake_notify,
+            drain_wake=drain_wake,
+        )
+
+    def connect(self):
+        sys.audit("http.client.connect", self, self.host, self.port)
+        connect_timeout = _effective_connect_timeout(
+            self.timeout, self._connect_timeout
+        )
+        deadline = time.monotonic() + connect_timeout
+        raw_sock = _connect_socket_interruptible(
+            self.host,
+            self.port,
+            deadline,
+            self._wake_r,
+            self._is_aborted,
+            self.source_address,
+            wake_notify=self._wake_notify,
+            drain_wake=self._drain_wake,
+        )
+        tls_sock = None
+        try:
+            if self._tunnel_host:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out")
+                raw_sock.settimeout(remaining)
+                self.sock = raw_sock
+                self._tunnel()
+                self.sock = None
+                if self._wake_r is not None:
+                    raw_sock.setblocking(False)
+            if self._is_aborted is not None and self._is_aborted():
+                raise PollInterrupted("poll interrupted")
+            server_hostname = self._tunnel_host or self.host
+            if self._wake_r is not None:
+                tls_sock = self._context.wrap_socket(
+                    raw_sock,
+                    server_hostname=server_hostname,
+                    do_handshake_on_connect=False,
+                )
+                raw_sock = None
+                _handshake_tls_interruptible(
+                    tls_sock,
+                    deadline,
+                    self._wake_r,
+                    self._is_aborted,
+                    drain_wake=self._drain_wake,
+                )
+                if self._is_aborted is not None and self._is_aborted():
+                    raise PollInterrupted("poll interrupted")
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out")
+                raw_sock.settimeout(remaining)
+                tls_sock = self._context.wrap_socket(
+                    raw_sock, server_hostname=server_hostname
+                )
+                raw_sock = None
+            _restore_socket_timeout(tls_sock, self.timeout)
+            self.sock = tls_sock
+            tls_sock = None
+        except BaseException:
+            if tls_sock is not None:
+                with contextlib.suppress(OSError):
+                    tls_sock.close()
+            if raw_sock is not None:
+                with contextlib.suppress(OSError):
+                    raw_sock.close()
+            self.close()
+            raise
+        self._notify_socket()
+
+
+class _InterruptibleSocketIO(io.RawIOBase):
+    def __init__(self, sock, wake_r, is_aborted, timeout, *, drain_wake=None):
+        super().__init__()
+        self._raw = sock.makefile("rb", buffering=0)
+        self._sock = sock
+        self._wake_r = wake_r
+        self._is_aborted = is_aborted
+        self._timeout = timeout
+        self._drain_wake = drain_wake
+
+    def readable(self):
+        return not self.closed
+
+    def readinto(self, b):
+        self._checkClosed()
+        sock = self._sock
+        deadline = (
+            None if self._timeout is None else time.monotonic() + float(self._timeout)
+        )
+        saved_timeout = sock.gettimeout()
+        sock.setblocking(False)
+        try:
+            while True:
+                if self._is_aborted():
+                    raise PollInterrupted("poll interrupted")
+                want_write = False
+                try:
+                    return sock.recv_into(b)
+                except ssl.SSLWantReadError:
+                    pass
+                except ssl.SSLWantWriteError:
+                    want_write = True
+                except BlockingIOError:
+                    pass
+                if deadline is None:
+                    remaining = None
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("timed out")
+                rlist = [self._wake_r] if want_write else [sock, self._wake_r]
+                wlist = [sock] if want_write else []
+                try:
+                    readable, writable, _ = select.select(rlist, wlist, [], remaining)
+                except (OSError, ValueError):
+                    if self._is_aborted():
+                        raise PollInterrupted("poll interrupted") from None
+                    raise
+                if self._is_aborted():
+                    raise PollInterrupted("poll interrupted")
+                if self._wake_r in readable:
+                    _consume_wake_or_abort(
+                        self._wake_r, self._is_aborted, self._drain_wake
+                    )
+                    if not writable and sock not in readable:
+                        continue
+                if not readable and not writable:
+                    raise TimeoutError("timed out")
+        finally:
+            with contextlib.suppress(OSError):
+                sock.settimeout(saved_timeout)
+
+    def close(self):
+        if not self.closed:
+            super().close()
+            self._raw.close()
+            self._sock = None
+
+
+def _make_interruptible_response_class(
+    wake_r, is_aborted, timeout, *, drain_wake=None
+):
+    class _InterruptibleHTTPResponse(http.client.HTTPResponse):
+        def __init__(self, sock, debuglevel=0, method=None, url=None):
+            super().__init__(sock, debuglevel=debuglevel, method=method, url=url)
+            old_fp = self.fp
+            self.fp = io.BufferedReader(
+                _InterruptibleSocketIO(
+                    sock, wake_r, is_aborted, timeout, drain_wake=drain_wake
+                )
+            )
+            old_fp.close()
+
+    return _InterruptibleHTTPResponse
+
+
+def _execute_on_conn(conn, method, target, data, headers, limit):
+    conn.request(method, target, body=data, headers=headers)
+    response = conn.getresponse()
+    try:
+        status = response.status
+        if 300 <= status < 400:
+            raise BridgeError("redirect refused")
+        if status < 200 or status >= 400:
+            raise HTTPFailure(status)
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise BridgeError("response too large")
+        content_type = response.headers.get_content_type()
+        reusable = (
+            not response.will_close
+            and response.isclosed()
+            and conn.sock is not None
+        )
+        return body, content_type, reusable
+    finally:
+        response.close()
+
+
+def _one_shot_request(
+    scheme, host, port, method, target, data, headers, timeout, limit
+):
+    req_headers = dict(headers, Connection="close")
+    if scheme == "https":
+        conn = _HTTPSConnection(
+            host, port, timeout=timeout, context=ssl.create_default_context()
+        )
+    else:
+        conn = _HTTPConnection(host, port, timeout=timeout)
+    try:
+        body, content_type, _ = _execute_on_conn(
+            conn, method, target, data, req_headers, limit
+        )
+        return body, content_type
+    except (OSError, ValueError, UnicodeError, http.client.HTTPException) as exc:
+        raise TransportError("request failed: " + type(exc).__name__) from exc
+    finally:
+        _close_conn(conn)
+
+
+class _ConnectionPool:
+    def __init__(
+        self,
+        origin,
+        *,
+        max_size=API_POOL_MAX,
+        idle_ttl=IDLE_TTL,
+        context_factory=None,
+    ):
+        self.origin = origin
+        self.max_size = max_size
+        self.idle_ttl = idle_ttl
+        self._context_factory = context_factory
+        self._lock = threading.Lock()
+        self._idle = []
+        self._reset_gen = 0
+        self._finalizer = weakref.finalize(self, _close_idle_list, self._idle)
+
+    def _new_conn(
+        self,
+        timeout,
+        on_socket=None,
+        *,
+        wake_r=None,
+        is_aborted=None,
+        connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
+    ):
+        scheme, host, port = self.origin
+        if scheme == "https":
+            ctx = (
+                self._context_factory()
+                if self._context_factory is not None
+                else ssl.create_default_context()
+            )
+            return _HTTPSConnection(
+                host,
+                port,
+                timeout=timeout,
+                context=ctx,
+                on_socket=on_socket,
+                wake_r=wake_r,
+                is_aborted=is_aborted,
+                connect_timeout=connect_timeout,
+                wake_notify=wake_notify,
+                drain_wake=drain_wake,
+            )
+        return _HTTPConnection(
+            host,
+            port,
+            timeout=timeout,
+            on_socket=on_socket,
+            wake_r=wake_r,
+            is_aborted=is_aborted,
+            connect_timeout=connect_timeout,
+            wake_notify=wake_notify,
+            drain_wake=drain_wake,
+        )
+
+    def _create_fresh(
+        self,
+        timeout,
+        on_socket=None,
+        *,
+        wake_r=None,
+        is_aborted=None,
+        connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
+    ):
+        with self._lock:
+            reset_gen = self._reset_gen
+        return (
+            self._new_conn(
+                timeout,
+                on_socket=on_socket,
+                wake_r=wake_r,
+                is_aborted=is_aborted,
+                connect_timeout=connect_timeout,
+                wake_notify=wake_notify,
+                drain_wake=drain_wake,
+            ),
+            False,
+            reset_gen,
+        )
+
+    def _acquire(
+        self,
+        timeout,
+        on_socket=None,
+        *,
+        wake_r=None,
+        is_aborted=None,
+        connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
+    ):
+        now = time.monotonic()
+        expired = []
+        chosen = None
+        with self._lock:
+            reset_gen = self._reset_gen
+            kept = []
+            for conn, last_used in self._idle:
+                if now - last_used >= self.idle_ttl or conn.sock is None:
+                    expired.append(conn)
+                else:
+                    kept.append((conn, last_used))
+            if kept:
+                chosen = kept.pop()[0]
+            self._idle[:] = kept
+        for conn in expired:
+            _close_conn(conn)
+        if chosen is not None:
+            chosen.timeout = timeout
+            chosen._on_socket = on_socket
+            chosen._wake_r = wake_r
+            chosen._is_aborted = is_aborted
+            chosen._connect_timeout = connect_timeout
+            chosen._wake_notify = wake_notify
+            chosen._drain_wake = drain_wake
+            try:
+                _restore_socket_timeout(chosen.sock, timeout)
+            except OSError:
+                _close_conn(chosen)
+                return (
+                    self._new_conn(
+                        timeout,
+                        on_socket=on_socket,
+                        wake_r=wake_r,
+                        is_aborted=is_aborted,
+                        connect_timeout=connect_timeout,
+                        wake_notify=wake_notify,
+                        drain_wake=drain_wake,
+                    ),
+                    False,
+                    reset_gen,
+                )
+            return chosen, True, reset_gen
+        return (
+            self._new_conn(
+                timeout,
+                on_socket=on_socket,
+                wake_r=wake_r,
+                is_aborted=is_aborted,
+                connect_timeout=connect_timeout,
+                wake_notify=wake_notify,
+                drain_wake=drain_wake,
+            ),
+            False,
+            reset_gen,
+        )
+
+    def _release(self, conn, reset_gen):
+        conn._on_socket = None
+        conn._wake_r = None
+        conn._is_aborted = None
+        conn._connect_timeout = None
+        conn._wake_notify = None
+        conn._drain_wake = None
+        conn.response_class = http.client.HTTPResponse
+        now = time.monotonic()
+        to_close = []
+        with self._lock:
+            if (
+                reset_gen != self._reset_gen
+                or conn.sock is None
+                or self.max_size <= 0
+            ):
+                to_close.append(conn)
+            else:
+                kept = []
+                for item, last_used in self._idle:
+                    if now - last_used >= self.idle_ttl or item.sock is None:
+                        to_close.append(item)
+                    else:
+                        kept.append((item, last_used))
+                while len(kept) >= self.max_size:
+                    to_close.append(kept.pop(0)[0])
+                kept.append((conn, now))
+                self._idle[:] = kept
+        for item in to_close:
+            _close_conn(item)
+
+    def close(self):
+        with self._lock:
+            self._reset_gen += 1
+            to_close = [conn for conn, _ in self._idle]
+            self._idle.clear()
+        for conn in to_close:
+            _close_conn(conn)
+
+    def request(
+        self,
+        scheme,
+        host,
+        port,
+        method,
+        target,
+        data,
+        headers,
+        timeout,
+        limit,
+        retry_stale,
+    ):
+        if (scheme, host, port) != self.origin:
+            return _one_shot_request(
+                scheme, host, port, method, target, data, headers, timeout, limit
+            )
+        attempt = 0
+        while True:
+            if attempt == 0:
+                conn, reused, reset_gen = self._acquire(timeout)
+            else:
+                conn, reused, reset_gen = self._create_fresh(timeout)
+            try:
+                body, content_type, reusable = _execute_on_conn(
+                    conn, method, target, data, headers, limit
+                )
+            except _STALE_ERRORS as exc:
+                _close_conn(conn)
+                if reused and retry_stale and attempt == 0:
+                    attempt += 1
+                    continue
+                raise TransportError("request failed: " + type(exc).__name__) from exc
+            except (
+                OSError,
+                ValueError,
+                UnicodeError,
+                http.client.HTTPException,
+            ) as exc:
+                _close_conn(conn)
+                raise TransportError("request failed: " + type(exc).__name__) from exc
+            except BaseException:
+                _close_conn(conn)
+                raise
+            if reusable:
+                self._release(conn, reset_gen)
+            else:
+                _close_conn(conn)
+            return body, content_type
+
+
+class _PollPool(_ConnectionPool):
+    def __init__(self, origin, *, idle_ttl=IDLE_TTL, context_factory=None):
+        super().__init__(
+            origin, max_size=1, idle_ttl=idle_ttl, context_factory=context_factory
+        )
+        self._poll_lock = threading.Lock()
+        self._poll_guard = threading.Lock()
+        self._poll_gen = 0
+        self._poll_abort_gen = 0
+        self._interrupt_seq = 0
+        self._armed_interrupt_seq = None
+        self._poll_active = False
+        self._active_poll_sock = None
+        self._close_wake_on_exit = False
+        self._wake_holder = [None]
+        self._wake_finalizer = weakref.finalize(
+            self, _close_wake_holder, self._wake_holder
+        )
+
+    def _ensure_wake_pair_locked(self):
+        pair = self._wake_holder[0]
+        if pair is None:
+            wake_r, wake_w = socket.socketpair()
+            wake_r.setblocking(False)
+            wake_w.setblocking(False)
+            pair = (wake_r, wake_w)
+            self._wake_holder[0] = pair
+        return pair
+
+    def arm(self):
+        with self._poll_guard:
+            self._armed_interrupt_seq = self._interrupt_seq
+
+    def interrupt(self):
+        with self._poll_guard:
+            self._interrupt_seq += 1
+            self._poll_abort_gen = self._poll_gen
+            sock = self._active_poll_sock
+            pair = self._wake_holder[0]
+            if pair is not None:
+                with contextlib.suppress(OSError):
+                    pair[1].send(b"\x01")
+        if sock is not None:
+            _shutdown_socket(sock)
+
+    def close(self):
+        self.interrupt()
+        super().close()
+        pair = None
+        with self._poll_guard:
+            if self._poll_active:
+                self._close_wake_on_exit = True
+            else:
+                pair = self._wake_holder[0]
+                self._wake_holder[0] = None
+                self._close_wake_on_exit = False
+        _close_wake_pair(pair)
+
+    def request(
+        self,
+        scheme,
+        host,
+        port,
+        method,
+        target,
+        data,
+        headers,
+        timeout,
+        limit,
+        retry_stale,
+    ):
+        if (scheme, host, port) != self.origin:
+            return _one_shot_request(
+                scheme, host, port, method, target, data, headers, timeout, limit
+            )
+        with self._poll_lock:
+            with self._poll_guard:
+                armed = self._armed_interrupt_seq
+                self._armed_interrupt_seq = None
+                if armed is not None and self._interrupt_seq != armed:
+                    raise PollInterrupted("poll interrupted")
+                pair = self._ensure_wake_pair_locked()
+                wake_r = pair[0]
+                _drain_socket(wake_r)
+                self._poll_gen += 1
+                my_gen = self._poll_gen
+                self._poll_active = True
+                self._active_poll_sock = None
+                self._close_wake_on_exit = False
+
+            def is_aborted():
+                with self._poll_guard:
+                    return self._poll_abort_gen == my_gen
+
+            def wake_poll():
+                with self._poll_guard:
+                    if (
+                        not self._poll_active
+                        or self._poll_gen != my_gen
+                        or self._poll_abort_gen == my_gen
+                    ):
+                        return False
+                    active_pair = self._wake_holder[0]
+                    if active_pair is None:
+                        return False
+                    try:
+                        return active_pair[1].send(b"\x01") > 0
+                    except OSError:
+                        return False
+
+            def drain_wake():
+                with self._poll_guard:
+                    if self._poll_abort_gen == my_gen:
+                        return False
+                    return _drain_socket(wake_r)
+
+            def on_socket(sock):
+                with self._poll_guard:
+                    self._active_poll_sock = sock
+                    aborted = self._poll_abort_gen == my_gen
+                if aborted:
+                    _shutdown_socket(sock)
+                    raise PollInterrupted("poll interrupted")
+
+            response_cls = _make_interruptible_response_class(
+                wake_r, is_aborted, timeout, drain_wake=drain_wake
+            )
+            conn = None
+            keep_conn = False
+            reset_gen = 0
+            try:
+                attempt = 0
+                while True:
+                    if attempt == 0:
+                        conn, reused, reset_gen = self._acquire(
+                            timeout,
+                            on_socket=on_socket,
+                            wake_r=wake_r,
+                            is_aborted=is_aborted,
+                            wake_notify=wake_poll,
+                            drain_wake=drain_wake,
+                        )
+                    else:
+                        conn, reused, reset_gen = self._create_fresh(
+                            timeout,
+                            on_socket=on_socket,
+                            wake_r=wake_r,
+                            is_aborted=is_aborted,
+                            wake_notify=wake_poll,
+                            drain_wake=drain_wake,
+                        )
+                    conn.response_class = response_cls
+                    if reused and conn.sock is not None:
+                        on_socket(conn.sock)
+                    try:
+                        body, content_type, reusable = _execute_on_conn(
+                            conn, method, target, data, headers, limit
+                        )
+                    except PollInterrupted:
+                        _close_conn(conn)
+                        conn = None
+                        raise
+                    except _STALE_ERRORS as exc:
+                        _close_conn(conn)
+                        conn = None
+                        if is_aborted():
+                            raise PollInterrupted("poll interrupted") from exc
+                        if reused and retry_stale and attempt == 0:
+                            with self._poll_guard:
+                                self._active_poll_sock = None
+                            attempt += 1
+                            continue
+                        raise TransportError(
+                            "request failed: " + type(exc).__name__
+                        ) from exc
+                    except (
+                        OSError,
+                        ValueError,
+                        UnicodeError,
+                        http.client.HTTPException,
+                    ) as exc:
+                        _close_conn(conn)
+                        conn = None
+                        if is_aborted():
+                            raise PollInterrupted("poll interrupted") from exc
+                        raise TransportError(
+                            "request failed: " + type(exc).__name__
+                        ) from exc
+                    except BaseException:
+                        _close_conn(conn)
+                        conn = None
+                        raise
+
+                    with self._poll_guard:
+                        aborted = self._poll_abort_gen == my_gen
+                        self._active_poll_sock = None
+                    if aborted:
+                        _close_conn(conn)
+                        conn = None
+                        raise PollInterrupted("poll interrupted")
+                    if reusable:
+                        keep_conn = True
+                    else:
+                        _close_conn(conn)
+                        conn = None
+                    return body, content_type
+            finally:
+                pair_to_close = None
+                with self._poll_guard:
+                    self._active_poll_sock = None
+                    self._poll_active = False
+                    if self._close_wake_on_exit:
+                        pair_to_close = self._wake_holder[0]
+                        self._wake_holder[0] = None
+                        self._close_wake_on_exit = False
+                if conn is not None:
+                    if keep_conn:
+                        self._release(conn, reset_gen)
+                    else:
+                        _close_conn(conn)
+                _close_wake_pair(pair_to_close)
 
 
 def request_data(
@@ -471,6 +1781,8 @@ def request_data(
     *,
     accept="application/json",
     limit=MAX_RESPONSE,
+    pool=None,
+    retry_stale=None,
 ):
     data = (
         None
@@ -482,26 +1794,50 @@ def request_data(
         headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), NoRedirect
-        ).open(request, timeout=timeout) as response:
-            body = response.read(limit + 1)
-            content_type = response.headers.get_content_type()
-        if len(body) > limit:
-            raise BridgeError("response too large")
-        return body, content_type
-    except urllib.error.HTTPError as e:
-        status = e.code
-        e.close()
-        raise HTTPFailure(status) from e
-    except (OSError, ValueError, UnicodeError, http.client.HTTPException) as e:
-        raise TransportError("request failed: " + type(e).__name__) from e
+        parts = urllib.parse.urlsplit(url)
+        scheme = parts.scheme
+        host = parts.hostname
+        if scheme not in ("http", "https") or not host:
+            raise ValueError("invalid URL")
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise TransportError("request failed: " + type(exc).__name__) from exc
+    method = "GET" if data is None else "POST"
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    if pool is None:
+        headers["Connection"] = "close"
+        return _one_shot_request(
+            scheme, host, port, method, target, data, headers, timeout, limit
+        )
+    headers["Connection"] = "keep-alive"
+    can_retry = (data is None) if retry_stale is None else bool(retry_stale)
+    return pool.request(
+        scheme, host, port, method, target, data, headers, timeout, limit, can_retry
+    )
 
 
-def request_json(url, payload=None, token=None, timeout=30, *, limit=MAX_RESPONSE):
-    body, _ = request_data(url, payload, token, timeout, limit=limit)
+def request_json(
+    url,
+    payload=None,
+    token=None,
+    timeout=30,
+    *,
+    limit=MAX_RESPONSE,
+    pool=None,
+    retry_stale=None,
+):
+    body, _ = request_data(
+        url,
+        payload,
+        token,
+        timeout,
+        limit=limit,
+        pool=pool,
+        retry_stale=retry_stale,
+    )
     try:
         result = json.loads(body.decode("utf-8"))
     except ValueError as exc:
@@ -535,21 +1871,73 @@ class Server:
         )
         self.identity = None
         self.lease = None
+        self._ssl_lock = threading.Lock()
+        self._ssl_cache_key = None
+        self._ssl_cache_ctx = None
+        self._api_pool = _ConnectionPool(
+            self.origin[:3],
+            max_size=API_POOL_MAX,
+            idle_ttl=IDLE_TTL,
+            context_factory=self._ssl_context,
+        )
+        self._poll_pool = _PollPool(
+            self.origin[:3],
+            idle_ttl=IDLE_TTL,
+            context_factory=self._ssl_context,
+        )
+        self._api_lock = self._api_pool._lock
+        self._poll_lock = self._poll_pool._poll_lock
+        self._poll_guard = self._poll_pool._poll_guard
+
+    def _ssl_context(self):
+        key = (os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
+        with self._ssl_lock:
+            if self._ssl_cache_key != key or self._ssl_cache_ctx is None:
+                self._ssl_cache_ctx = ssl.create_default_context()
+                self._ssl_cache_key = key
+            return self._ssl_cache_ctx
+
+    def arm_poll(self):
+        self._poll_pool.arm()
+
+    def interrupt_poll(self):
+        self._poll_pool.interrupt()
+
+    def close(self):
+        self._poll_pool.close()
+        self._api_pool.close()
 
     def pair_info(self, code):
-        return request_json(self.base + "/api/bridge/pair-info", {"code": code})
+        return request_json(
+            self.base + "/api/bridge/pair-info",
+            {"code": code},
+            pool=self._api_pool,
+            retry_stale=True,
+        )
 
     def pair_agent_info(self, code):
-        return request_json(self.base + "/api/bridge/agent-pair-info", {"code": code})
+        return request_json(
+            self.base + "/api/bridge/agent-pair-info",
+            {"code": code},
+            pool=self._api_pool,
+            retry_stale=True,
+        )
 
     def pair_agent(self, code, snapshot):
         return request_json(
-            self.base + "/api/bridge/agent-pair", {"code": code, "expected": snapshot}
+            self.base + "/api/bridge/agent-pair",
+            {"code": code, "expected": snapshot},
+            pool=self._api_pool,
+            retry_stale=False,
         )
 
     def agent_target(self, token):
         return request_json(
-            self.base + "/api/bridge/agent-target", token=token, timeout=5
+            self.base + "/api/bridge/agent-target",
+            token=token,
+            timeout=5,
+            pool=self._api_pool,
+            retry_stale=True,
         )
 
     def enter_agent(self, token, target, manifest):
@@ -561,22 +1949,42 @@ class Server:
             ),
             token,
             timeout=5,
+            pool=self._api_pool,
+            retry_stale=False,
+        )
+
+    def agent_report(self, token, payload, *, timeout=3):
+        return request_json(
+            self.base + "/api/bridge/agent-report",
+            payload,
+            token=token,
+            timeout=timeout,
+            pool=self._api_pool,
+            retry_stale=True,
         )
 
     def redeem(self, code, expected):
         return request_json(
-            self.base + "/api/bridge/redeem", {"code": code, "expected": expected}
+            self.base + "/api/bridge/redeem",
+            {"code": code, "expected": expected},
+            pool=self._api_pool,
+            retry_stale=False,
         )
 
     def identify(self, credential):
         return request_json(
-            self.base + "/api/bridge/identify", {"credential": credential}
+            self.base + "/api/bridge/identify",
+            {"credential": credential},
+            pool=self._api_pool,
+            retry_stale=True,
         )
 
     def connect(self, credential, manifest):
         result = request_json(
             self.base + "/api/bridge/connect",
             {"credential": credential, "manifest": manifest, "client": "byoh-python-1"},
+            pool=self._api_pool,
+            retry_stale=False,
         )
         if result.get("state") == "waiting" or not result.get("lease"):
             raise BridgeError("server suspended seat pending memory handover")
@@ -588,16 +1996,45 @@ class Server:
         return request_json(
             self.base + "/api/bridge/connect",
             {"credential": credential, "manifest": None, "client": "byoh-python-1"},
+            pool=self._api_pool,
+            retry_stale=False,
         )
 
-    def state(self, since=None):
-        query = (
-            "" if since is None else "?since=" + urllib.parse.quote(str(since), safe="")
-        )
-        for _ in range(3):
-            result = request_json(
-                self.base + "/api/bridge/state" + query, token=self.lease
+    def state(self, since=None, *, wait=0, lease=None):
+        token = self.lease if lease is None else lease
+        wait_seconds = max(0, wait)
+        for attempt in range(3):
+            attempt_wait = wait_seconds if attempt == 0 else 0
+            params = []
+            if since is not None:
+                params.append(("since", str(since)))
+            if attempt_wait > 0:
+                wait_text = (
+                    str(int(attempt_wait))
+                    if attempt_wait == int(attempt_wait)
+                    else str(attempt_wait)
+                )
+                params.append(("wait", wait_text))
+            query = (
+                "?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+                if params
+                else ""
             )
+            if attempt_wait > 0:
+                result = request_json(
+                    self.base + "/api/bridge/state" + query,
+                    token=token,
+                    timeout=max(30, attempt_wait + 15),
+                    pool=self._poll_pool,
+                    retry_stale=True,
+                )
+            else:
+                result = request_json(
+                    self.base + "/api/bridge/state" + query,
+                    token=token,
+                    pool=self._api_pool,
+                    retry_stale=True,
+                )
             after = result.get("eventsNext")
             if after is None:
                 return result
@@ -612,7 +2049,10 @@ class Server:
                     {"through": through, "since": events_since, "after": after}
                 )
                 page = request_json(
-                    self.base + "/api/bridge/events?" + args, token=self.lease
+                    self.base + "/api/bridge/events?" + args,
+                    token=token,
+                    pool=self._api_pool,
+                    retry_stale=True,
                 )
                 if page.get("restart"):
                     break
@@ -641,14 +2081,25 @@ class Server:
             self.base + "/api/bridge/state" + query,
             token=lease,
             timeout=timeout,
+            pool=self._api_pool,
+            retry_stale=True,
         )
 
     def action(self, op, data, identifier, job=None, *, timeout=30):
         payload = {"op": op, "data": data, "id": identifier}
         if job is not None:
             payload["job"] = job
+        if (
+            job or op == "bridge.reply"
+        ) and getattr(self, "expected_access", None) is not None:
+            payload["accessRevision"] = self.expected_access
         return request_json(
-            self.base + "/api/bridge/action", payload, self.lease, timeout
+            self.base + "/api/bridge/action",
+            payload,
+            self.lease,
+            timeout,
+            pool=self._api_pool,
+            retry_stale=True,
         )
 
     def map_image(self, scene):
@@ -659,6 +2110,8 @@ class Server:
             token=self.lease,
             accept="image/png",
             limit=MAX_MAP,
+            pool=self._api_pool,
+            retry_stale=True,
         )
         if (
             content_type != "image/png"
@@ -829,6 +2282,45 @@ class FileAdapter:
         self.scope = uuid.uuid4().hex if strict_access and scope is None else scope
         self.strict_access = strict_access
         self.access_revision = None
+        self.receipts = {}
+        self.pending_replies = {}
+
+    def confirm(self, job, raw):
+        receipt = raw if isinstance(raw, dict) else {}
+        event = receipt.get("eventId")
+        if type(event) is int and event > 0:
+            self.receipt(job, "published", event)
+        elif receipt.get("draftPending") is True:
+            self.receipt(job, "draft_pending")
+        elif receipt.get("discarded") is True:
+            self.receipt(job, "discarded")
+        else:
+            self.receipt(job, "unknown")
+
+    def reconcile(self, server, active):
+        # Recover a commit whose HTTP response was lost. The adapter and this
+        # in-memory outbox never survive a lease, assignment or access change.
+        for key, (job, data) in list(self.pending_replies.items()):
+            if any(item["id"] == job["id"] for item in active):
+                # The normal cache path revalidates the original job scope.
+                del self.pending_replies[key]
+                continue
+            try:
+                answer = server.action("bridge.reply", data, "job:" + job["id"])
+            except HTTPFailure as exc:
+                if exc.status not in BUSINESS_REFUSALS:
+                    raise
+                self.receipt(job, "cancelled")
+            else:
+                self.confirm(job, answer)
+            del self.pending_replies[key]
+
+    def receipt(self, job, kind, event=None):
+        self.receipts[self.exchange_key(job)] = {"result": kind}
+        if event is not None:
+            self.receipts[self.exchange_key(job)]["eventId"] = event
+        if len(self.receipts) > 128:
+            del self.receipts[next(iter(self.receipts))]
 
     def exchange_key(self, job):
         key = turn_key(job)
@@ -1572,8 +3064,11 @@ def append_model_memory(memory, job, result):
         memory.shared.remember_public(public_entries)
 
 
-def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=None):
-    state = server.state(load_json(memory.root / "sync.json", {}).get("cursor"))
+def process_once(
+    server, memory, adapter, admin, policy, *, heartbeat_interval=None, state=None
+):
+    if state is None:
+        state = server.state(load_json(memory.root / "sync.json", {}).get("cursor"))
     cursor = state.get("cursor")
     view = state.get("view", {})
     synced_access = view.get("accessRevision")
@@ -1592,9 +3087,14 @@ def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=N
     if strict_access:
         if type(synced_access) is not int or synced_access < 0:
             raise BridgeError("server projection did not attest room access")
+        if isinstance(server, Server):
+            server.expected_access = synced_access
         if adapter.access_revision != synced_access:
             adapter.access_revision = synced_access
+            adapter.receipts.clear()
+            adapter.pending_replies.clear()
             prune_job_cache(memory, [])
+        adapter.reconcile(server, jobs)
     prune_job_cache(memory, jobs)
     jobs = [
         turn
@@ -1773,6 +3273,8 @@ def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=N
         if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
             result["_bridge_next"] = receipts
             atomic_json(cache_path, result)
+            if isinstance(adapter, FileAdapter):
+                adapter.receipt(job, "continued")
             continue
         reply = result.get("text")
         if not valid_reply(reply):
@@ -1781,14 +3283,28 @@ def process_once(server, memory, adapter, admin, policy, *, heartbeat_interval=N
         if job.get("channel") is not None:
             data["channel"] = job["channel"]
         try:
-            server.action("bridge.reply", data, "job:" + identifier)
+            try:
+                reply_receipt = server.action("bridge.reply", data, "job:" + identifier)
+            except TransportError:
+                # The commit may have succeeded. Replay exactly the same ID and
+                # payload under the same lease, never a second generation.
+                reply_receipt = server.action("bridge.reply", data, "job:" + identifier)
+        except TransportError:
+            if strict_access:
+                adapter.pending_replies[adapter.exchange_key(job)] = (
+                    {"id": identifier, "step": job.get("step", 0)}, data)
+            raise
         except HTTPFailure as exc:
             if exc.status not in BUSINESS_REFUSALS:
                 raise
             print("job reply rejected: " + str(exc), file=sys.stderr)
             result["_bridge_reply_denials"] = result.get("_bridge_reply_denials", 0) + 1
             atomic_json(cache_path, result)
+            if isinstance(adapter, FileAdapter) and result["_bridge_reply_denials"] >= 3:
+                adapter.receipt(job, "rejected")
         else:
+            if isinstance(adapter, FileAdapter):
+                adapter.confirm(job, reply_receipt)
             memory.mark_completed("job:" + identifier)
     if isinstance(adapter, FileAdapter):
         adapter.sync_active(
@@ -2068,6 +3584,7 @@ def main(argv=None):
         confirm_local if args.interactive else None,
     )
     with contextlib.ExitStack() as stack:
+        stack.callback(server.close)
         if not args.init and not memory.root.is_dir():
             server.handover(credential)
             raise BridgeError("memory handover required: choose a matching directory")

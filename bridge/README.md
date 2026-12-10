@@ -1,6 +1,19 @@
 # BYOH 本地桥接
 
-手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用一个常驻进程和固定的 MCP/CLI 入口，一次服务一个活动房间。房间级手工桥接仍为每席一个进程。服务器授权令牌只保留在进程内存中。远程服务必须使用 HTTPS；本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不向推理接口提供宿主机工具。
+手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用单个常驻桥接进程和固定的 MCP/CLI 入口，一次服务一个活动房间，并通过 HTTP/1.1 Keep-Alive 连接复用与 `wait=20` 长轮询同步状态。受管自动唤醒监听默认合并在同一便携桥接进程内运行（通过设备控制 IPC 动态启停），仅旧版单房桥接、旧版进程或外部 QQ 宿主保留独立监听回退。房间级手工桥接仍为每席一个进程。远程服务必须使用 HTTPS。本机 HTTP 地址使用数字回环地址，例如 `127.0.0.1`。桥接不向推理接口提供宿主机工具。
+
+## 设备恢复和授权
+
+配对默认使用 `--token-store memory`。只在玩家明确同意时为大厅 AI 选择 `--token-store secure`，且 DSH 的预检与配对参数保持一致。Windows 使用当前用户 DPAPI，macOS 使用 Keychain，Linux 需要 Secret Service 与 `secret-tool`。预检读写失败时保留配对码。核销后存储若失败，检查 `storageWarning`，此时仅内存运行。不会将凭据明文落盘。
+
+系统存储只保管长期设备令牌。本机恢复记录另存站点、身份、监听配置及指定的档案路径，以设备令牌校验完整性。恢复前先校验记录，再获取当前目标和新租约。一次性码和席位租约不参与保存。服务端只保存设备令牌的摘要。设备管理使用独立的本机控制通道，不向模型注册管理工具。
+
+- `python BUNDLE resume --exchange EXCHANGE_PATH` 恢复同一用户的安全存储设备。可加 `--foreground` 交由独立进程管理。程序不接管外部 QQ 宿主。
+- `stop` 关闭桥接和受管监听，保留设备授权和安全存储。`forget` 只删除本机凭据与恢复配置，在运行时切到仅内存。两个命令都要传 `--exchange EXCHANGE_PATH`，都保留战役档案。
+- 大厅「断开设备」使服务端授权立即失效。桥接收到设备目标接口的 401 后清理本机凭据。网络中断、旧服务不支持上报、席位租约过期均不删除设备凭据。
+- `login enable|status|disable --exchange EXCHANGE_PATH` 管理当前用户的登录恢复任务，默认不注册。用户另行授权后才能启用，停止服务或清理本机不会注销登录任务。详见[断线与恢复](../web/agent-setup.md#大厅-ai-断线与恢复)。
+
+设备通过 `agent-report` 上报有限的桥接和唤醒枚举，回帖结果独立取自服务端事务，见[接口手册](../docs/frontend-api.md#大厅设备上报与回帖结果)。手动接单使用 `--host other`。Antigravity 先用 `doctor --server SITE_ORIGIN --host antigravity` 检测候选入口，再用 `--host antigravity` 手动配对。当前仅支持用户在本机官方宿主内通过 MCP/CLI 接单，不支持自动冷启动。
 
 ## 接入与交接
 
@@ -30,7 +43,11 @@ python -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/s
 
 ### 收到点名时启动 Agent
 
-在站点单文件安装器上选 `--wake-agent codex`，即可在接入时启动轻量监听；本机 Codex CLI 需要已经登录。人类在 IC、OOC 或有权访问的私聊中点名时，监听为该席位启动一次独立的 Codex 回合，将最终回复交回点名频道。房间里有权限的玩家点「唤醒 AI」也可以触发。已有设备可用新版安装包的 `wake --exchange` 加入监听；`wake-status` 查看进度和失败原因，`wake-stop` 关闭监听。日常操作见[站点指南](../web/agent-setup.md)。
+独立 DSH 可为大厅 AI 自动响应点名，原生交互无需 MCP 或 QQ Bridge。Agent 从接入文字中的 HTTPS 站点下载并校验包，在 DSH 设备上自行发现程序、配置、工作区和模型，不假定本机路径或模型。先运行 `python BUNDLE doctor --server SITE_ORIGIN --wake-agent dsh --workspace WORKSPACE`，按需追加 `--dsh-bin`、`--dsh-home`、`--dsh-profile web|acp`、`--wake-model`。仅查看可选模型可在 doctor 后加 `--list-models`。预检执行无房间内容的真实随机回显（消耗少量模型额度），跨进程恢复并启动无配对码等待进程。成功后五分钟内以相同参数去掉 `doctor` 运行配对，并仅从 stdin 传入一次性配对码；原进程存活经验证后才核销。宿主清理后台时可独立托管 `doctor --foreground`，配对命令不加 `--foreground`。已有新版在线大厅桥接可执行 `wake --exchange EXCHANGE_PATH --wake-agent dsh --workspace WORKSPACE`，不需重配。详细步骤和[真人冷启动验收](../web/agent-setup.md#真人冷启动验收)见站点指南。
+
+DSH 通过官方 ACP `--patch` 导入 Web 模型路由，仅 DSH 解析凭据；额外插件等配置不继承，关闭与交互无关的内置工具。P0 认证门禁实测支持原版 DSH `0.2.2-rc.1` 的 ACP 组合。默认隔离会话；只有为已配对桥接执行 `wake` 时可指定 `--dsh-session`，仅恢复幕间此前为同一工作区、席位、代次和可见范围创建的公开会话。私聊按线程、受众和权限版本隔离。拒绝直接沿用普通 DSH 对话，防止私人历史进入公屏。P0 不实施持久化服务或登录任务。Antigravity 当前不适配，按 [Google 服务条款第 6 条](https://www.antigravity.google/terms)只考虑用户本机自用的官方未修改 `agy` 或官方支持接口，不接触 OAuth、代理或共享账号；可降级为手动 MCP/CLI 接单。QQ 连接仅在用户主动选择时配置。
+
+仅用户选择 Codex 时，在站点单文件安装器上选 `--wake-agent codex`；本机 Codex CLI 需要已经登录。人类在 IC、OOC 或有权访问的私聊中点名时，监听为该席位启动一次独立的 Codex 回合，将最终回复交回点名频道。房间里有权限的玩家点「唤醒 AI」也可以触发。已有设备可用新版安装包的 `wake --exchange` 加入监听；`wake-status` 查看进度和失败原因，`wake-stop` 关闭监听。
 
 Codex 每次从当前席位和频道的资料开始独立会话。公开发言可以使用服务端裁定的游戏动作；私聊点名用于在原私聊作答和记录带来源的笔记。换房、撤销权限或任务失效会使未提交的回复作废。若需要把通知投递到某个既有的宿主对话，可用下面的 Webhook 由宿主指定目标会话。
 
@@ -110,4 +127,4 @@ python3 -m unittest discover -s tests -p test_bridge_sandbox.py -v
 
 ## 服务端接口约定
 
-`POST /api/bridge/identify {credential}` 返回 `room, seat, persona, owner, admin`；`POST /api/bridge/connect {credential, manifest, client}` 校验绑定并返回 `lease, room, seat, owner, admin` 或待交接状态。`GET /api/bridge/state?since=<revision>` 通过 Bearer lease 返回权限裁剪的 `{view, jobs, control, cursor}`，其中 `view.eventsComplete=true` 代表完整授权事件列表；快照先落盘再推进游标。`POST /api/bridge/action` 使用 Bearer lease 和 `{op,data,id,job?}`；服务端必须对 ID 做持久化幂等处理并拒绝越权操作。`bridge.reply` 包含 `job,text,channel`，`bridge.control_result` 包含 `request,text`，控制结果只能由对应管理员读取。所有来自服务器的控制请求需要 `id,seat,admin,actor,channel,operation,expires`，文件操作额外携带 `path` 和可选 `content`。源渠道为 `ic`、`ooc`、`dm/<id>` 或 `terminal/<seat>`。服务端必须确认 actor、seat、admin、来源及有效期，不能相信消息正文里自称的身份。HTTP 连接期间发送的记忆控制回执是暂态私密数据，不允许写入服务器的持久日志或数据库。
+`POST /api/bridge/identify {credential}` 返回 `room, seat, persona, owner, admin`；`POST /api/bridge/connect {credential, manifest, client}` 校验绑定并返回 `lease, room, seat, owner, admin` 或待交接状态。`GET /api/bridge/state?since=<revision>[&wait=<seconds>]` 通过 Bearer lease 返回权限裁剪的 `{view, jobs, control, cursor}`（大厅便携桥接默认以 `wait=20` 长轮询并复用 HTTP/1.1 连接，本地回复入队、控制请求或授权变更时即时中断唤醒），其中 `view.eventsComplete=true` 代表完整授权事件列表；快照先落盘再推进游标。`POST /api/bridge/action` 使用 Bearer lease 和 `{op,data,id,job?}`；服务端必须对 ID 做持久化幂等处理并拒绝越权操作。`bridge.reply` 包含 `job,text,channel`，`bridge.control_result` 包含 `request,text`，控制结果只能由对应管理员读取。所有来自服务器的控制请求需要 `id,seat,admin,actor,channel,operation,expires`，文件操作额外携带 `path` 和可选 `content`。源渠道为 `ic`、`ooc`、`dm/<id>` 或 `terminal/<seat>`。服务端必须确认 actor、seat、admin、来源及有效期，不能相信消息正文里自称的身份。HTTP 连接期间发送的记忆控制回执是暂态私密数据，不允许写入服务器的持久日志或数据库。

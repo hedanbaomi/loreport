@@ -115,6 +115,10 @@ def agent_download():
         "bridge/portable.py",
         "bridge/wake.py",
         "bridge/wake_transports.py",
+        "bridge/dsh.py",
+        "bridge/login.py",
+        "bridge/device.py",
+        "bridge/vault.py",
         "bridge/deepseek_qq.py",
         "bridge/qq_install.py",
         "bridge/client.py",
@@ -435,7 +439,13 @@ class App:
                     (j for j in self.jobs(con, state, seat) if j["id"] == job_id), None
                 )
                 rooms.allow(active, "任务已结束或不属于该席位")
+                if "accessRevision" in body:
+                    rooms.allow(type(body["accessRevision"]) is int
+                                and body["accessRevision"] == state.get("accessRevision", 0),
+                                "席位可见范围已变化")
                 if op == "bridge.reply":
+                    rooms.allow(data.get("channel", active["channel"]) == active["channel"],
+                                "回复频道与任务不一致")
                     resolution = scheduler.reply(
                         state,
                         seat,
@@ -446,7 +456,7 @@ class App:
                             con, state, actor
                         ).run(action, payload),
                     )
-                    result = {}
+                    result = {"draftPending": True} if resolution is None else {}
                     if isinstance(resolution, dict) and resolution.get("discarded"):
                         result = {"discarded": True, "reason": "no_reviewer"}
                     elif (
@@ -454,6 +464,12 @@ class App:
                         and type(resolution.get("id")) is int
                     ):
                         result = {"eventId": resolution["id"]}
+                    if "draftPending" in result:
+                        agent_accounts.record_reply(con, state, seat, "draft_pending", draft=job_id)
+                    elif "discarded" in result:
+                        agent_accounts.record_reply(con, state, seat, "discarded")
+                    elif "eventId" in result:
+                        agent_accounts.record_reply(con, state, seat, "published")
                 elif op == "room.archive":
                     result = scheduler.defer_archive(state, seat, job_id, data)
                 else:
@@ -479,7 +495,17 @@ class App:
                         scheduler.preserve_job(state, seat, job_id)
                         result = cmd.run(op, data)
         else:
+            draft = (state.get("scheduler", {}).get("drafts", {}).get(data.get("id"))
+                     if op == "ai.draft" else None)
             result = cmd.run(op, data)
+            if draft:
+                draft_seat = state["seats"].get(draft["seat"])
+                if draft_seat:
+                    agent_accounts.record_reply(
+                        con, state, draft_seat,
+                        "published" if data["approve"] else "rejected",
+                        draft=data["id"], review=True,
+                    )
         if op in ("room.settings", "seat.update", "timeline.edit"):
             state["accessRevision"] = state["revision"] + 1
         if not isinstance(result, dict):
@@ -774,6 +800,7 @@ class Handler:
             "/api/bridge/agent-pair-info",
             "/api/bridge/agent-target",
             "/api/bridge/agent-enter",
+            "/api/bridge/agent-report",
         ):
             with app.db.transaction(
                 post and not path.endswith("agent-pair-info")
@@ -788,6 +815,9 @@ class Handler:
                 elif post and path.endswith("agent-enter"):
                     account = agent_accounts.authenticate(con, bearer)
                     result, _ = agent_accounts.enter(con, account, data)
+                elif post and path.endswith("agent-report"):
+                    account = agent_accounts.authenticate(con, bearer)
+                    result = agent_accounts.report(con, account, data)
                 else:
                     raise LookupError()
             return self.send(200, result)

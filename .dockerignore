@@ -21,6 +21,10 @@
 !bridge/portable.py
 !bridge/wake.py
 !bridge/wake_transports.py
+!bridge/dsh.py
+!bridge/login.py
+!bridge/device.py
+!bridge/vault.py
 !bridge/deepseek_qq.py
 !bridge/qq_install.py
 !integrations/

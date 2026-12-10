@@ -1581,6 +1581,24 @@ label span {
   }
 }
 
+[data-agent-details] { white-space: pre-line; overflow-wrap: anywhere; }
+.lobby-agent-dialog [data-host-options] label:not([hidden]) { display: block; margin-block: 10px; }
+.lobby-agent-dialog [data-host-options] select {
+  width: 100%; padding: 9px; color: var(--c-ink); background: var(--c-surface-elevated);
+  border: 1px solid var(--c-hairline); border-radius: var(--r-md);
+}
+.lobby-agent-dialog [data-host-options] [data-host-secure] {
+  display: inline-block; width: 16px; height: 16px; margin: 0 7px 0 0;
+  padding: 0; vertical-align: middle; accent-color: var(--c-primary);
+}
+.lobby-agent-move label[hidden] { display: none; }
+.lobby-agent-row [data-agent-details] { line-height: 1.65; margin-top: 9px; }
+@media (max-width: 620px) {
+  .lobby-agent-row .lobby-agent-head { align-items: start; flex-direction: column; }
+  .lobby-agent-controls { max-width: 100%; justify-content: flex-start; }
+}
+.lobby-agent-dialog { max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: auto; }
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
