@@ -510,6 +510,17 @@ def exchange_command(command, argv):
     if command == "next-turn":
         parser.add_argument("--wait", type=int, default=0, metavar="SECONDS")
         parser.add_argument("--key", metavar="HEX")
+        parser.add_argument(
+            "--history",
+            type=int,
+            metavar="COUNT",
+            help="prior events (0-64, default 12)",
+        )
+        parser.add_argument(
+            "--detail",
+            action="store_true",
+            help="include more notes and character details",
+        )
     args = parser.parse_args(argv)
     directory = args.exchange.expanduser().absolute()
     client.check_path(directory)
@@ -539,6 +550,10 @@ def exchange_command(command, argv):
         payload = {"wait": args.wait}
         if args.key is not None:
             payload["key"] = args.key
+        if args.history is not None:
+            payload["history"] = args.history
+        if args.detail:
+            payload["detail"] = True
     if command == "reply":
         raw = sys.stdin.read(client.MAX_FILE + 1)
         if len(raw) > client.MAX_FILE:

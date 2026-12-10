@@ -31,6 +31,9 @@ import uuid
 import weakref
 from pathlib import Path
 
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
 MAX_MAP = 8 * 1024 * 1024
@@ -247,11 +250,15 @@ def directory_lock(root: Path, *, wait=0):
                 f.write(b"0")
                 f.flush()
             f.seek(0)
-            lock = lambda: msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def lock():
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            lock = lambda: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            def lock():
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
         deadline = time.monotonic() + wait
         while True:
             try:
@@ -2346,11 +2353,26 @@ class FileAdapter:
         self.identity = dict(identity)
 
     def respond(self, job, context):
+        from bridge import turn_context
+
         key = self.exchange_key(job)
         request = self.root / (key + ".request.json")
         response = self.root / (key + ".response.json")
         if not request.exists():
-            atomic_json(request, {"job": job, "context": context})
+            source = {"job": job, "context": context}
+            try:
+                view = turn_context.project(source, {})
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
+            # Publish the compact request last. Wake adapters and expanded
+            # reads still need the exact same immutable seat snapshot.
+            if view != source:
+                private = self.root / ".authority"
+                check_path(private)
+                private.mkdir(mode=0o700, exist_ok=True)
+                atomic_json(private / (key + ".json"), source)
+                view["sourceHash"] = archive_hash([key, source])
+            atomic_json(request, view)
         if not response.exists():
             return None
         try:
@@ -2379,23 +2401,17 @@ class FileAdapter:
                 ),
             },
         )
-        for path in self.root.iterdir():
-            suffix = (
-                ".request.json"
-                if path.name.endswith(".request.json")
-                else ".response.json"
-                if path.name.endswith(".response.json")
-                else None
-            )
-            if not suffix:
-                continue
-            key = path.name[: -len(suffix)]
-            if (
-                len(key) == 64
-                and all(c in "0123456789abcdef" for c in key)
-                and key not in active
-            ):
-                remove_file(path)
+        private = self.root / ".authority"
+        check_path(private)
+        for directory, pattern in (
+            (self.root, r"([0-9a-f]{64})\.(?:request|response)\.json"),
+            (private, r"([0-9a-f]{64})\.json"),
+        ):
+            if directory.is_dir():
+                for path in directory.iterdir():
+                    match = re.fullmatch(pattern, path.name)
+                    if match and match[1] not in active:
+                        remove_file(path)
 
 
 @contextlib.contextmanager
@@ -2969,13 +2985,20 @@ def sync_cards(server, memory, view):
                     remove_file(stale)
 
 
-def append_model_memory(memory, job, result):
+def append_model_memory(memory, job, result, *, check_audience=False):
     proposal = result.get("memory")
     if proposal is None:
         return
     if not isinstance(proposal, dict) or set(proposal) - {"campaign", "persona"}:
         raise BridgeError("invalid memory proposal")
     snapshot = load_json(memory.root / "snapshot.json", {})
+    if check_audience:
+        from bridge import turn_context
+
+        try:
+            turn_context.validate_memory(job, {"snapshot": snapshot}, proposal)
+        except ValueError as exc:
+            raise BridgeError(str(exc)) from exc
     events = {
         str(e.get("id")): e
         for e in snapshot.get("events", [])
@@ -3267,7 +3290,11 @@ def process_once(
             intents = []
         receipts = deliver_intents(server, job, cache_path, result, intents)
         try:
-            append_model_memory(memory, job, result)
+            # Direct files and cached replies need the same check as MCP, on
+            # the latest seat view. Reject a bad proposal without stalling play.
+            append_model_memory(
+                memory, job, result, check_audience=isinstance(adapter, FileAdapter)
+            )
         except BridgeError as exc:
             print("memory proposal rejected: " + str(exc), file=sys.stderr)
         if result.get("continue") is True and job["step"] < MAX_STEPS - 1:

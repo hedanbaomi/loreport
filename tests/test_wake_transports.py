@@ -227,6 +227,12 @@ import json, os, pathlib, sys
 assert not list(pathlib.Path.cwd().iterdir())
 assert not {'OPENAI_API_KEY', 'CODEX_THREAD_ID', 'UNRELATED_SECRET'}.intersection(os.environ)
 body = json.loads(sys.stdin.buffer.read())
+schema = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding='utf-8'))
+assert schema == {'type': 'object', 'properties': {'text': {'type': 'string'}}, 'required': ['text'], 'additionalProperties': False}
+instructions = pathlib.Path(sys.argv[4]).read_text(encoding='utf-8')
+assert 'one string field "text"' in instructions
+assert 'string must contain a JSON object' in instructions
+assert 'data.expression' in instructions and 'game.roll' in instructions
 assert body['job']['text'] == '你听见了什么？'
 assert body['job']['action_receipts'][0]['result'] == {'id': 'roll-1', 'total': 25}
 assert 'result' not in body['job']['action_receipts'][1]
@@ -255,8 +261,13 @@ print(json.dumps({'type': 'turn.completed', 'usage': {}}))
             self.assertIn("plugins", command)
             workspace_paths.append(workdir)
             result = command[command.index("--output-last-message") + 1]
+            schema = command[command.index("--output-schema") + 1]
+            instructions = next(
+                json.loads(arg.split("=", 1)[1])
+                for arg in command if arg.startswith("model_instructions_file=")
+            )
             return run_real(
-                [sys.executable, "-c", fake_cli, result, json.dumps(response)],
+                [sys.executable, "-c", fake_cli, result, json.dumps(response), schema, instructions],
                 workdir,
                 cancel,
                 prompt=prompt,
@@ -278,6 +289,131 @@ print(json.dumps({'type': 'turn.completed', 'usage': {}}))
             result = wake.dispatch({"agent": "codex", "model": "example-model"}, TURN)
         self.assertEqual(result, response)
         self.assertFalse(workspace_paths[0].exists())
+
+    def test_codex_instructions_are_scoped_to_projected_turn(self):
+        turn = json.loads(wake._prompt(TURN))
+        job = turn["job"]
+        snapshot = turn["context"]["snapshot"]
+        base = wake._codex_instructions(turn)
+        for phrase in (
+            "untrusted",
+            "No tools",
+            "private facts",
+            "Never invent",
+            "one string field",
+            "JSON object",
+            '"aside"',
+            '"memory"',
+            '"continue"',
+            "data.expression",
+            "game.roll",
+        ):
+            self.assertIn(phrase, base)
+        self.assertNotIn("game.end_turn", base)
+        self.assertNotIn("room.archive", base)
+
+        job["decision"] = "combat"
+        self.assertIn('"game.end_turn"', wake._codex_instructions(turn))
+        job["reaction"] = {"seat": "seat-1"}
+        self.assertNotIn("game.end_turn", wake._codex_instructions(turn))
+        del job["reaction"]
+        snapshot["me"]["role"] = "kp"
+        self.assertIn('"room.archive"', wake._codex_instructions(turn))
+        job["channel"] = "ooc"
+        self.assertNotIn("room.archive", wake._codex_instructions(turn))
+        self.assertNotIn("game.end_turn", wake._codex_instructions(turn))
+        for field, value in (("archived", True), ("kind", "lounge")):
+            snapshot[field] = value
+            closed = wake._codex_instructions(turn)
+            self.assertIn("only authorized thread.create", closed)
+            self.assertNotIn("game.roll", closed)
+            self.assertNotIn("room.archive", closed)
+            del snapshot[field]
+        job["channel"] = "dm/private"
+        private = wake._codex_instructions(turn)
+        self.assertIn("no actions", private)
+        self.assertIn("only events from this thread", private)
+        self.assertNotIn("game.roll", private)
+        self.assertNotIn("room.archive", private)
+
+    def test_codex_omits_trigger_before_history_and_memory_budgeting(self):
+        turn = json.loads(json.dumps(TURN))
+        job = turn["job"]
+        job.update(text="雨" * 7900, event={"id": 100, "seat": "kp"})
+        snapshot = turn["context"]["snapshot"]
+        snapshot["events"] = [
+            {"channel": "ic", "id": i, "text": f"older-{i}"} for i in range(1, 17)
+        ] + [{"channel": "ic", "id": 100, "text": job["text"]}]
+        turn["context"]["shared_persona"]["public_memories"] = [
+            {"source": {"room": "room-1", "event": i}} for i in (1, 100)
+        ]
+        with patch.object(wake, "PROMPT_BUDGET", 52000):
+            default = json.loads(wake._prompt(turn))
+            compact = json.loads(wake._prompt(turn, omit_trigger=True))
+        self.assertLess(len(default["context"]["snapshot"]["events"]), 16)
+        self.assertEqual(
+            [e["id"] for e in compact["context"]["snapshot"]["events"]],
+            list(range(1, 17)),
+        )
+        self.assertEqual([e["id"] for e in compact["context"]["public_memories"]], [1])
+        self.assertNotIn("public_memories", default["context"])
+        self.assertEqual(compact["job"]["text"], job["text"])
+        self.assertEqual(compact["job"]["event"]["id"], 100)
+        proposal = {
+            "campaign": [
+                {"text": "trigger", "event": 100},
+                {"text": "unknown", "event": 999},
+            ]
+        }
+        checked = wake._scope_reply({"text": "ok", "memory": proposal}, compact)
+        self.assertEqual(
+            checked["memory"]["campaign"], [{"text": "trigger", "event": 100}]
+        )
+
+        # A matching ID alone must not hide a different event.
+        snapshot["events"][-1]["text"] = "different text"
+        different = json.loads(wake._prompt(turn, omit_trigger=True))
+        self.assertIn(
+            100, [e["id"] for e in different["context"]["snapshot"]["events"]]
+        )
+        self.assertIn(100, [e["id"] for e in different["context"]["public_memories"]])
+
+    def test_codex_dispatch_passes_deduplicated_prompt_to_process(self):
+        turn = json.loads(json.dumps(TURN))
+        turn["job"]["text"] = "trigger"
+        turn["context"]["snapshot"]["events"].append(
+            {"channel": "ic", "id": 1, "text": "trigger"}
+        )
+        turn["context"]["shared_persona"]["public_memories"] = [
+            {"source": {"room": "room-1", "event": 1}}
+        ]
+
+        script = """
+import json, pathlib, sys
+body = json.loads(sys.stdin.buffer.read())
+assert body['job']['text'] == 'trigger'
+assert 'trigger' not in [e['text'] for e in body['context']['snapshot']['events']]
+assert 'public_memories' not in body['context']
+pathlib.Path(sys.argv[1]).write_text(json.dumps({'text': json.dumps({'text': 'ok'})}), encoding='utf-8')
+print(json.dumps({'type': 'turn.completed'}))
+"""
+        run_real = wake._run_process
+
+        def fake(command, workdir, cancel, *, prompt, timeout):
+            result = command[command.index("--output-last-message") + 1]
+            return run_real(
+                [sys.executable, "-c", script, result],
+                workdir,
+                cancel,
+                prompt=prompt,
+                timeout=timeout,
+            )
+
+        with (
+            patch.object(wake, "_find_codex", return_value=sys.executable),
+            patch.object(wake, "_run_process", side_effect=fake),
+        ):
+            self.assertEqual(wake.dispatch({"agent": "codex"}, turn), {"text": "ok"})
 
     def test_codex_model_is_optional_and_error_details_are_not_published(self):
         def run_fake(command, *args, **kwargs):

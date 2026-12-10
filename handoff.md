@@ -2,7 +2,24 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-10
+## 当前交接点 · 2026-12-11
+
+### MCP、文件领单与 Codex CLI 上下文精简
+
+基于 [PR #3](https://github.com/hedanbaomi/loreport/pull/3) 的 `7e380f3` 新开 `codex/mcp-codex-context`，关联 [Issue #1](https://github.com/hedanbaomi/loreport/issues/1)。提交时 #3 尚未合并，本轮 PR 以 `codex/dsh-prompt-dedup` 为基线。等 #3 合并后核对目标分支和差异再合入 `main`。本轮没有部署。
+
+1. `bridge/turn_context.py` 生成外部领单视图。MCP、`next-turn` 和旧单房文件默认取 12 条以内的前文，独立限制事件、记忆、卡片和动作结果的体积。正文只保留在 `job.text`，来源保留在 `job.event.id`。用原键和 `history`（0 到 64）、`detail` 重读，0 默认跳过前文与笔记。可见性筛选早于窗口选择，MCP 排队前和本地写记忆前分别核验引用。详见[窗口与兼容说明](bridge/README.md#领单窗口)及[接入指南](web/agent-setup.md)。
+2. `bridge/client.py` 在需要时先生成受限本机 `.authority/` 副本，再发布精简的 `<key>.request.json`。内部读取核对键和内容摘要，与失效请求一起清理。交换目录仍是可信本机边界，同一系统用户可访问副本。完整授权输入仍在内部文件和本机 IPC 传递，节省的是进入模型的上下文。`integrations/mcp_stdio.py`、`bridge/agent_setup.py`、`bridge/portable.py` 仅在领单端处理新参数，兼容旧文件、旧 worker 和 Webhook 键过滤。内部 `next_wake`、`wake_poll`、`poll_previous_worker` 保留权威上下文。
+3. `bridge/wake_transports.py` 中 Codex 在 16 条和 24,000 字节的窗口之前去重，按私聊、战斗行动、反应、闲聊或封存、场内主主持选择指令，保持外层 schema 与内层结构化回复。独立 DSH 和 QQ 路径没有改动。`server.py` 仅增加安装包文件清单项，Docker 与 Colab 同步更新，无 HTTP API 或数据库变化。
+4. [合成样本基准](evidence/turn-context/README.md)用 `python -B tests/benchmark_turn_context.py` 复现。MCP 连续 16 回合默认累计 4,545,160 → 246,210 UTF-8 字节。Codex 长发言样本从 3 条前文恢复到 16 条。未调用真实模型，回复质量、真实延迟和计费 token 待实测。
+
+**本机验证**
+
+- `python -B -W default -m unittest discover -s tests` 在 Python 3.11 下运行 426 项，424 通过、2 跳过、0 失败、0 ResourceWarning。启用了 OpenSSL、以 `7e380f3` 临时源码运行的旧版升级用例，以及本机兼容 QQ Bridge 的隔离副本。跳过项为 Windows 无符号链接权限、Linux 非 root 的 bubblewrap 沙箱。HTTPS 测试代理在长轮询结束时打印一次 `RemoteDisconnected`，基线和本分支单独复跑均可复现，HTTPS 2 项均通过。
+- `python -B -W default evidence/seat_memory_roundtrip_probe.py` 通过，验证 A → B → A、私聊记忆、旧键拒绝与动作不重放。`node --test integrations/deepseek_qq/host.test.mjs` 19/19 通过。Codex 使用本机模拟 CLI 子进程和真实输出 schema。
+- 站点安装包 CRC 18 项、16 份源码逐字节一致，另有两个生成入口。三种 Colab 压缩包分别验证 31、32、33 项，已核对 Docker 文件清单。全仓 `ruff check`、19 个变动 Python 文件的 `py_compile`、`git diff --check` 和 `codegraph sync` 通过。验收脚本中与本轮功能无关的 Ruff 清理单独提交。
+
+## 上一交接点 · 2026-12-10
 
 ### 独立 DSH 回合提示词精简
 

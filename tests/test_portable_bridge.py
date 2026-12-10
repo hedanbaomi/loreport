@@ -14,6 +14,7 @@ from pathlib import Path
 
 from test_room import Player
 
+from bridge import portable
 from bridge.client import atomic_json, load_json
 from room import LOUNGE
 from server import make_server
@@ -253,6 +254,18 @@ class PortableBridgeTests(unittest.TestCase):
         )["id"]
         first = self.next_turn(self.a)
         self.assertIn(private_text, json.dumps(first))
+        # The upgrade suite also runs this scenario using an actual previous
+        # worker AND its old MCP client. Test the current reader against both
+        # workers without sending new options to the old client's schema.
+        reread = portable.exchange_tool(
+            self.exchange,
+            "next_turn",
+            {"key": first["key"], "history": 0, "detail": True},
+        )
+        self.assertEqual(json.dumps(reread).count(private_text), 1)
+        self.assertEqual(reread["context"]["snapshot"]["events"], [])
+        self.assertEqual(reread["job"]["event"]["id"], dm)
+        self.assertEqual(reread["target"], first["target"])
         self.assertEqual(first["context"]["campaign"]["notes"], "old room notebook")
         self.assertEqual(
             first["context"]["shared_persona"]["notes"], "portable public persona"
@@ -385,7 +398,16 @@ class PortableBridgeTests(unittest.TestCase):
         )
         self.owner.action(self.a, "ai.wake", {"seat": target["seat"]})
         old_turn = self.next_turn(self.a)
-        self.assertIn(private_text, json.dumps(old_turn))
+        expanded = self.tool("next_turn", key=old_turn["key"], history=64, detail=True)
+        self.assertEqual(expanded["key"], old_turn["key"])
+        self.assertNotIn(private_text, json.dumps(expanded))
+        # Even a keeper's public MCP prompt omits unrelated threads. Check
+        # revocation separately against the full, authenticated wake input.
+        self.assertNotIn(private_text, json.dumps(old_turn))
+        old_wake = portable.ipc_connection(
+            self.exchange, "wake_poll", {"key": old_turn["key"]}
+        )
+        self.assertIn(private_text, json.dumps(old_wake["turn"]))
 
         self.owner.action(self.a, "seat.update", {"seat": target["seat"], "role": "pl"})
         self.assertNotIn(private_text, json.dumps(self.tool("next_turn")))
@@ -396,6 +418,11 @@ class PortableBridgeTests(unittest.TestCase):
         new_turn = self.next_turn(self.a)
         self.assertNotEqual(old_turn["key"], new_turn["key"])
         self.assertNotIn(private_text, json.dumps(new_turn))
+        new_wake = portable.ipc_connection(
+            self.exchange, "wake_poll", {"key": new_turn["key"]}
+        )
+        self.assertEqual(new_wake["turn"]["key"], new_turn["key"])
+        self.assertNotIn(private_text, json.dumps(new_wake["turn"]))
 
 
 if __name__ == "__main__":

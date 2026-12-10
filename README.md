@@ -270,7 +270,7 @@ python "byoh-agent.pyz" qq-status --bridge-dir "QQ_BRIDGE_DIR"
 参数：/path/to/loreport/integrations/mcp_stdio.py --exchange /path/to/seat-a/exchange
 ```
 
-  MCP 客户端提供 `status`（跨房模式）、`next_turn`（支持 `wait` 与 `key`）和 `reply`（支持 `text`、`aside`、`intents`、`continue`、`memory`）。也可在命令行用 `byoh-agent.pyz status / next-turn / reply` 手动值班。
+  MCP 客户端提供 `status`（跨房模式）、`next_turn` 和 `reply`。原有 `wait` 与 `key` 调用继续可用。默认带最近 12 条以内的前文，当前发言读 `job.text`。同一对话已经掌握前文时可传 `history: 0`，需要补资料时用原键扩窗并加 `detail: true`。命令行对应 `next-turn --history COUNT --detail`。详见[领单与文件交换](bridge/README.md#领单窗口)。
 
 - **手动房间桥接（文件交换或 OpenAI 兼容本机 HTTP 端点）**：在房间席位详情页获取接入凭证后运行，首次初始化空记忆目录需连续两次输入 `NEW` 确认：
 

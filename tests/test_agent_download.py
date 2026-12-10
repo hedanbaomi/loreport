@@ -53,6 +53,13 @@ class AgentDownloadTest(unittest.TestCase):
                 hashlib.sha256(package.read_bytes()).hexdigest(), manifest["sha256"]
             )
             with ZipFile(package) as archive:
+                self.assertIsNone(archive.testzip())
+                source = Path(__file__).resolve().parents[1]
+                for name in archive.namelist():
+                    if name not in ("__main__.py", "integrations/__init__.py"):
+                        self.assertEqual(
+                            archive.read(name), (source / name).read_bytes(), name
+                        )
                 self.assertEqual(
                     set(archive.namelist()),
                     {
@@ -62,6 +69,7 @@ class AgentDownloadTest(unittest.TestCase):
                         "bridge/portable.py",
                         "bridge/wake.py",
                         "bridge/wake_transports.py",
+                        "bridge/turn_context.py",
                         "bridge/dsh.py",
                         "bridge/login.py",
                         "bridge/device.py",

@@ -11,6 +11,11 @@ import tempfile
 import time
 from pathlib import Path
 
+if not __package__:  # Also supported as python integrations/mcp_stdio.py.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from bridge import client, turn_context
+
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TURN_KEY = re.compile(r"[0-9a-f]{64}")
 MEMORY_ENTRIES = {
@@ -32,11 +37,23 @@ MEMORY_ENTRIES = {
 TOOLS = [
     {
         "name": "next_turn",
-        "description": "Read the pending step and the seat's context. The previous step's referee results are in job.action_receipts.",
+        "description": "Read the pending step. Use job.text, job.event.id and job.action_receipts. Re-read the same key with history or detail for more context.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "wait": {"type": "integer", "minimum": 0, "maximum": 30},
+                "history": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": turn_context.MAX_HISTORY,
+                    "default": turn_context.DEFAULT_HISTORY,
+                    "description": "Prior events, excluding the trigger. Use 0 only when caught up. This also omits notebooks unless detail is true.",
+                },
+                "detail": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Expand notes and character details for this read.",
+                },
                 "key": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{64}$",
@@ -138,8 +155,13 @@ def turn_wait(args):
     if not isinstance(args, dict):
         raise ValueError("tool arguments must be an object")
     wait = args.get("wait", 0)
-    if type(wait) is not int or not 0 <= wait <= 30 or set(args) - {"wait", "key"}:
+    if (
+        type(wait) is not int
+        or not 0 <= wait <= 30
+        or set(args) - {"wait", "key", "history", "detail"}
+    ):
         raise ValueError("wait must be an integer from 0 to 30")
+    turn_context.options(args)
     if "key" in args and not valid_turn_key(args["key"]):
         raise ValueError("invalid turn key")
     return wait
@@ -147,6 +169,24 @@ def turn_wait(args):
 
 def valid_turn_key(key):
     return isinstance(key, str) and TURN_KEY.fullmatch(key) is not None
+
+
+def _source(directory, key):
+    try:
+        value = client.load_json(directory / (key + ".request.json"))
+        if value is None:
+            raise FileNotFoundError()
+        if "sourceHash" not in value:
+            return value  # Legacy single-room exchange or a minimal request.
+        source = client.load_json(directory / ".authority" / (key + ".json"))
+    except client.BridgeError as exc:
+        raise ValueError("unsafe turn source") from exc
+    if (
+        not isinstance(source, dict)
+        or client.archive_hash([key, source]) != value["sourceHash"]
+    ):
+        raise ValueError("turn source unavailable or changed")
+    return source
 
 
 def pending_turns(directory, *, require_live=False, key=None, skip=()):
@@ -158,7 +198,7 @@ def pending_turns(directory, *, require_live=False, key=None, skip=()):
         if not regular(path) or response.exists():
             continue
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
+            value = _source(directory, pending)
         except FileNotFoundError:
             continue
         if (
@@ -218,7 +258,7 @@ def tool(directory, name, args, *, require_live=False):
                 None,
             )
             if turn is not None:
-                return turn
+                return turn_context.project(turn, args)
             if time.monotonic() >= until:
                 return {"waiting": True}
             time.sleep(0.25)
@@ -276,6 +316,8 @@ def tool(directory, name, args, *, require_live=False):
                     or not 0 < len(str(entry["event"])) <= 200
                 ):
                     raise ValueError("invalid memory entry")
+        source = _source(directory, key)
+        turn_context.validate_memory(source["job"], source.get("context", {}), memory)
         result["memory"] = memory
     if dest.exists():
         if regular(dest) and json.loads(dest.read_text(encoding="utf-8")) == result:

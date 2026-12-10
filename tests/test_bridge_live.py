@@ -15,6 +15,7 @@ from unittest.mock import patch
 import room
 import room_runtime
 from bridge import client
+from integrations import mcp_stdio
 from bridge.client import (
     BridgeError,
     FileAdapter,
@@ -101,6 +102,66 @@ class LiveBridgeTests(unittest.TestCase):
     def wake(self):
         self.human("ai.wake", {"seat": self.seat})
         return self.server.state()["jobs"][0]
+
+    def test_file_mcp_continue_cites_trigger_and_queues_once(self):
+        adapter = FileAdapter(self.root / "exchange")
+        channel = self.human("thread.create", {"members": [self.seat]})["channel"]
+        trigger = self.human("chat.send", {"channel": channel, "text": "铜铃声"})["id"]
+
+        def sync():
+            process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+
+        sync()
+        first = mcp_stdio.tool(adapter.root, "next_turn", {"history": 0})
+        self.assertEqual(first["job"]["event"]["id"], trigger)
+        self.assertEqual(first["context"]["snapshot"]["events"], [])
+        proposal = {
+            "key": first["key"],
+            "text": "等待裁定",
+            "continue": True,
+            "memory": {"campaign": [{"event": trigger, "text": "铃响"}]},
+            "intents": [
+                {
+                    "op": "game.roll",
+                    "data": {"expression": "1d100", "visibility": "self_gm"},
+                }
+            ],
+        }
+        for _ in range(2):
+            self.assertEqual(
+                mcp_stdio.tool(adapter.root, "reply", proposal), {"queued": True}
+            )
+        sync()
+        sync()
+        following = mcp_stdio.tool(adapter.root, "next_turn", {})
+        self.assertNotEqual(following["key"], first["key"])
+        self.assertEqual(following["job"]["step"], 1)
+        (receipt,) = following["job"]["action_receipts"]
+        (roll,) = self.server.state()["view"]["game"]["rolls"]
+        self.assertEqual(receipt["result"]["total"], roll["total"])
+        self.assertEqual(receipt["result"]["id"], roll["id"])
+        self.assertEqual(receipt["result"]["expression"], "1d100")
+        (fact,) = self.memory.context()["campaign"]["facts"]
+        self.assertEqual(fact["source"]["event"], trigger)
+        self.assertEqual(set(fact["knowers"]), {self.kp, self.seat})
+        # A raw file client cannot sneak an invalid citation past MCP validation.
+        client.atomic_json(
+            adapter.root / (following["key"] + ".response.json"),
+            {
+                "text": "我听见了",
+                "memory": {"campaign": [{"event": "bad", "text": "伪造"}]},
+            },
+        )
+        sync()
+        sync()
+        self.assertEqual(len(self.memory.context()["campaign"]["facts"]), 1)
+        events = self.server.state()["view"]["events"]
+        self.assertEqual(
+            [e["channel"] for e in events if e["text"] == "我听见了"], [channel]
+        )
+        self.assertFalse(any(e["text"] == "等待裁定" for e in events))
 
     def test_loopback_model_closing_intent_archives_after_prose(self):
         closing = "火种归位，调查结束。"
