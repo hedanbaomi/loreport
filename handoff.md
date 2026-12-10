@@ -6,10 +6,11 @@
 
 ### 独立 DSH 回合提示词精简
 
-本次优化基于合并 PR #2 后的 `main`（`795f2cd`），分支为 `codex/dsh-prompt-dedup`。`bridge/dsh.py` 在原有权限筛选和历史截取之后，按事件 ID、频道和正文移除近期事件及公开记忆中的触发消息副本，保留 `job.text` 和 `job.event`。私聊、公开回合和主主持场内回合按需附加指令。没有改变 Codex、Webhook、QQ 共享会话、历史窗口、ACP 恢复或回执协议。说明见 [桥接文档](bridge/README.md) 和 [站点指南](web/agent-setup.md)。
+本次优化基于合并 PR #2 后的 `main`（`795f2cd`），分支为 `codex/dsh-prompt-dedup`（[PR #3](https://github.com/hedanbaomi/loreport/pull/3)）。`bridge/wake_transports.py` 为 `_prompt(..., omit_trigger=False)` 增加仅独立 DSH 启用的前置去重开关，在权限筛选后、历史窗口截取前按事件 ID、频道和正文跳过近期事件及公开记忆中的触发消息副本（保留 `job.text` 和 `job.event`，防止超长触发消息挤占 24 KiB / 16 条前文预算），`bridge/dsh.py` 保留 `_omit_trigger_copies()` 作为直接调用方的兜底。指令按频道、房间状态与战斗回合裁剪：公开战役保留 `game.roll` 示例，战斗行动回合附带 `game.end_turn`（反应回合不附带），已封存或闲聊室（`archived` / `lounge`）仅开放 `thread.create`，私聊只允许在本线程回复和引用记忆，封存提示只提供给活跃战役的场内主主持，并明示场内代入与纯 JSON 约束。Codex、Webhook、QQ 共享会话（默认 `omit_trigger=False`）、ACP 恢复与回执协议均保持不变。说明见 [桥接文档](bridge/README.md) 和 [站点指南](web/agent-setup.md)。
 
-- 使用同一份样本在本机离线重放，模拟 ACP 接收端捕获幕间组装的文本，只记录长度与一致性。独立 DSH 优化前后为 10,635 → 8,079 字符（21,626 → 16,376 UTF-8 字节），该样本固定指令 1,485 → 583 字符。触发正文由两份减为一份，其他 15 条历史事件和剩余回合材料逐项一致。原始样本未入库。未测真实模型回复质量或计费 token。
-- Windows Python 3.11 在 `tests` 加入导入路径后以 `unittest` 分组运行 `test_dsh`、`test_wake_transports test_wake_listener test_decision_wake test_wake_mentions`、`test_agent_download test_deepseek_qq`，共 87/87 通过、0 跳过。设置 `BYOH_TEST_QQ_BRIDGE` 使用兼容源码副本。新增覆盖同文不同事件、缺失来源、错频道、公开记忆、私聊受众与记忆引用、连续回合去重。另运行 `node --test integrations/deepseek_qq/host.test.mjs`，19/19 通过、0 跳过。下载包共 17 项，CRC、清单 SHA-256 和 15 个源码文件逐字节校验通过。
+- 初版离线对比（`df171ec` vs `795f2cd`）：同一份样本下触发正文由两份减为一份，总字符数 `10,635 → 8,079`（`21,626 → 16,376` UTF-8 字节）。复审收口后，固定指令字符数对照原基线 `1,485` 字符为：公开玩家 `698`、战斗行动 `765`、场内主主持 `816`、闲聊/封存室 `622`、私聊 `530`。原始样本未入库，真实模型回复质量与计费 token 仍需实测。
+- **PR #3 审查收口**：① 在 `PUBLIC_ACTIONS` 补回 `{"op":"game.roll","data":{"expression":"1d100"}}` 示例，避免 `game.py` 缺 `expression` 时静默退回 `1d20`；② 将 `tests/test_dsh.py` 多步 `continue` 测试的回执断言改为校验解析后的 `body["job"]["action_receipts"]`（避免匹配指令头字面量恒真）；③ 补齐纯 JSON / 无 Markdown 与 `ic` 角色代入提示、已封存/闲聊室专属 `CLOSED_PUBLIC_ACTIONS`、战斗行动回合 `COMBAT_END` 及前置去重避免长触发消息挤占前文预算，并补充对应回归测试。
+- **全量回归复验**：Python 全量 `unittest discover -s tests`（启用 `-W default` 与 OpenSSL）运行 **412 项，406 通过，6 项按环境跳过，0 失败，0 `ResourceWarning`**（其中 `tests/test_dsh.py` 31/31、`tests/test_wake_transports.py` 10/10）；`node --test integrations/deepseek_qq/host.test.mjs` **19/19 通过**；站点 `.pyz` 17 项 CRC 校验通过且 15/15 磁盘源码逐字节一致；`ruff check`、`py_compile`、`git diff --check` 与 `codegraph sync` 全部通过。
 
 ### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P2 长轮询、连接复用与监听进程合并
 

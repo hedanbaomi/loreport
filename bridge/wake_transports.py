@@ -398,7 +398,21 @@ def _public_receipts(receipts, game):
     return result
 
 
-def _prompt(turn):
+def _is_trigger_copy(item, channel, event_id, text):
+    return (
+        event_id is not None
+        and event_id != ""
+        and type(event_id) is not bool
+        and isinstance(text, str)
+        and bool(text)
+        and type(item.get("id")) is not bool
+        and item.get("id") == event_id
+        and item.get("channel") == channel
+        and item.get("text") == text
+    )
+
+
+def _prompt(turn, *, omit_trigger=False):
     job, context = turn.get("job"), turn.get("context", {})
     if not isinstance(job, dict) or not isinstance(context, dict):
         raise WakeTransportError("当前回合缺少有效的席位上下文。")
@@ -455,6 +469,8 @@ def _prompt(turn):
     events = snapshot.get("events", [])
     recent = []
     public_events = {}
+    trigger_id = clean_job["event"].get("id")
+    trigger_text = clean_job.get("text")
     if isinstance(events, list):
         public_events = {
             str(item["id"]): item
@@ -466,6 +482,10 @@ def _prompt(turn):
             if not _safe_event(item, channel, audience) or item.get("channel") not in (
                 "ic",
                 channel,
+            ):
+                continue
+            if omit_trigger and _is_trigger_copy(
+                item, channel, trigger_id, trigger_text
             ):
                 continue
             event = _fields(
@@ -482,8 +502,13 @@ def _prompt(turn):
     known_public = []
     for entry in shared.get("public_memories", [])[-20:]:
         source = _fields(entry, ("source",)).get("source", {})
-        if source.get("room") == view.get("id") and (
-            known := public_events.get(str(source.get("event")))
+        if (
+            source.get("room") == view.get("id")
+            and (known := public_events.get(str(source.get("event"))))
+            and not (
+                omit_trigger
+                and _is_trigger_copy(known, channel, trigger_id, trigger_text)
+            )
         ):
             known_public.append(_fields(known, ("id", "channel", "text")))
     include(prompt["context"], "public_memories", known_public)
