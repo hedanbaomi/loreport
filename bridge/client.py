@@ -365,6 +365,7 @@ class Memory:
         self.root = Path(os.path.abspath(Path(root).expanduser()))
         check_path(self.root)
         self.shared = None
+        self.terminal_turns = {}
 
     def manifest(self):
         return load_json(self.root / "manifest.json")
@@ -402,10 +403,7 @@ class Memory:
         if "fingerprint" not in source:
             return True
         event = events.get(str(source.get("event")))
-        return bool(event) and source["fingerprint"] in (
-            event_fingerprint(event),
-            event_fingerprint(event, legacy=True),
-        )
+        return bool(event) and matches_fingerprint(entry, event)
 
     def portable_persona(self):
         persona = load_json(self.root / "persona.json", {})
@@ -447,6 +445,14 @@ class Memory:
         if self.shared:
             with self.shared.access() as root:
                 context["shared_persona"] = load_json(root / "persona.json", {})
+        if isinstance(snapshot, dict) and len(events_by_id) > len(snapshot["events"]):
+            from bridge import turn_context
+
+            # Bind older notebook entries to this exact full snapshot. Never
+            # put old messages back into the trailing event window.
+            sources = turn_context.verified_sources(context, events_by_id)
+            if sources:
+                context["_memory_sources"] = sources
         return context
 
     def sync(self, view, cursor):
@@ -463,7 +469,9 @@ class Memory:
                     if isinstance(e, dict)
                     and e.get("id") is not None
                     and not e.get("hidden")
-                    and not str(e.get("channel", "")).startswith("terminal/")
+                    and not str(e.get("channel", "")).startswith(
+                        ("terminal/", "control/")
+                    )
                 }
             )
             for event in view.get("events", []):
@@ -471,7 +479,7 @@ class Memory:
                     continue
                 key = str(event.get("id"))
                 if event.get("hidden") or str(event.get("channel", "")).startswith(
-                    "terminal/"
+                    ("terminal/", "control/")
                 ):
                     events.pop(key, None)
                 else:
@@ -2217,10 +2225,23 @@ def turn_cache(memory, job):
     return memory.root / "jobs" / (turn_key(job) + ".json")
 
 
+def _read_turn(memory, job):
+    if str(job.get("channel", "")).startswith("terminal/"):
+        return memory.terminal_turns.get(turn_key(job))
+    return load_json(turn_cache(memory, job))
+
+
+def _save_turn(memory, job, result):
+    if str(job.get("channel", "")).startswith("terminal/"):
+        memory.terminal_turns[turn_key(job)] = result
+    else:
+        atomic_json(turn_cache(memory, job), result)
+
+
 def active_turn(memory, job):
     turn = dict(job, step=0)
     for step in range(1, MAX_STEPS):
-        response = load_json(turn_cache(memory, turn), {})
+        response = _read_turn(memory, turn) or {}
         if "_bridge_next" not in response:
             break
         turn = dict(job, step=step, action_receipts=response["_bridge_next"])
@@ -2258,6 +2279,7 @@ def scoped_turn(memory, view, job):
 
 def discard_turn(memory, job):
     for step in range(MAX_STEPS):
+        memory.terminal_turns.pop(turn_key(dict(job, step=step)), None)
         remove_file(turn_cache(memory, dict(job, step=step)))
     memory.mark_completed("job:" + str(job["id"]))
     print("job context changed or expired; stale work discarded", file=sys.stderr)
@@ -2265,6 +2287,8 @@ def discard_turn(memory, job):
 
 def prune_job_cache(memory, jobs):
     keep = {turn_key(dict(job, step=step)) for job in jobs for step in range(MAX_STEPS)}
+    for key in memory.terminal_turns.keys() - keep:
+        del memory.terminal_turns[key]
     root = memory.root / "jobs"
     check_path(root)
     for cached in root.glob("*.json"):
@@ -2370,7 +2394,13 @@ class FileAdapter:
                 private = self.root / ".authority"
                 check_path(private)
                 private.mkdir(mode=0o700, exist_ok=True)
-                atomic_json(private / (key + ".json"), source)
+                # Terminal text belongs only in the live request, never a
+                # second raw copy or the persistent generation cache.
+                if str(job.get("channel", "")).startswith("terminal/"):
+                    source = {"job": view["job"], "context": context}
+                    atomic_json(private / (key + ".json"), {"context": context})
+                else:
+                    atomic_json(private / (key + ".json"), source)
                 view["sourceHash"] = archive_hash([key, source])
             atomic_json(request, view)
         if not response.exists():
@@ -2605,7 +2635,7 @@ class HTTPAdapter:
                 '{"op":"room.archive","data":{"archived":true}} without continue.'
             ),
             "job": job,
-            "context": context,
+            "context": {k: v for k, v in context.items() if k != "_memory_sources"},
         }
         result = request_json(
             self.endpoint,
@@ -2874,6 +2904,35 @@ def event_fingerprint(event, *, legacy=False):
     )
 
 
+def same_knowers(left, right):
+    if left in (None, "public"):
+        return right in (None, "public")
+    return (
+        isinstance(left, list)
+        and isinstance(right, list)
+        and all(isinstance(seat, str) for seat in (*left, *right))
+        and set(left) == set(right)
+    )
+
+
+def matches_fingerprint(entry, event):
+    """Accept existing fingerprints across equivalent recipient representations."""
+    expected = entry["source"]["fingerprint"]
+    current = event.get("knowers")
+    variants = [current]
+    stored = entry.get("knowers")
+    if same_knowers(current, stored):
+        if current in (None, "public"):
+            variants.append("public" if current is None else None)
+        elif current != stored:
+            variants.append(stored)
+    return any(
+        expected == event_fingerprint(dict(event, knowers=value), legacy=legacy)
+        for value in variants
+        for legacy in (False, True)
+    )
+
+
 def event_knowers(event):
     knowers = event.get("knowers")
     if knowers == "public" or isinstance(knowers, list):
@@ -2992,7 +3051,7 @@ def append_model_memory(memory, job, result, *, check_audience=False):
     if not isinstance(proposal, dict) or set(proposal) - {"campaign", "persona"}:
         raise BridgeError("invalid memory proposal")
     snapshot = load_json(memory.root / "snapshot.json", {})
-    if check_audience:
+    if check_audience or str(job.get("channel", "")).startswith(("terminal/", "dm/")):
         from bridge import turn_context
 
         try:
@@ -3217,8 +3276,7 @@ def process_once(
         memory.mark_completed("control:" + identifier)
     for job in jobs:
         identifier = str(job["id"])
-        cache_path = turn_cache(memory, job)
-        result = load_json(cache_path)
+        result = _read_turn(memory, job)
         pending = (
             result
             if isinstance(result, dict) and result.get("_bridge_pending_generation")
@@ -3229,8 +3287,8 @@ def process_once(
             if isinstance(adapter, HTTPAdapter):
                 if attempts >= 3:
                     continue
-                atomic_json(
-                    cache_path,
+                _save_turn(
+                    memory, job,
                     {"_bridge_pending_generation": True, "attempts": attempts + 1},
                 )
             try:
@@ -3255,7 +3313,7 @@ def process_once(
                     for k in ("text", "intents", "memory", "continue")
                     if k in result
                 }
-                atomic_json(cache_path, result)
+                _save_turn(memory, job, result)
         if result is None:
             continue
         if result.get("_bridge_reply_denials", 0) >= 3:
@@ -3288,7 +3346,7 @@ def process_once(
         if not isinstance(intents, list) or len(intents) > 20:
             print("invalid intents rejected", file=sys.stderr)
             intents = []
-        receipts = deliver_intents(server, job, cache_path, result, intents)
+        receipts = deliver_intents(server, job, memory, result, intents)
         try:
             # Direct files and cached replies need the same check as MCP, on
             # the latest seat view. Reject a bad proposal without stalling play.
@@ -3299,7 +3357,7 @@ def process_once(
             print("memory proposal rejected: " + str(exc), file=sys.stderr)
         if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
             result["_bridge_next"] = receipts
-            atomic_json(cache_path, result)
+            _save_turn(memory, job, result)
             if isinstance(adapter, FileAdapter):
                 adapter.receipt(job, "continued")
             continue
@@ -3326,12 +3384,15 @@ def process_once(
                 raise
             print("job reply rejected: " + str(exc), file=sys.stderr)
             result["_bridge_reply_denials"] = result.get("_bridge_reply_denials", 0) + 1
-            atomic_json(cache_path, result)
+            _save_turn(memory, job, result)
             if isinstance(adapter, FileAdapter) and result["_bridge_reply_denials"] >= 3:
                 adapter.receipt(job, "rejected")
         else:
             if isinstance(adapter, FileAdapter):
                 adapter.confirm(job, reply_receipt)
+            if str(job.get("channel", "")).startswith("terminal/"):
+                for step in range(MAX_STEPS):
+                    memory.terminal_turns.pop(turn_key(dict(job, step=step)), None)
             memory.mark_completed("job:" + identifier)
     if isinstance(adapter, FileAdapter):
         adapter.sync_active(
@@ -3348,7 +3409,7 @@ def valid_reply(value):
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 16000
 
 
-def deliver_intents(server, job, cache_path, result, intents):
+def deliver_intents(server, job, memory, result, intents):
     identifier = str(job["id"])
     step_key = ":step:" + str(job["step"]) if job["step"] else ""
     receipts = result.setdefault("_bridge_receipts", [])
@@ -3397,7 +3458,7 @@ def deliver_intents(server, job, cache_path, result, intents):
                     else {"omitted": "response too large"}
                 )
         receipts.append(receipt)
-        atomic_json(cache_path, result)
+        _save_turn(memory, job, result)
     return receipts
 
 

@@ -244,8 +244,28 @@ class PortableBridgeTests(unittest.TestCase):
         public_event = self.owner.action(
             self.a,
             "chat.send",
-            {"channel": "ooc", "text": "Public character likes fireworks."},
+            {
+                "channel": "ooc",
+                "text": "Public character likes fireworks.",
+                "mentions": [old_seat],
+            },
         )["id"]
+        public_turn = self.next_turn(self.a)
+        self.assertEqual(public_turn["job"]["channel"], "ooc")
+        self.assertEqual(
+            self.tool(
+                "reply",
+                key=public_turn["key"],
+                text="I remember the fireworks.",
+                memory={
+                    "persona": [
+                        {"text": "An optional inference", "event": public_event}
+                    ]
+                },
+            ),
+            {"queued": True},
+        )
+        self.eventually(lambda: load_json(shared / "persona.json")["public_memories"])
         channel = self.owner.action(
             self.a, "thread.create", {"members": [old_seat], "name": "private team"}
         )["channel"]
@@ -277,10 +297,7 @@ class PortableBridgeTests(unittest.TestCase):
                 text="I will keep the clue private.",
                 memory={
                     "campaign": [{"text": private_memory, "event": dm}],
-                    "persona": [
-                        {"text": private_memory, "event": dm},
-                        {"text": "An optional inference", "event": public_event},
-                    ],
+                    "persona": [{"text": private_memory, "event": dm}],
                 },
             ),
             {"queued": True},

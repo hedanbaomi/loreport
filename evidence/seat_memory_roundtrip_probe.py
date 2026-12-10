@@ -40,7 +40,26 @@ def exercise(table):
 
     table.assertEqual(table.move(a), seat_a)
     first_target = table.ready(a)
-    public = table.owner.action(a, "chat.send", {"channel": "ooc", "text": habit})["id"]
+    public = table.owner.action(
+        a, "chat.send", {"channel": "ooc", "text": habit, "mentions": [seat_a]}
+    )["id"]
+    public_turn = table.next_turn(a)
+    table.assertEqual(public_turn["job"]["channel"], "ooc")
+    table.assertEqual(
+        table.tool(
+            "reply",
+            key=public_turn["key"],
+            text="Public note saved.",
+            memory={"persona": [{"text": "habit", "event": public}]},
+        ),
+        {"queued": True},
+    )
+    table.eventually(
+        lambda: any(
+            e.get("text") == "Public note saved."
+            for e in table.owner.api(f"/api/rooms/{a}")["events"]
+        )
+    )
     channel_a, source_a = place_clue(a, seat_a, clue_a)
     note = "A-private-note-" + clue_a
     first = table.next_turn(a)
@@ -52,7 +71,6 @@ def exercise(table):
         key=first["key"], text="Noted.",
         intents=[{"op": "game.roll", "data": {"expression": "1d20", "label": label}}],
         memory={
-            "persona": [{"text": "habit", "event": public}],
             "campaign": [{"text": note, "event": source_a}],
         },
     )

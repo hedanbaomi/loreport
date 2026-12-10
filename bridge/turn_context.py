@@ -1,9 +1,15 @@
 """Bounded external turn views. The local wake transport keeps its own projection."""
 
+from . import client
 from . import wake_transports as wake
 
 DEFAULT_HISTORY = 12
 MAX_HISTORY = 64
+NOTEBOOKS = (
+    ("persona", "growth"),
+    ("campaign", "facts"),
+    ("shared_persona", "public_memories"),
+)
 SEAT_FIELDS = ("id", "name", "role", "kind", "status", "permissions", "draft")
 EVENT_FIELDS = (
     "id",
@@ -38,6 +44,19 @@ def _scope(job, snapshot):
         raise ValueError("invalid turn source")
     if event.get("channel", channel) != channel:
         raise ValueError("turn channel mismatch")
+    if channel.startswith("terminal/"):
+        me = snapshot.get("me")
+        seat = me.get("id") if isinstance(me, dict) else None
+        # Runtime messages have no job.seat. event.seat is the human sender.
+        if (
+            not isinstance(seat, str)
+            or not seat
+            or channel != "terminal/" + seat
+            or job.get("seat", seat) != seat
+        ):
+            raise ValueError("terminal channel does not match the current seat")
+    if channel.startswith("control/"):
+        raise ValueError("control records are not turns")
     audience = None
     if channel.startswith("dm/"):
         try:
@@ -54,15 +73,24 @@ def _scope(job, snapshot):
 
 def validate_memory(job, context, memory):
     """Check before MCP queueing and again on the refreshed view at commit."""
-    if not memory or not job.get("channel"):
+    if memory is None or not job.get("channel"):
         return
     snapshot = context.get("snapshot", {})
     channel, audience = _scope(job, snapshot)
+    if channel.startswith("terminal/"):
+        raise ValueError("terminal turns cannot persist memory")
     trigger = {"channel": channel, **(job.get("event") or {})}
+    # A refreshed source supersedes the trigger if its visibility has changed.
+    sources = {
+        str(e["id"]): e
+        for e in [trigger, *snapshot.get("events", [])]
+        if isinstance(e, dict) and e.get("id") is not None
+    }
     allowed = {
-        str(e["id"])
-        for e in [*snapshot.get("events", []), trigger]
-        if wake._safe_event(e, channel, audience) and e.get("id") is not None
+        key
+        for key, e in sources.items()
+        if wake._safe_event(e, channel, audience)
+        and (audience is None or e.get("channel") == channel)
     }
     if not isinstance(memory, dict):
         raise ValueError("invalid memory proposal")
@@ -74,7 +102,56 @@ def validate_memory(job, context, memory):
             raise ValueError("memory source outside turn audience")
 
 
-def _notebook(book, field, snapshot, visible, trigger, detail):
+def _matches_source(entry, field, event):
+    source = entry["source"]
+    if (
+        not event
+        or event.get("hidden")
+        or source.get("channel", event.get("channel")) != event.get("channel")
+    ):
+        return False
+    if not client.same_knowers(entry.get("knowers"), event.get("knowers")):
+        return False
+    if "fingerprint" in source and not client.matches_fingerprint(entry, event):
+        return False
+    return field != "public_memories" or (
+        event.get("channel") in ("ic", "ooc")
+        and isinstance(event.get("text"), str)
+        and entry["text"] == event["text"][:500]
+    )
+
+
+def verified_sources(context, full):
+    """Only carry provenance for verified notes outside the local event window."""
+    snapshot = context["snapshot"]
+    retained = {str(e.get("id")) for e in snapshot["events"]}
+    sources = {}
+    for name, field in NOTEBOOKS:
+        book = context.get(name)
+        entries = book.get(field) if isinstance(book, dict) else None
+        for entry in entries if isinstance(entries, list) else ():
+            source = entry.get("source") if isinstance(entry, dict) else None
+            if not isinstance(source, dict) or not source.get("fingerprint"):
+                continue
+            event_id = str(source.get("event"))
+            if event_id in retained or source.get(
+                "room", snapshot.get("id")
+            ) != snapshot.get("id"):
+                continue
+            event = full.get(event_id)
+            if not isinstance(entry.get("text"), str) or not _matches_source(
+                entry, field, event
+            ):
+                continue
+            # The digest covers the exact text, citation, recipients and book.
+            # The proof contains no historical message body.
+            sources[client.archive_hash([field, entry])] = wake._fields(
+                event, ("id", "channel", "knowers")
+            )
+    return sources
+
+
+def _notebook(book, field, snapshot, visible, trigger, detail, verified):
     """Keep authored notes and only sourced facts with a compatible audience."""
     result = {}
     if isinstance(book.get("notes"), str):
@@ -104,21 +181,14 @@ def _notebook(book, field, snapshot, visible, trigger, detail):
                 continue
         else:
             known = visible.get(str(source["event"]))
-            if (
-                not known
-                or known is trigger
-                or source.get("channel", known["channel"]) != known["channel"]
+            if known is not None:
+                if known is trigger or not _matches_source(entry, field, known):
+                    continue
+            elif (
+                not source.get("fingerprint")
+                or client.archive_hash([field, entry]) not in verified
             ):
                 continue
-            if entry.get("knowers", "public") != known.get("knowers", "public"):
-                continue
-            if field == "public_memories":
-                if (
-                    known["channel"] not in ("ic", "ooc")
-                    or not isinstance(known.get("text"), str)
-                    or entry["text"] != known["text"][:500]
-                ):
-                    continue
         item = {
             "text": entry["text"],
             "source": wake._fields(source, ("room", "event", "channel")),
@@ -196,7 +266,9 @@ def _game(game, seat, detail, audience):
     remaining = 48000 if detail else 8000
     # Keep battle status and resource shortcuts ahead of large archives.
     for card in sorted(game.get("cards", []), key=lambda c: c.get("seat") != seat):
-        row = wake._fields(card, ("id", "seat", "name", "npc", "hp", "hpMax"))
+        row = wake._fields(
+            card, ("id", "seat", "name", "npc", "hp", "hpMax", "condition")
+        )
         fields = ["statuses"]
         if detail or card.get("seat") == seat:
             fields.extend(("resources", "core", "resourceKeys", "appearance"))
@@ -307,15 +379,35 @@ def project(turn, args):
     if "events" in snapshot:
         view["events"] = list(reversed(recent))
     compact = {"snapshot": view} if "snapshot" in context else {}
-    for name, field in (
-        ("persona", "growth"),
-        ("campaign", "facts"),
-        ("shared_persona", "public_memories"),
-    ):
+    # Even a hidden or restricted event in the current window overrides
+    # historical provenance. Apply this turn's audience to every older source.
+    retained = {
+        str(e.get("id")) for e in snapshot.get("events", []) if isinstance(e, dict)
+    }
+    verified = {
+        digest
+        for digest, origin in context.get("_memory_sources", {}).items()
+        if wake._safe_event(origin, channel, audience)
+        and str(origin.get("id")) not in retained
+        and not (
+            origin.get("id") == event.get("id") and origin.get("channel") == channel
+        )
+    }
+    for name, field in NOTEBOOKS:
         if (history or detail) and isinstance(context.get(name), dict):
             compact[name] = _notebook(
-                context[name], field, snapshot, visible, trigger, detail
+                context[name], field, snapshot, visible, trigger, detail, verified
             )
     result = wake._fields(turn, ("key", "target"))
     result.update(job=job, context=compact)
+    if channel.startswith("terminal/"):
+        # Only these two verified envelopes may carry a terminal channel.
+        # Keep recursive secret and control filtering intact everywhere else.
+        job.pop("channel")
+        event_channel = job.get("event", {}).pop("channel", None)
+        clean = wake._game_material(result)
+        clean["job"]["channel"] = channel
+        if event_channel is not None:
+            clean["job"]["event"]["channel"] = channel
+        return clean
     return wake._game_material(result)

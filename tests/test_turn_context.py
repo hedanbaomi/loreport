@@ -424,3 +424,202 @@ class TurnContextTests(unittest.TestCase):
         ]
         self.assertEqual(detail["cards"][0]["archive"]["skills"], "观察")
         self.assertEqual(detail["macros"]["listen"], "1d100")
+
+    def test_terminal_seat_binding_and_nested_sanitization(self):
+        turn = sample()
+        job = turn["job"]
+        job.update(
+            channel="terminal/s",
+            text="only here",
+            event={
+                "channel": "terminal/s",
+                "id": "local-1",
+                "text": "only here",
+                "seat": "kp",
+                "token": "NEVER_TOKEN",
+            },
+        )
+        turn["context"]["snapshot"]["events"].extend(
+            [
+                event(502, "NEVER_TERMINAL", "terminal/s"),
+                event(503, "NEVER_CONTROL", "control/s"),
+            ]
+        )
+        projected = turn_context.project(turn, {})
+        self.assertEqual(projected["job"]["event"]["id"], "local-1")
+        self.assertEqual(json.dumps(projected).count("only here"), 1)
+        self.assertNotIn("NEVER", json.dumps(projected))
+        key = self.publish(turn)
+        bundle = self.root / "agent.pyz"
+        bundle.write_bytes(agent_download()[0])
+        command = [
+            sys.executable,
+            "-I",
+            str(bundle),
+            "next-turn",
+            "--exchange",
+            str(self.directory),
+            "--key",
+            key,
+        ]
+        delivered = json.loads(
+            subprocess.check_output(command, cwd=self.root, timeout=10)
+        )
+        self.assertEqual(delivered, dict(projected, key=key))
+        self.assertNotIn(
+            "only here",
+            (self.directory / ".authority" / (key + ".json")).read_text(
+                encoding="utf-8"
+            ),
+        )
+        path = self.directory / (key + ".request.json")
+        altered = client.load_json(path)
+        altered["job"]["text"] = "different"
+        client.atomic_json(path, altered)
+        with self.assertRaisesRegex(ValueError, "source"):
+            self.read(key=key)
+        for seat in ("other", "", None):
+            turn["context"]["snapshot"]["me"]["id"] = seat
+            with self.assertRaisesRegex(ValueError, "seat"):
+                turn_context.project(turn, {})
+        turn["context"]["snapshot"]["me"]["id"] = "s"
+        job["seat"] = "other"
+        with self.assertRaisesRegex(ValueError, "seat"):
+            turn_context.project(turn, {})
+
+    def test_fuzzy_teammate_condition_never_gives_exact_hp(self):
+        turn = sample()
+        snapshot = turn["context"]["snapshot"]
+        room = {"settings": {"teamHP": "fuzzy"}, "seats": {"s": snapshot["me"]}}
+        state = game._state(room)
+        state["cards"]["ally"] = {
+            "id": "ally",
+            "seat": "other",
+            "npc": False,
+            "name": "同伴",
+            "core": {"HP": 1, "HP_MAX": 10},
+            "archive": {},
+            "shares": {},
+            "statuses": [],
+        }
+        snapshot["game"] = game.project(room, snapshot["me"])
+        for detail in (False, True):
+            view = turn_context.project(turn, {"detail": detail})["context"]["snapshot"]
+            (card,) = view["game"]["cards"]
+            self.assertEqual(card["condition"], "重伤")
+            self.assertTrue({"hp", "hpMax", "core"}.isdisjoint(card))
+
+    def test_verified_notes_outlive_both_history_limits_and_revalidate(self):
+        memory = client.Memory(self.root / "memory")
+        memory.root.mkdir()
+        memory.initialize({"room": "room", "owner": "u", "seat": "s", "persona": "p"})
+        memory.shared = client.SharedPersona(self.root / "shared", "owner-persona")
+        memory.shared.initialize()
+        view = sample(private=True)["context"]["snapshot"]
+        public = event(1, "original public clue", knowers=None)
+        private = event(2, "secret clue", "dm/t", knowers=["kp", "s"])
+        view.update(events=[public, private], eventsComplete=True)
+        memory.sync(view, 1)
+        for i, text in ((1, "public note"), (2, "private note")):
+            client.append_model_memory(
+                memory,
+                {"id": f"job-{i}"},
+                {
+                    "memory": {
+                        kind: [{"event": i, "text": text}]
+                        for kind in ("campaign", "persona")
+                    }
+                },
+            )
+        campaign = client.load_json(memory.root / "campaign.json")
+        campaign["facts"].append(
+            {"text": "unverified old entry", "source": {"event": 1, "channel": "ic"}}
+        )
+        client.atomic_json(memory.root / "campaign.json", campaign)
+
+        def books(context, *, dm):
+            turn = sample(private=dm)
+            turn["context"] = context
+            clean = turn_context.project(turn, {"detail": True})["context"]
+            self.assertNotIn("_memory_sources", clean)
+            return tuple(
+                [x["text"] for x in clean[book][field]]
+                for book, field in (
+                    ("campaign", "facts"),
+                    ("persona", "growth"),
+                    ("shared_persona", "public_memories"),
+                )
+            )
+
+        # Neither an explicit null public audience nor recipient ordering
+        # should invalidate an otherwise unchanged source fingerprint.
+        reordered = dict(private, knowers=["s", "kp"])
+        for tail in (
+            [event(i, "history") for i in range(3, 504)],
+            [event(i, "段" * 12000) for i in range(3, 30)],
+        ):
+            with self.subTest(count=len(tail)):
+                memory.sync(dict(view, events=[public, reordered, *tail]), 2)
+                context = memory.context()
+                self.assertTrue(all(e["id"] > 2 for e in context["snapshot"]["events"]))
+                self.assertEqual(
+                    books(context, dm=False),
+                    (["public note"], ["public note"], ["original public clue"]),
+                )
+                both = ["public note", "private note"]
+                self.assertEqual(
+                    books(context, dm=True), (both, both, ["original public clue"])
+                )
+                self.assertNotIn("secret clue", json.dumps(context["_memory_sources"]))
+                self.assertNotIn(
+                    "unverified old entry", json.dumps(books(context, dm=False))
+                )
+                # A stale or altered note cannot borrow a sibling's verification.
+                changed = copy.deepcopy(context)
+                changed["campaign"]["facts"][0]["text"] = "changed inference"
+                self.assertEqual(books(changed, dm=False)[0], [])
+                changed = copy.deepcopy(context)
+                changed["snapshot"]["threads"][0]["id"] = "other"
+                other = sample(private=True)
+                other["job"]["channel"] = other["job"]["event"]["channel"] = "dm/other"
+                other["context"] = changed
+                notes = turn_context.project(other, {"detail": True})["context"][
+                    "campaign"
+                ]["facts"]
+                self.assertEqual([n["text"] for n in notes], ["public note"])
+                # A current hidden or narrowed event outranks any older proof.
+                context["snapshot"]["events"][:0] = [
+                    dict(public, hidden=True),
+                    dict(reordered, knowers=["s"]),
+                ]
+                self.assertEqual(books(context, dm=True), ([], [], []))
+        memory.sync(
+            dict(
+                view,
+                events=[dict(public, text="edited"), dict(private, hidden=True), *tail],
+            ),
+            3,
+        )
+        self.assertEqual(books(memory.context(), dm=True), ([], [], []))
+
+    def test_visible_note_audience_normalization_and_wrong_thread(self):
+        turn = sample(private=True)
+        snapshot = turn["context"]["snapshot"]
+        snapshot["events"].extend(
+            [
+                event(601, "public", knowers=None),
+                event(602, "private", "dm/t", knowers=["kp", "s"]),
+                event(603, "other", "dm/x", knowers=["kp", "s"]),
+            ]
+        )
+        turn["context"]["campaign"]["facts"] = [
+            {"source": {"event": i, "channel": ch}, "text": text, "knowers": who}
+            for i, ch, text, who in (
+                (601, "ic", "ok public", "public"),
+                (602, "dm/t", "ok private", ["s", "kp"]),
+                (602, "dm/t", "too narrow", ["s"]),
+                (603, "dm/x", "other thread", ["kp", "s"]),
+            )
+        ]
+        facts = turn_context.project(turn, {})["context"]["campaign"]["facts"]
+        self.assertEqual([f["text"] for f in facts], ["ok public", "ok private"])

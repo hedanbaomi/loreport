@@ -182,6 +182,13 @@ def _source(directory, key):
     except client.BridgeError as exc:
         raise ValueError("unsafe turn source") from exc
     if (
+        isinstance(source, dict)
+        and "job" not in source
+        and str(value["job"].get("channel", "")).startswith("terminal/")
+    ):
+        # The same hash binds the live terminal envelope and the private context.
+        source = dict(source, job=value["job"])
+    if (
         not isinstance(source, dict)
         or client.archive_hash([key, source]) != value["sourceHash"]
     ):

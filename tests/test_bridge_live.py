@@ -103,6 +103,156 @@ class LiveBridgeTests(unittest.TestCase):
         self.human("ai.wake", {"seat": self.seat})
         return self.server.state()["jobs"][0]
 
+    def test_terminal_file_turn_keeps_only_the_current_seat_job(self):
+        adapter = FileAdapter(self.root / "exchange")
+        channel = "terminal/" + self.seat
+        marker = "private-runtime-message"
+        pub = self.human("chat.send", {"channel": "ic", "text": "public"})["id"]
+        source = self.human("chat.send", {"channel": channel, "text": marker})["id"]
+
+        def sync():
+            process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+
+        sync()
+        offered = mcp_stdio.tool(adapter.root, "next_turn", {})
+        key = offered["key"]
+        request = client.load_json(adapter.root / (key + ".request.json"))
+        for value in (offered, request):
+            job = value["job"]
+            self.assertEqual(job["id"], source)
+            self.assertEqual(job["channel"], channel)
+            self.assertEqual(job["text"], marker)
+            self.assertEqual(job["event"]["id"], source)
+            self.assertEqual(job["event"]["seat"], self.kp)
+            self.assertNotIn("text", job["event"])
+            self.assertNotIn(marker, json.dumps(value["context"]))
+            self.assertNotIn("terminal/", json.dumps(value["context"]))
+        self.assertIsNone(mcp_stdio.next_wake(adapter.root))
+        self.assertFalse(
+            any(
+                marker in p.read_text(encoding="utf-8")
+                for p in (adapter.root / ".authority").glob("*.json")
+            )
+        )
+        memory = {"campaign": [{"event": pub, "text": marker}]}
+        with self.assertRaisesRegex(ValueError, "terminal"):
+            mcp_stdio.tool(
+                adapter.root, "reply", {"key": key, "text": "ok", "memory": memory}
+            )
+        with self.assertRaisesRegex(BridgeError, "terminal"):
+            client.append_model_memory(self.memory, offered["job"], {"memory": memory})
+        client.atomic_json(
+            adapter.root / (key + ".response.json"),
+            {"text": "private response", "memory": memory},
+        )
+        sync()
+        self.assertEqual(self.memory.terminal_turns, {})
+        for path in self.memory.root.rglob("*.json"):
+            self.assertNotIn("private response", path.read_text(encoding="utf-8"))
+            self.assertNotIn(marker, path.read_text(encoding="utf-8"))
+        sync()
+        self.assertFalse(list(adapter.root.rglob(key + "*")))
+        self.assertTrue(
+            any(
+                item.get("text") == "private response"
+                for item in self.browser.api("/api/rooms/" + self.room_id)["controls"]
+            )
+        )
+        self.assertFalse(
+            any(
+                marker in path.read_text(encoding="utf-8")
+                for path in self.memory.root.rglob("*.json")
+            )
+        )
+
+    def test_dm_cannot_publish_memories_using_public_citations(self):
+        adapter = FileAdapter(self.root / "exchange")
+        public = [
+            self.human("chat.send", {"channel": name, "text": "public"})["id"]
+            for name in ("ic", "ooc")
+        ]
+        channel = self.human("thread.create", {"members": [self.seat]})["channel"]
+        secret = "private inference that must not receive a public label"
+        self.human("chat.send", {"channel": channel, "text": "私聊调查"})
+
+        def sync():
+            process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+
+        sync()
+        turn = mcp_stdio.tool(adapter.root, "next_turn", {})
+        self.assertEqual(turn["job"]["channel"], channel)
+        for event_id in public:
+            for kind in ("campaign", "persona"):
+                payload = {
+                    "key": turn["key"],
+                    "text": "received",
+                    "memory": {kind: [{"event": event_id, "text": secret}]},
+                }
+                with self.assertRaisesRegex(ValueError, "audience"):
+                    mcp_stdio.tool(adapter.root, "reply", payload)
+                with self.assertRaisesRegex(BridgeError, "audience"):
+                    client.append_model_memory(self.memory, turn["job"], payload)
+        # A direct file reply still delivers the speech, but cannot write the proposal.
+        client.atomic_json(
+            adapter.root / (turn["key"] + ".response.json"),
+            {
+                "text": "received",
+                "memory": {"campaign": [{"event": public[0], "text": secret}]},
+            },
+        )
+        sync()
+        sync()
+        self.assertEqual(self.memory.context()["campaign"]["facts"], [])
+        self.assertEqual(self.memory.context()["persona"].get("growth", []), [])
+        self.wake()
+        sync()
+        public_turn = mcp_stdio.tool(adapter.root, "next_turn", {"detail": True})
+        self.assertEqual(public_turn["job"]["channel"], "ic")
+        self.assertNotIn(secret, json.dumps(public_turn))
+
+    def test_terminal_continuation_retries_in_memory_only(self):
+        adapter = FileAdapter(self.root / "exchange")
+        channel = "terminal/" + self.seat
+        self.human("chat.send", {"channel": channel, "text": "runtime question"})
+
+        def sync():
+            process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+
+        sync()
+        first = mcp_stdio.tool(adapter.root, "next_turn", {})
+        mcp_stdio.tool(
+            adapter.root,
+            "reply",
+            {"key": first["key"], "text": "runtime pending", "continue": True},
+        )
+        sync()
+        sync()
+        followup = mcp_stdio.tool(adapter.root, "next_turn", {})
+        self.assertNotEqual(first["key"], followup["key"])
+        self.assertEqual(followup["job"]["step"], 1)
+        self.assertEqual(followup["job"]["channel"], channel)
+        self.assertTrue(self.memory.terminal_turns)
+        self.assertFalse(
+            any(
+                "runtime pending" in path.read_text(encoding="utf-8")
+                for path in self.memory.root.rglob("*.json")
+            )
+        )
+        mcp_stdio.tool(
+            adapter.root, "reply", {"key": followup["key"], "text": "runtime done"}
+        )
+        sync()
+        self.assertEqual(self.memory.terminal_turns, {})
+        records = self.browser.api("/api/rooms/" + self.room_id)["controls"]
+        self.assertEqual(sum(r.get("text") == "runtime done" for r in records), 1)
+        self.assertFalse(any(r.get("text") == "runtime pending" for r in records))
+
     def test_file_mcp_continue_cites_trigger_and_queues_once(self):
         adapter = FileAdapter(self.root / "exchange")
         channel = self.human("thread.create", {"members": [self.seat]})["channel"]
