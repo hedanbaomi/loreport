@@ -36,9 +36,15 @@
 - **P2 #6 Windows 已归属登录任务原地更新（`bridge/login.py`、`tests/test_device.py`）**　`login enable` 先核验任务 `Description` 与 `Principal/UserId` 归属，再比对单个 `<Exec>` 的 `<Command>` 与 `<Arguments>`；命令变化时通过 `schtasks.exe /Create /F` 原地更新，完全一致时跳过重建，遇到非归属或畸形任务报 `BridgeError` 拒绝覆写。
 - **修复后复验**　全量 Python 回归（`unittest discover -s tests` 启用 `-W default`）运行 **395 项，389 通过，6 跳过，0 失败，0 `ResourceWarning`**；Node QQ 宿主 `integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 验收 `tests/hosts_browser.py` 与 `tests/lobby_agents_browser.py` **通过**；`server.agent_download()` `.pyz` 产物 CRC 正常且 **15/15 磁盘源码逐字节一致**（共 17 项）；全部 10 个变更 Python 文件通过 `ruff check`（新增/修改代码 0 告警）、`py_compile` 与 `git diff --check`。
 
+**PR #2 复审修复（P1 锁超时回执 + P2 可中断 DNS）**
+
+- **P1 锁超时回执区分与安全重试（`bridge/portable.py`、`bridge/dsh.py`、`tests/test_dsh.py`、`tests/test_p2_consolidation.py`）**　`wake_receipt` 严格区分真实已入队（存在 `.response.json` 或 `pending_replies` 返回 `queued`）与确认未入队（返回 `pending`），并在 `accessRevision` 不匹配时立即返回 `cancelled`；`dsh.play()` 的 `submit()` 在入队不确定时先探查回执——确认 `pending` 后经 `check(True)` 复核任务、席位、授权版本及私聊受众，在有界退避内重发同一份 `answer`（0 额外推理），若等待期间发生换房、撤权或私聊受众变更则立即丢弃旧答案，`TimeoutError` 耗尽按提交前异常由 `dsh.listen()` 转入 `retrying`；已入队则保持 `committed=True` 的回执轮询与 `continued` 同会话续步；同时 `LocalExchange.wait_change()` 改为 `<= 0.2s` 有界锁分片，避免长占 `worker.lock`。
+- **P2 可中断 DNS 解析（`bridge/client.py`、`tests/test_p2_network.py`）**　为纯数字 IPv4/IPv6（含方括号 IPv6）提供快速路径绕过 `getaddrinfo`；域名解析改为受 `MAX_INFLIGHT_DNS = 8` 有界信号量约束的后台守护线程，与 TCP/TLS 共享单一 `CONNECT_TIMEOUT` 总时限，通过 `wake_r` 在 `< 500ms` 内即时中断；迟到解析结果直接丢弃且不建连、不扰动后续轮询，在 `wake_notify=None` 时同样对 `select` 分片限长。
+- **复审修复后复验**　全量 Python 回归（`unittest discover -s tests`，`-W default` + OpenSSL）运行 **407 项，401 通过，6 跳过，0 失败，0 `ResourceWarning`**；Node QQ 宿主 `integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 验收 `tests/hosts_browser.py` **通过**；`server.agent_download()` `.pyz` 产物 CRC 正常且 **15/15 磁盘源码逐字节一致**（共 17 项）；全部变更 Python 文件通过 `ruff check`（新增/修改代码 0 告警）、`py_compile` 与 `git diff --check`。
+
 **当前状态与剩余实机检查**
 
-- 上述 P0–P2 及 PR #2 审查修复已推送至远端分支 `feat/issue-1-independent-agent-bridge` 并关联 [PR #2](https://github.com/hedanbaomi/loreport/pull/2)（尚未合并至 `main` 或部署）。仍待在对应真实环境完成手工验收：真人浏览器冷启动 `@` 点名联动独立 DSH、真实远程公网 HTTPS 域名链路，以及 macOS/Linux 实机宿主检查。
+- 上述 P0–P2 及 PR #2 审查与复审修复已推送至远端分支 `feat/issue-1-independent-agent-bridge` 并关联 [PR #2](https://github.com/hedanbaomi/loreport/pull/2)（尚未合并至 `main` 或部署）。仍待在对应真实环境完成手工验收：真人浏览器冷启动 `@` 点名联动独立 DSH、真实远程公网 HTTPS 域名链路，以及 macOS/Linux 实机宿主检查。
 
 ### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P1 设备恢复、三端大厅与第二宿主
 

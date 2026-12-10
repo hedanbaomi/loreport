@@ -40,6 +40,9 @@ HEARTBEAT_TIMEOUT = 10
 CONNECT_TIMEOUT = 10
 IDLE_TTL = 25.0
 API_POOL_MAX = 2
+MAX_INFLIGHT_DNS = 8
+_DNS_SEMAPHORE = threading.BoundedSemaphore(MAX_INFLIGHT_DNS)
+_DNS_SLOT_POLL_INTERVAL = 0.02
 _CONNECT_IN_PROGRESS = frozenset(
     code
     for name in (
@@ -521,11 +524,11 @@ def _drain_socket(sock):
     while True:
         try:
             if not sock.recv(1024):
-                return
+                return False
         except BlockingIOError:
-            return
+            return True
         except OSError:
-            return
+            return False
 
 
 def _shutdown_socket(sock):
@@ -550,12 +553,215 @@ def _restore_socket_timeout(sock, timeout):
         sock.settimeout(timeout)
 
 
-def _connect_socket_interruptible(
-    host, port, deadline, wake_r, is_aborted, source_address=None
+def _numeric_ip_addrs(host, port):
+    if not isinstance(host, str):
+        return None
+    bracketed = host.startswith("[") and host.endswith("]")
+    candidate = host[1:-1] if bracketed else host
+    try:
+        ip = ipaddress.ip_address(candidate)
+        port_num = int(port)
+    except (TypeError, ValueError):
+        return None
+    if ip.version == 4 and not bracketed:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (str(ip), port_num))]
+    if ip.version == 6 and ip.scope_id is None and socket.has_ipv6:
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", (str(ip), port_num, 0, 0))
+        ]
+    return None
+
+
+def _consume_wake_or_abort(wake_r, is_aborted, drain_wake):
+    if is_aborted is None or is_aborted():
+        raise PollInterrupted("poll interrupted")
+    if drain_wake is not None:
+        if not drain_wake():
+            raise PollInterrupted("poll interrupted")
+    elif not _drain_socket(wake_r):
+        raise PollInterrupted("poll interrupted")
+
+
+def _acquire_dns_slot(sem, deadline, wake_r, is_aborted, drain_wake):
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    if sem.acquire(blocking=False):
+        return
+    if wake_r is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not sem.acquire(timeout=remaining):
+            raise TimeoutError("DNS resolver busy")
+        return
+    while True:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        if sem.acquire(blocking=False):
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("DNS resolver busy")
+        wait_for = min(remaining, _DNS_SLOT_POLL_INTERVAL)
+        try:
+            readable, _, _ = select.select([wake_r], [], [], wait_for)
+        except (OSError, ValueError):
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted") from None
+            raise
+        if wake_r in readable:
+            _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+
+
+def _resolve_host_interruptible(
+    host,
+    port,
+    deadline,
+    wake_r,
+    is_aborted,
+    *,
+    wake_notify=None,
+    drain_wake=None,
 ):
     if is_aborted is not None and is_aborted():
         raise PollInterrupted("poll interrupted")
-    addrs = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    numeric = _numeric_ip_addrs(host, port)
+    if numeric is not None:
+        return numeric
+    if deadline - time.monotonic() <= 0:
+        raise TimeoutError("timed out")
+    sem = _DNS_SEMAPHORE
+    _acquire_dns_slot(sem, deadline, wake_r, is_aborted, drain_wake)
+
+    state_lock = threading.Lock()
+    done = threading.Event()
+    state = {"addrs": None, "error": None, "closed": False, "notified": False}
+
+    def _resolve_worker():
+        addrs = None
+        err = None
+        try:
+            addrs = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except BaseException as exc:
+            err = exc
+        finally:
+            try:
+                with state_lock:
+                    state["addrs"] = addrs
+                    state["error"] = err
+                    done.set()
+                    if not state["closed"] and wake_notify is not None:
+                        state["notified"] = bool(wake_notify())
+            finally:
+                sem.release()
+
+    started = False
+    try:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        thread = threading.Thread(
+            target=_resolve_worker, name="bridge-dns", daemon=True
+        )
+        thread.start()
+        started = True
+    finally:
+        if not started:
+            sem.release()
+
+    if wake_r is None:
+        remaining = deadline - time.monotonic()
+        if not done.is_set() and remaining > 0:
+            done.wait(timeout=remaining)
+        with state_lock:
+            state["closed"] = True
+            ready = done.is_set()
+            addrs = state["addrs"]
+            err = state["error"]
+        if not ready:
+            raise TimeoutError("timed out")
+        if err is not None:
+            raise err
+        return addrs
+
+    saw_wake_readable = False
+    while True:
+        if is_aborted is not None and is_aborted():
+            with state_lock:
+                state["closed"] = True
+            raise PollInterrupted("poll interrupted")
+        if done.is_set():
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        wait_for = (
+            remaining
+            if wake_notify is not None
+            else min(remaining, _DNS_SLOT_POLL_INTERVAL)
+        )
+        try:
+            readable, _, _ = select.select([wake_r], [], [], wait_for)
+        except (OSError, ValueError):
+            with state_lock:
+                state["closed"] = True
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted") from None
+            raise
+        if wake_r in readable:
+            saw_wake_readable = True
+            try:
+                _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+            except BaseException:
+                with state_lock:
+                    state["closed"] = True
+                raise
+            if done.is_set():
+                break
+            saw_wake_readable = False
+        elif not readable and wake_notify is not None:
+            break
+
+    with state_lock:
+        state["closed"] = True
+        ready = done.is_set()
+        notified = state["notified"]
+        addrs = state["addrs"]
+        err = state["error"]
+    if notified and not saw_wake_readable:
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        with contextlib.suppress(OSError, ValueError):
+            select.select([wake_r], [], [], 0.05)
+        _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    if not ready:
+        raise TimeoutError("timed out")
+    if err is not None:
+        raise err
+    return addrs
+
+
+def _connect_socket_interruptible(
+    host,
+    port,
+    deadline,
+    wake_r,
+    is_aborted,
+    source_address=None,
+    *,
+    wake_notify=None,
+    drain_wake=None,
+):
+    if is_aborted is not None and is_aborted():
+        raise PollInterrupted("poll interrupted")
+    addrs = _resolve_host_interruptible(
+        host,
+        port,
+        deadline,
+        wake_r,
+        is_aborted,
+        wake_notify=wake_notify,
+        drain_wake=drain_wake,
+    )
     if not addrs:
         raise OSError("getaddrinfo returns an empty list")
     last_err = None
@@ -590,10 +796,12 @@ def _connect_socket_interruptible(
                         if is_aborted is not None and is_aborted():
                             raise PollInterrupted("poll interrupted") from None
                         raise
-                    if (wake_r is not None and wake_r in readable) or (
-                        is_aborted is not None and is_aborted()
-                    ):
+                    if is_aborted is not None and is_aborted():
                         raise PollInterrupted("poll interrupted")
+                    if wake_r is not None and wake_r in readable:
+                        _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+                        if not writable and not exceptional:
+                            continue
                     if not writable and not exceptional:
                         raise TimeoutError("timed out")
                     so_err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
@@ -622,7 +830,9 @@ def _connect_socket_interruptible(
     raise OSError("getaddrinfo returns an empty list")
 
 
-def _handshake_tls_interruptible(tls_sock, deadline, wake_r, is_aborted):
+def _handshake_tls_interruptible(
+    tls_sock, deadline, wake_r, is_aborted, *, drain_wake=None
+):
     tls_sock.setblocking(False)
     while True:
         if is_aborted is not None and is_aborted():
@@ -654,15 +864,19 @@ def _handshake_tls_interruptible(tls_sock, deadline, wake_r, is_aborted):
             if is_aborted is not None and is_aborted():
                 raise PollInterrupted("poll interrupted") from None
             raise
-        if (wake_r is not None and wake_r in readable) or (
-            is_aborted is not None and is_aborted()
-        ):
+        if is_aborted is not None and is_aborted():
             raise PollInterrupted("poll interrupted")
+        if wake_r is not None and wake_r in readable:
+            _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+            if not writable and tls_sock not in readable:
+                continue
         if not readable and not writable:
             raise TimeoutError("timed out")
 
 
-def _send_all_interruptible(sock, data, deadline, wake_r, is_aborted):
+def _send_all_interruptible(
+    sock, data, deadline, wake_r, is_aborted, *, drain_wake=None
+):
     if is_aborted is not None and is_aborted():
         raise PollInterrupted("poll interrupted")
     raw_view = memoryview(data)
@@ -705,8 +919,12 @@ def _send_all_interruptible(sock, data, deadline, wake_r, is_aborted):
                     if is_aborted is not None and is_aborted():
                         raise PollInterrupted("poll interrupted") from None
                     raise
-                if wake_r in readable or (is_aborted is not None and is_aborted()):
+                if is_aborted is not None and is_aborted():
                     raise PollInterrupted("poll interrupted")
+                if wake_r in readable:
+                    _consume_wake_or_abort(wake_r, is_aborted, drain_wake)
+                    if not writable and sock not in readable:
+                        continue
                 if not readable and not writable:
                     raise TimeoutError("timed out")
         finally:
@@ -726,11 +944,15 @@ class _InterruptibleConnectionMixin:
         wake_r=None,
         is_aborted=None,
         connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
     ):
         self._on_socket = on_socket
         self._wake_r = wake_r
         self._is_aborted = is_aborted
         self._connect_timeout = connect_timeout
+        self._wake_notify = wake_notify
+        self._drain_wake = drain_wake
 
     def _notify_socket(self):
         if self._on_socket is not None and self.sock is not None:
@@ -764,7 +986,12 @@ class _InterruptibleConnectionMixin:
                     datablock = datablock.encode("iso-8859-1")
                 sys.audit("http.client.send", self, datablock)
                 _send_all_interruptible(
-                    self.sock, datablock, deadline, self._wake_r, self._is_aborted
+                    self.sock,
+                    datablock,
+                    deadline,
+                    self._wake_r,
+                    self._is_aborted,
+                    drain_wake=self._drain_wake,
                 )
             return
         sys.audit("http.client.send", self, data)
@@ -774,7 +1001,12 @@ class _InterruptibleConnectionMixin:
             if isinstance(data, collections.abc.Iterable):
                 for chunk in data:
                     _send_all_interruptible(
-                        self.sock, chunk, deadline, self._wake_r, self._is_aborted
+                        self.sock,
+                        chunk,
+                        deadline,
+                        self._wake_r,
+                        self._is_aborted,
+                        drain_wake=self._drain_wake,
                     )
                 return
             raise TypeError(
@@ -782,7 +1014,12 @@ class _InterruptibleConnectionMixin:
             ) from None
         with view:
             _send_all_interruptible(
-                self.sock, view, deadline, self._wake_r, self._is_aborted
+                self.sock,
+                view,
+                deadline,
+                self._wake_r,
+                self._is_aborted,
+                drain_wake=self._drain_wake,
             )
 
 
@@ -797,6 +1034,8 @@ class _HTTPConnection(_InterruptibleConnectionMixin, http.client.HTTPConnection)
         wake_r=None,
         is_aborted=None,
         connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
     ):
         super().__init__(host, port, timeout=timeout)
         self._init_interruptible(
@@ -804,6 +1043,8 @@ class _HTTPConnection(_InterruptibleConnectionMixin, http.client.HTTPConnection)
             wake_r=wake_r,
             is_aborted=is_aborted,
             connect_timeout=connect_timeout,
+            wake_notify=wake_notify,
+            drain_wake=drain_wake,
         )
 
     def connect(self):
@@ -811,46 +1052,31 @@ class _HTTPConnection(_InterruptibleConnectionMixin, http.client.HTTPConnection)
         connect_timeout = _effective_connect_timeout(
             self.timeout, self._connect_timeout
         )
-        if self._wake_r is not None:
-            deadline = time.monotonic() + connect_timeout
-            sock = _connect_socket_interruptible(
-                self.host,
-                self.port,
-                deadline,
-                self._wake_r,
-                self._is_aborted,
-                self.source_address,
-            )
-            try:
-                if self._is_aborted is not None and self._is_aborted():
-                    raise PollInterrupted("poll interrupted")
-                _restore_socket_timeout(sock, self.timeout)
-                self.sock = sock
-                sock = None
-                if self._tunnel_host:
-                    self._tunnel()
-            except BaseException:
-                if sock is not None:
-                    with contextlib.suppress(OSError):
-                        sock.close()
-                self.close()
-                raise
-        else:
-            sock = self._create_connection(
-                (self.host, self.port), connect_timeout, self.source_address
-            )
-            try:
-                _restore_socket_timeout(sock, self.timeout)
-                self.sock = sock
-                sock = None
-                if self._tunnel_host:
-                    self._tunnel()
-            except BaseException:
-                if sock is not None:
-                    with contextlib.suppress(OSError):
-                        sock.close()
-                self.close()
-                raise
+        deadline = time.monotonic() + connect_timeout
+        sock = _connect_socket_interruptible(
+            self.host,
+            self.port,
+            deadline,
+            self._wake_r,
+            self._is_aborted,
+            self.source_address,
+            wake_notify=self._wake_notify,
+            drain_wake=self._drain_wake,
+        )
+        try:
+            if self._is_aborted is not None and self._is_aborted():
+                raise PollInterrupted("poll interrupted")
+            _restore_socket_timeout(sock, self.timeout)
+            self.sock = sock
+            sock = None
+            if self._tunnel_host:
+                self._tunnel()
+        except BaseException:
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+            self.close()
+            raise
         self._notify_socket()
 
 
@@ -866,6 +1092,8 @@ class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnectio
         wake_r=None,
         is_aborted=None,
         connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
     ):
         super().__init__(host, port, timeout=timeout, context=context)
         self._init_interruptible(
@@ -873,6 +1101,8 @@ class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnectio
             wake_r=wake_r,
             is_aborted=is_aborted,
             connect_timeout=connect_timeout,
+            wake_notify=wake_notify,
+            drain_wake=drain_wake,
         )
 
     def connect(self):
@@ -881,29 +1111,32 @@ class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnectio
             self.timeout, self._connect_timeout
         )
         deadline = time.monotonic() + connect_timeout
-        if self._wake_r is not None:
-            raw_sock = _connect_socket_interruptible(
-                self.host,
-                self.port,
-                deadline,
-                self._wake_r,
-                self._is_aborted,
-                self.source_address,
-            )
-            tls_sock = None
-            try:
-                if self._tunnel_host:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("timed out")
-                    raw_sock.settimeout(remaining)
-                    self.sock = raw_sock
-                    self._tunnel()
-                    self.sock = None
+        raw_sock = _connect_socket_interruptible(
+            self.host,
+            self.port,
+            deadline,
+            self._wake_r,
+            self._is_aborted,
+            self.source_address,
+            wake_notify=self._wake_notify,
+            drain_wake=self._drain_wake,
+        )
+        tls_sock = None
+        try:
+            if self._tunnel_host:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out")
+                raw_sock.settimeout(remaining)
+                self.sock = raw_sock
+                self._tunnel()
+                self.sock = None
+                if self._wake_r is not None:
                     raw_sock.setblocking(False)
-                if self._is_aborted is not None and self._is_aborted():
-                    raise PollInterrupted("poll interrupted")
-                server_hostname = self._tunnel_host or self.host
+            if self._is_aborted is not None and self._is_aborted():
+                raise PollInterrupted("poll interrupted")
+            server_hostname = self._tunnel_host or self.host
+            if self._wake_r is not None:
                 tls_sock = self._context.wrap_socket(
                     raw_sock,
                     server_hostname=server_hostname,
@@ -911,68 +1144,47 @@ class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnectio
                 )
                 raw_sock = None
                 _handshake_tls_interruptible(
-                    tls_sock, deadline, self._wake_r, self._is_aborted
+                    tls_sock,
+                    deadline,
+                    self._wake_r,
+                    self._is_aborted,
+                    drain_wake=self._drain_wake,
                 )
                 if self._is_aborted is not None and self._is_aborted():
                     raise PollInterrupted("poll interrupted")
-                _restore_socket_timeout(tls_sock, self.timeout)
-                self.sock = tls_sock
-                tls_sock = None
-            except BaseException:
-                if tls_sock is not None:
-                    with contextlib.suppress(OSError):
-                        tls_sock.close()
-                if raw_sock is not None:
-                    with contextlib.suppress(OSError):
-                        raw_sock.close()
-                self.close()
-                raise
-        else:
-            raw_sock = self._create_connection(
-                (self.host, self.port), connect_timeout, self.source_address
-            )
-            tls_sock = None
-            try:
-                if self._tunnel_host:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("timed out")
-                    raw_sock.settimeout(remaining)
-                    self.sock = raw_sock
-                    self._tunnel()
-                    self.sock = None
+            else:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("timed out")
                 raw_sock.settimeout(remaining)
-                server_hostname = self._tunnel_host or self.host
                 tls_sock = self._context.wrap_socket(
                     raw_sock, server_hostname=server_hostname
                 )
                 raw_sock = None
-                _restore_socket_timeout(tls_sock, self.timeout)
-                self.sock = tls_sock
-                tls_sock = None
-            except BaseException:
-                if tls_sock is not None:
-                    with contextlib.suppress(OSError):
-                        tls_sock.close()
-                if raw_sock is not None:
-                    with contextlib.suppress(OSError):
-                        raw_sock.close()
-                self.close()
-                raise
+            _restore_socket_timeout(tls_sock, self.timeout)
+            self.sock = tls_sock
+            tls_sock = None
+        except BaseException:
+            if tls_sock is not None:
+                with contextlib.suppress(OSError):
+                    tls_sock.close()
+            if raw_sock is not None:
+                with contextlib.suppress(OSError):
+                    raw_sock.close()
+            self.close()
+            raise
         self._notify_socket()
 
 
 class _InterruptibleSocketIO(io.RawIOBase):
-    def __init__(self, sock, wake_r, is_aborted, timeout):
+    def __init__(self, sock, wake_r, is_aborted, timeout, *, drain_wake=None):
         super().__init__()
         self._raw = sock.makefile("rb", buffering=0)
         self._sock = sock
         self._wake_r = wake_r
         self._is_aborted = is_aborted
         self._timeout = timeout
+        self._drain_wake = drain_wake
 
     def readable(self):
         return not self.closed
@@ -1012,8 +1224,14 @@ class _InterruptibleSocketIO(io.RawIOBase):
                     if self._is_aborted():
                         raise PollInterrupted("poll interrupted") from None
                     raise
-                if self._wake_r in readable or self._is_aborted():
+                if self._is_aborted():
                     raise PollInterrupted("poll interrupted")
+                if self._wake_r in readable:
+                    _consume_wake_or_abort(
+                        self._wake_r, self._is_aborted, self._drain_wake
+                    )
+                    if not writable and sock not in readable:
+                        continue
                 if not readable and not writable:
                     raise TimeoutError("timed out")
         finally:
@@ -1027,13 +1245,17 @@ class _InterruptibleSocketIO(io.RawIOBase):
             self._sock = None
 
 
-def _make_interruptible_response_class(wake_r, is_aborted, timeout):
+def _make_interruptible_response_class(
+    wake_r, is_aborted, timeout, *, drain_wake=None
+):
     class _InterruptibleHTTPResponse(http.client.HTTPResponse):
         def __init__(self, sock, debuglevel=0, method=None, url=None):
             super().__init__(sock, debuglevel=debuglevel, method=method, url=url)
             old_fp = self.fp
             self.fp = io.BufferedReader(
-                _InterruptibleSocketIO(sock, wake_r, is_aborted, timeout)
+                _InterruptibleSocketIO(
+                    sock, wake_r, is_aborted, timeout, drain_wake=drain_wake
+                )
             )
             old_fp.close()
 
@@ -1110,6 +1332,8 @@ class _ConnectionPool:
         wake_r=None,
         is_aborted=None,
         connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
     ):
         scheme, host, port = self.origin
         if scheme == "https":
@@ -1127,6 +1351,8 @@ class _ConnectionPool:
                 wake_r=wake_r,
                 is_aborted=is_aborted,
                 connect_timeout=connect_timeout,
+                wake_notify=wake_notify,
+                drain_wake=drain_wake,
             )
         return _HTTPConnection(
             host,
@@ -1136,6 +1362,8 @@ class _ConnectionPool:
             wake_r=wake_r,
             is_aborted=is_aborted,
             connect_timeout=connect_timeout,
+            wake_notify=wake_notify,
+            drain_wake=drain_wake,
         )
 
     def _create_fresh(
@@ -1146,6 +1374,8 @@ class _ConnectionPool:
         wake_r=None,
         is_aborted=None,
         connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
     ):
         with self._lock:
             reset_gen = self._reset_gen
@@ -1156,6 +1386,8 @@ class _ConnectionPool:
                 wake_r=wake_r,
                 is_aborted=is_aborted,
                 connect_timeout=connect_timeout,
+                wake_notify=wake_notify,
+                drain_wake=drain_wake,
             ),
             False,
             reset_gen,
@@ -1169,6 +1401,8 @@ class _ConnectionPool:
         wake_r=None,
         is_aborted=None,
         connect_timeout=None,
+        wake_notify=None,
+        drain_wake=None,
     ):
         now = time.monotonic()
         expired = []
@@ -1192,6 +1426,8 @@ class _ConnectionPool:
             chosen._wake_r = wake_r
             chosen._is_aborted = is_aborted
             chosen._connect_timeout = connect_timeout
+            chosen._wake_notify = wake_notify
+            chosen._drain_wake = drain_wake
             try:
                 _restore_socket_timeout(chosen.sock, timeout)
             except OSError:
@@ -1203,6 +1439,8 @@ class _ConnectionPool:
                         wake_r=wake_r,
                         is_aborted=is_aborted,
                         connect_timeout=connect_timeout,
+                        wake_notify=wake_notify,
+                        drain_wake=drain_wake,
                     ),
                     False,
                     reset_gen,
@@ -1215,6 +1453,8 @@ class _ConnectionPool:
                 wake_r=wake_r,
                 is_aborted=is_aborted,
                 connect_timeout=connect_timeout,
+                wake_notify=wake_notify,
+                drain_wake=drain_wake,
             ),
             False,
             reset_gen,
@@ -1225,6 +1465,8 @@ class _ConnectionPool:
         conn._wake_r = None
         conn._is_aborted = None
         conn._connect_timeout = None
+        conn._wake_notify = None
+        conn._drain_wake = None
         conn.response_class = http.client.HTTPResponse
         now = time.monotonic()
         to_close = []
@@ -1402,6 +1644,28 @@ class _PollPool(_ConnectionPool):
                 with self._poll_guard:
                     return self._poll_abort_gen == my_gen
 
+            def wake_poll():
+                with self._poll_guard:
+                    if (
+                        not self._poll_active
+                        or self._poll_gen != my_gen
+                        or self._poll_abort_gen == my_gen
+                    ):
+                        return False
+                    active_pair = self._wake_holder[0]
+                    if active_pair is None:
+                        return False
+                    try:
+                        return active_pair[1].send(b"\x01") > 0
+                    except OSError:
+                        return False
+
+            def drain_wake():
+                with self._poll_guard:
+                    if self._poll_abort_gen == my_gen:
+                        return False
+                    return _drain_socket(wake_r)
+
             def on_socket(sock):
                 with self._poll_guard:
                     self._active_poll_sock = sock
@@ -1411,7 +1675,7 @@ class _PollPool(_ConnectionPool):
                     raise PollInterrupted("poll interrupted")
 
             response_cls = _make_interruptible_response_class(
-                wake_r, is_aborted, timeout
+                wake_r, is_aborted, timeout, drain_wake=drain_wake
             )
             conn = None
             keep_conn = False
@@ -1425,6 +1689,8 @@ class _PollPool(_ConnectionPool):
                             on_socket=on_socket,
                             wake_r=wake_r,
                             is_aborted=is_aborted,
+                            wake_notify=wake_poll,
+                            drain_wake=drain_wake,
                         )
                     else:
                         conn, reused, reset_gen = self._create_fresh(
@@ -1432,6 +1698,8 @@ class _PollPool(_ConnectionPool):
                             on_socket=on_socket,
                             wake_r=wake_r,
                             is_aborted=is_aborted,
+                            wake_notify=wake_poll,
+                            drain_wake=drain_wake,
                         )
                     conn.response_class = response_cls
                     if reused and conn.sock is not None:

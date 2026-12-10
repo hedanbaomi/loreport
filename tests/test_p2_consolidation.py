@@ -536,6 +536,104 @@ class P2UnitTests(unittest.TestCase):
         )
         self.assertTrue(worker.ready)
 
+    def test_wake_receipt_distinguishes_pending_queued_receipts_and_cancelled(self):
+        class ReceiptServer:
+            base = "http://127.0.0.1:1"
+            origin = ("http", "127.0.0.1", 1, "")
+            identity = None
+            lease = "lease-1"
+
+            def __init__(self, target):
+                self.target = dict(target)
+
+            def agent_target(self, _token):
+                return {
+                    "agentId": "ag-1",
+                    "owner": "owner-1",
+                    "persona": "Harbor",
+                    "generation": self.target["generation"],
+                    "target": dict(self.target),
+                }
+
+        worker = self._make_worker()
+        srv = ReceiptServer(worker.target)
+        worker.server = srv
+        mem = client.Memory(self.root / "mem-receipt")
+        mem.root.mkdir()
+        mem.initialize(worker.target)
+        adapter = client.FileAdapter(self.root / "room-receipt", strict_access=True)
+        adapter.access_revision = 0
+        adapter.bind(mem.manifest())
+        job = {"id": "job-rcpt", "seat": "seat-1", "channel": "ic", "text": "hi"}
+        adapter.sync_active([job])
+        key = adapter.exchange_key(job)
+        client.atomic_json(adapter.root / (key + ".request.json"), {"job": job, "context": {}})
+        worker.route = (mem, adapter)
+        worker.ready = True
+        worker.access_revision = 0
+        worker.needs_refresh = False
+
+        req = {
+            "key": key,
+            "target": worker.status()["target"],
+            "session": worker.wake_session,
+            "accessRevision": 0,
+        }
+        # 1. Active turn without .response.json, pending_replies, or receipts -> pending.
+        self.assertEqual(worker.tool("wake_receipt", req), {"result": "pending"})
+
+        # 2. Writing .response.json transitions receipt to queued.
+        resp_path = adapter.root / (key + ".response.json")
+        client.atomic_json(resp_path, {"text": "answer"})
+        self.assertEqual(worker.tool("wake_receipt", req), {"result": "queued"})
+
+        # 3. pending_replies also reports queued even without .response.json.
+        resp_path.unlink()
+        adapter.pending_replies[key] = ({"id": "job-rcpt", "step": 0}, {"job": "job-rcpt", "text": "answer"})
+        self.assertEqual(worker.tool("wake_receipt", req), {"result": "queued"})
+
+        # 4. Recorded terminal receipt takes precedence.
+        adapter.receipts[key] = {"result": "published", "eventId": 77}
+        self.assertEqual(
+            worker.tool("wake_receipt", req), {"result": "published", "eventId": 77}
+        )
+
+        # 5. Unknown key not in active.json / pending_replies / receipts -> unknown.
+        self.assertEqual(
+            worker.tool("wake_receipt", dict(req, key="f" * 64)),
+            {"result": "unknown"},
+        )
+
+        # 6. Access revision bump immediately cancels the old receipt query.
+        adapter.receipts.clear()
+        adapter.pending_replies.clear()
+        srv.target["accessRevision"] = 1
+        self.assertEqual(worker.tool("wake_receipt", req), {"result": "cancelled"})
+
+    def test_local_exchange_wait_change_respects_timeout_under_lock_contention(self):
+        worker = self._make_worker()
+        local = portable.LocalExchange(worker)
+        locked = threading.Event()
+        release = threading.Event()
+
+        def hold_lock():
+            with worker.lock:
+                locked.set()
+                release.wait(timeout=2.0)
+
+        holder = threading.Thread(target=hold_lock, daemon=True)
+        holder.start()
+        self.assertTrue(locked.wait(timeout=2.0))
+        try:
+            seq = local.current_seq()
+            t0 = time.monotonic()
+            local.wait_change(seq, 0.15)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+        finally:
+            release.set()
+            holder.join(timeout=2.0)
+
 
 class P2LiveConsolidationTests(unittest.TestCase):
     def setUp(self):

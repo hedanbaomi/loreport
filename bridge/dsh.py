@@ -34,6 +34,7 @@ mcp-resources agent-instructions skill-filesystem goal-round-driver
 """.split()
 NAME = re.compile(r"[a-zA-Z0-9_.:/@+-]{1,160}")
 SESSION = re.compile(r"[a-zA-Z0-9_-]{1,160}")
+ENQUEUE_RETRY_DELAYS = (0.0, 0.25, 0.5, 1.0)
 
 # Use the YAML reader shipped with DSH. Do not evaluate tags or copy unrelated
 # profile entries (in particular Web MCP servers, hooks or permission presets).
@@ -690,48 +691,192 @@ def play(listener, turn, *, attempts=1, state=None):
                     "public": not turn["job"]["channel"].startswith("dm/"),
                 },
             )
-            while True:
-                check(True)
-                answer = _answer(peer, material)
-                check(True)
-                # From here a queued response hides the pending turn. Follow
-                # its authenticated receipt instead of dispatching it again.
-                peer.check = lambda: None
-                peer.awaiting_receipt = True
-                if state is not None:
-                    state["committed"] = True
-                listener.mark(turn, "queued", step_attempts)
-                try:
-                    exchange.reply(turn, answer)
-                except (
-                    wake.BridgeUnverified,
-                    portable.ExchangeDeadline,
-                    TimeoutError,
-                ):
-                    pass
-                listener.publish("queued", attempts=step_attempts)
-                # A lost transport response can take more than one HTTP timeout.
-                # Keep the same session while the lease and task remain valid.
-                until = time.monotonic() + max(1, turn["job"]["expires"] - time.time())
+            def submit(answer, until):
+                retry_index = 0
                 while True:
-                    seq = _state_seq(listener)
-                    if listener.stopped() or time.monotonic() >= until:
-                        listener.mark(turn, "unknown", step_attempts)
-                        return "unknown"
                     try:
-                        receipt = exchange.receipt(turn)
+                        exchange.reply(turn, answer)
                     except (
                         wake.BridgeUnverified,
                         portable.ExchangeDeadline,
                         TimeoutError,
-                    ):
-                        _wait(
-                            listener,
-                            seq,
-                            min(2.0, max(0.05, until - time.monotonic())),
-                            fallback=0.4,
-                        )
+                    ) as reply_exc:
+                        # Delivery is uncertain until wake_receipt proves the turn
+                        # is still active with no queued response or receipt.
+                        peer.awaiting_receipt = True
+                        if state is not None:
+                            state["committed"] = True
+                        while True:
+                            probe_seq = _state_seq(listener)
+                            if listener.stopped() or time.monotonic() >= until:
+                                listener.mark(turn, "unknown", step_attempts)
+                                return "unknown", None, None
+                            try:
+                                probed = exchange.receipt(turn)
+                                break
+                            except (
+                                wake.BridgeUnverified,
+                                portable.ExchangeDeadline,
+                                TimeoutError,
+                            ):
+                                _wait(
+                                    listener,
+                                    probe_seq,
+                                    min(0.25, max(0.05, until - time.monotonic())),
+                                    fallback=0.2,
+                                )
+                        if probed["result"] != "pending":
+                            # Submission was received, already resolved, or
+                            # invalidated (or older bridge without "pending").
+                            peer.check = lambda: None
+                            if probed["result"] == "queued":
+                                listener.mark(turn, "queued", step_attempts)
+                                listener.publish("queued", attempts=step_attempts)
+                            return "ok", probed, probe_seq
+                        # Proven not enqueued: turn is still active with no
+                        # response file, pending reply, or receipt on the bridge.
+                        peer.awaiting_receipt = False
+                        if state is not None:
+                            state["committed"] = False
+                        if (
+                            listener.stopped()
+                            or time.time() >= turn["job"]["expires"]
+                            or time.monotonic() > deadline
+                        ):
+                            raise InterruptedError() from None
+                        if retry_index >= len(ENQUEUE_RETRY_DELAYS):
+                            raise reply_exc
+                        delay = ENQUEUE_RETRY_DELAYS[retry_index]
+                        retry_index += 1
+                        if delay > 0:
+                            wait_seq = _state_seq(listener)
+                            wait_for = min(delay, max(0.0, until - time.monotonic()))
+                            _wait(listener, wait_seq, wait_for, fallback=wait_for)
+                        while True:
+                            try:
+                                check(True)
+                                break
+                            except (
+                                wake.BridgeUnverified,
+                                portable.ExchangeDeadline,
+                                TimeoutError,
+                            ) as check_exc:
+                                recheck_seq = _state_seq(listener)
+                                try:
+                                    recheck = exchange.receipt(turn)
+                                except (
+                                    wake.BridgeUnverified,
+                                    portable.ExchangeDeadline,
+                                    TimeoutError,
+                                ):
+                                    recheck = None
+                                if recheck is not None and recheck["result"] != "pending":
+                                    if recheck["result"] in ("cancelled", "unknown"):
+                                        raise InterruptedError() from None
+                                    peer.check = lambda: None
+                                    peer.awaiting_receipt = True
+                                    if state is not None:
+                                        state["committed"] = True
+                                    if recheck["result"] == "queued":
+                                        listener.mark(turn, "queued", step_attempts)
+                                        listener.publish(
+                                            "queued", attempts=step_attempts
+                                        )
+                                    return "ok", recheck, recheck_seq
+                                if (
+                                    listener.stopped()
+                                    or time.time() >= turn["job"]["expires"]
+                                    or time.monotonic() > deadline
+                                ):
+                                    raise InterruptedError() from None
+                                if retry_index >= len(ENQUEUE_RETRY_DELAYS):
+                                    raise check_exc
+                                retry_delay = ENQUEUE_RETRY_DELAYS[retry_index]
+                                retry_index += 1
+                                if retry_delay > 0:
+                                    wait_seq = _state_seq(listener)
+                                    wait_for = min(
+                                        retry_delay, max(0.0, until - time.monotonic())
+                                    )
+                                    _wait(
+                                        listener, wait_seq, wait_for, fallback=wait_for
+                                    )
                         continue
+                    except ValueError:
+                        if retry_index == 0:
+                            raise
+                        # On a retry after a prior IPC timeout, check whether
+                        # the earlier call landed right before our retry.
+                        late_seq = _state_seq(listener)
+                        try:
+                            late = exchange.receipt(turn)
+                        except (
+                            wake.BridgeUnverified,
+                            portable.ExchangeDeadline,
+                            TimeoutError,
+                        ):
+                            late = None
+                        if late is not None and late["result"] not in (
+                            "pending",
+                            "unknown",
+                        ):
+                            if late["result"] == "cancelled":
+                                raise InterruptedError() from None
+                            peer.check = lambda: None
+                            peer.awaiting_receipt = True
+                            if state is not None:
+                                state["committed"] = True
+                            if late["result"] == "queued":
+                                listener.mark(turn, "queued", step_attempts)
+                                listener.publish("queued", attempts=step_attempts)
+                            return "ok", late, late_seq
+                        raise
+                    else:
+                        # From here a queued response hides the pending turn. Follow
+                        # its authenticated receipt instead of dispatching it again.
+                        peer.check = lambda: None
+                        peer.awaiting_receipt = True
+                        if state is not None:
+                            state["committed"] = True
+                        listener.mark(turn, "queued", step_attempts)
+                        listener.publish("queued", attempts=step_attempts)
+                        return "ok", None, None
+
+            while True:
+                check(True)
+                answer = _answer(peer, material)
+                check(True)
+                # A lost transport response can take more than one HTTP timeout.
+                # Keep the same session while the lease and task remain valid.
+                until = time.monotonic() + max(1, turn["job"]["expires"] - time.time())
+                outcome, initial_receipt, initial_seq = submit(answer, until)
+                if outcome == "unknown":
+                    return "unknown"
+                while True:
+                    if initial_receipt is not None:
+                        receipt = initial_receipt
+                        seq = initial_seq
+                        initial_receipt = None
+                        initial_seq = None
+                    else:
+                        seq = _state_seq(listener)
+                        if listener.stopped() or time.monotonic() >= until:
+                            listener.mark(turn, "unknown", step_attempts)
+                            return "unknown"
+                        try:
+                            receipt = exchange.receipt(turn)
+                        except (
+                            wake.BridgeUnverified,
+                            portable.ExchangeDeadline,
+                            TimeoutError,
+                        ):
+                            _wait(
+                                listener,
+                                seq,
+                                min(2.0, max(0.05, until - time.monotonic())),
+                                fallback=0.4,
+                            )
+                            continue
                     result = receipt["result"]
                     if result == "continued":
                         # This is an action receipt only. A missing next step
@@ -851,7 +996,12 @@ def listen(listener):
                     raise
                 except InterruptedError:
                     result = "cancelled"
-                except (Error, wake.BridgeUnverified, portable.ExchangeDeadline) as exc:
+                except (
+                    Error,
+                    wake.BridgeUnverified,
+                    portable.ExchangeDeadline,
+                    TimeoutError,
+                ) as exc:
                     if not state["committed"]:
                         failed_attempts = state["attempts"]
                         listener.last_reply = {

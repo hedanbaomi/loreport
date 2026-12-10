@@ -4,6 +4,8 @@ import json
 import secrets
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -953,6 +955,176 @@ class NativeProtocolTests(unittest.TestCase):
             self.assertIs(peer.awaiting_receipt, True)
             self.assertEqual(listener.records[step0["key"]]["status"], "unknown")
 
+    def test_play_bounded_pending_retry_exhaustion_and_dm_audience_invalidation(self):
+        base_turn = {
+            "key": "f" * 64,
+            "target": {"room": "one", "seat": "s", "generation": 1},
+            "job": {
+                "seat": "s",
+                "channel": "dm/t1",
+                "id": "job-pending-retry",
+                "step": 0,
+                "expires": time.time() + 60,
+                "event": {"channel": "dm/t1", "knowers": ["s", "owner"]},
+            },
+            "context": {
+                "snapshot": {
+                    "id": "one",
+                    "accessRevision": 2,
+                    "threads": [{"id": "t1", "members": ["s", "owner"]}],
+                }
+            },
+        }
+
+        # 1. Bounded retry exhaustion when receipt stays "pending" leaves committed=False
+        #    and never marks queued or runs a second model inference.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            wake_dir = Path(tmp) / "wake"
+            wake_dir.mkdir()
+            ex = Mock()
+            ex.session = "sess-pending"
+            ex.poll.return_value = base_turn
+            ex.reply.side_effect = wake.BridgeUnverified(
+                "The local bridge is synchronizing the room."
+            )
+            ex.receipt.return_value = {"result": "pending"}
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "pending-exhaust-session"
+            peer.prompt.return_value = '{"text":"same answer"}'
+            listener = wake.Listener(
+                ex, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+            )
+            state = {"turn": base_turn, "committed": False, "attempts": 1}
+            with (
+                patch.object(dsh, "ENQUEUE_RETRY_DELAYS", (0.0, 0.0, 0.0)),
+                patch.object(dsh, "_wait"),
+                self.assertRaises(wake.BridgeUnverified),
+            ):
+                dsh.play(listener, base_turn, state=state)
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(ex.reply.call_count, 4)
+            self.assertEqual(ex.receipt.call_count, 4)
+            self.assertIs(state["committed"], False)
+            self.assertIs(peer.awaiting_receipt, False)
+            self.assertNotIn(base_turn["key"], listener.records)
+
+        # 2. DM audience (knowers) change after "pending" receipt discards stale answer.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            wake_dir = Path(tmp) / "wake"
+            wake_dir.mkdir()
+            changed_dm = dict(
+                base_turn,
+                job=dict(
+                    base_turn["job"],
+                    event={"channel": "dm/t1", "knowers": ["s", "owner", "kp"]},
+                ),
+            )
+            ex = Mock()
+            ex.session = "sess-dm"
+            ex.poll.side_effect = [base_turn, base_turn, changed_dm]
+            ex.reply.side_effect = wake.BridgeUnverified(
+                "The local bridge is synchronizing the room."
+            )
+            ex.receipt.return_value = {"result": "pending"}
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "dm-audience-session"
+            peer.prompt.return_value = '{"text":"private secret"}'
+            listener = wake.Listener(
+                ex, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+            )
+            state = {"turn": base_turn, "committed": False, "attempts": 1}
+            with (
+                patch.object(dsh, "_wait"),
+                self.assertRaises(InterruptedError),
+            ):
+                dsh.play(listener, base_turn, state=state)
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(ex.reply.call_count, 1)
+            self.assertIs(state["committed"], False)
+            self.assertIs(peer.awaiting_receipt, False)
+            self.assertNotIn(base_turn["key"], listener.records)
+
+        # 3. TimeoutError exhaustion while proven "pending" in dsh.listen() schedules
+        #    "retrying" (not terminal "unknown") via listener.fail().
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            wake_dir = Path(tmp) / "wake"
+            wake_dir.mkdir()
+            ex = Mock()
+            ex.session = "sess-timeout"
+            top_polls = {"count": 0}
+
+            def poll_for_listen(
+                *, key=None, skip=(), target=None, require_verified=False
+            ):
+                if key is not None:
+                    return base_turn
+                if base_turn["key"] in skip:
+                    raise wake.BridgeStopped("done")
+                top_polls["count"] += 1
+                if top_polls["count"] > 1:
+                    raise wake.BridgeStopped("done")
+                return base_turn
+
+            ex.poll.side_effect = poll_for_listen
+            ex.reply.side_effect = TimeoutError("reply timed out")
+            ex.receipt.return_value = {"result": "pending"}
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "timeout-listen-session"
+            peer.prompt.return_value = '{"text":"retryable timeout"}'
+            listener = wake.Listener(
+                ex, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+            )
+            with (
+                patch.object(dsh, "ENQUEUE_RETRY_DELAYS", (0.0, 0.0)),
+                patch.object(dsh, "_wait"),
+                patch.object(wake, "POLL_INTERVAL", 0),
+            ):
+                dsh.listen(listener)
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(ex.reply.call_count, 3)
+            self.assertEqual(ex.receipt.call_count, 3)
+            self.assertEqual(listener.records[base_turn["key"]]["status"], "retrying")
+            self.assertEqual(listener.records[base_turn["key"]]["attempts"], 1)
+            self.assertEqual(listener.last_reply["result"], "retrying")
+
+        # 4. Continuous BridgeUnverified during submit()'s receipt probe terminates
+        #    cleanly at `until` with "unknown", committed=True, and only 1 reply call.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            wake_dir = Path(tmp) / "wake"
+            wake_dir.mkdir()
+            ex = Mock()
+            ex.session = "sess-probe-unverified"
+            ex.poll.return_value = base_turn
+            ex.reply.side_effect = wake.BridgeUnverified("reply uncertain")
+            ex.receipt.side_effect = wake.BridgeUnverified("receipt unverified")
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "probe-unverified-session"
+            peer.prompt.return_value = '{"text":"uncertain delivery"}'
+            now_box = {"t": 100.0}
+
+            def fake_monotonic():
+                return now_box["t"]
+
+            def fake_wait(_listener, _seq, _max_wait, *, fallback=None):
+                now_box["t"] += 40.0
+
+            listener = wake.Listener(
+                ex, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+            )
+            state = {"turn": base_turn, "committed": False, "attempts": 1}
+            with (
+                patch.object(dsh.time, "monotonic", side_effect=fake_monotonic),
+                patch.object(dsh, "_wait", side_effect=fake_wait),
+            ):
+                result = dsh.play(listener, base_turn, state=state)
+            self.assertEqual(result, "unknown")
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(ex.reply.call_count, 1)
+            self.assertGreaterEqual(ex.receipt.call_count, 2)
+            self.assertIs(state["committed"], True)
+            self.assertIs(peer.awaiting_receipt, True)
+            self.assertEqual(listener.records[base_turn["key"]]["status"], "unknown")
+
 
 class DSHBridgeTests(unittest.TestCase):
     def setUp(self):
@@ -1126,4 +1298,219 @@ class DSHBridgeTests(unittest.TestCase):
                 self.site.a, "room.settings", {"listen": "read"}
             ),
             True,
+        )
+
+    def launch_local_worker(self, private=False):
+        site = self.site
+        site.agent = self.path
+        self.seat = site.move(site.a)
+        code = site.owner.api(self.path + "/pair", {"requestId": uid()})["code"]
+        server = client.Server(site.origin)
+        snapshot = portable.pairing_snapshot(server, code)
+        identity = {key: snapshot[key] for key in portable.IDENTITY}
+        token = portable.redeem(server, code, snapshot)
+        agent_root = (
+            site.home
+            / ".byoh-agents"
+            / client.archive_hash([server.origin, identity["agentId"]])
+        )
+        portable.private_directory(agent_root / "exchange")
+        worker = portable.Worker(
+            server, identity, token, site.home, agent_root, None, None
+        )
+        worker.step(allow_wait=False)
+
+        def run_worker():
+            while not worker.stopping.is_set() and not worker.revoked:
+                try:
+                    outcome, delay = worker.step(allow_wait=True)
+                except portable.PairingRevoked:
+                    return
+                if outcome == "sleep_fallback" and delay:
+                    worker.wakeup.wait(timeout=min(delay, 0.2))
+                elif outcome == "backoff":
+                    worker.wakeup.wait(timeout=0.2)
+
+        worker_thread = threading.Thread(
+            target=run_worker, name="test-local-worker", daemon=True
+        )
+        worker_thread.start()
+
+        def cleanup():
+            worker.stopping.set()
+            worker.nudge()
+            worker.notify_state()
+            worker_thread.join(timeout=5)
+            with worker.lock:
+                worker.detach()
+            server.close()
+
+        self.addCleanup(cleanup)
+        site.eventually(lambda: worker.ready and worker.route is not None)
+        channel = "ic"
+        if private:
+            channel = (
+                "dm/"
+                + site.owner.action(site.a, "thread.create", {"members": [self.seat]})[
+                    "id"
+                ]
+            )
+        site.owner.action(
+            site.a,
+            "chat.send",
+            {"channel": channel, "text": "@Azure lock-check " + secrets.token_hex(6)},
+        )
+        ex = portable.LocalExchange(worker)
+        turn = site.eventually(lambda: ex.poll(require_verified=True))
+        wake_dir = site.root / ("wake-" + secrets.token_hex(4))
+        wake_dir.mkdir()
+        cfg = dict(agent="dsh", workspace=str(site.root), session=None)
+        listener = wake.Listener(ex, cfg, wake_dir)
+        return worker, listener, turn, channel
+
+    def test_lock_contention_before_enqueue_retries_same_answer_and_publishes_once(self):
+        worker, listener, turn, channel = self.launch_local_worker()
+        # Shorten turn expiry as in the review repro so a stall fails fast.
+        turn["job"]["expires"] = time.time() + 5
+        adapter = worker.route[1]
+        original_reply = listener.exchange.reply
+        original_receipt = listener.exchange.receipt
+        reply_calls = []
+        receipt_results = []
+        response_files_after_first = []
+        holder_threads = []
+
+        def contended_reply(current_turn, answer):
+            reply_calls.append(answer)
+            if len(reply_calls) == 1:
+                locked = threading.Event()
+
+                def hold_lock():
+                    with worker.lock:
+                        locked.set()
+                        time.sleep(1.2)
+
+                holder = threading.Thread(target=hold_lock, daemon=True)
+                holder_threads.append(holder)
+                holder.start()
+                self.assertTrue(locked.wait(timeout=2.0))
+                try:
+                    return original_reply(current_turn, answer)
+                except wake.BridgeUnverified:
+                    response_files_after_first.append(
+                        list(adapter.root.glob("*.response.json"))
+                    )
+                    raise
+            return original_reply(current_turn, answer)
+
+        def observed_receipt(current_turn):
+            res = original_receipt(current_turn)
+            receipt_results.append(res)
+            return res
+
+        listener.exchange.reply = contended_reply
+        listener.exchange.receipt = observed_receipt
+        try:
+            with patch.object(dsh, "ACP") as cls:
+                peer = cls.return_value.__enter__.return_value
+                peer.sid = "lock-retry-session"
+                peer.prompt.return_value = '{"text":"lock-recovered-once"}'
+                result = dsh.play(listener, turn)
+            self.assertEqual(result, "published")
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(len(reply_calls), 2)
+            self.assertEqual(reply_calls[0], reply_calls[1])
+            self.assertEqual(response_files_after_first, [[]])
+            self.assertIn({"result": "pending"}, receipt_results)
+            published = [r for r in receipt_results if r.get("result") == "published"]
+            self.assertEqual(len(published), 1)
+            event_id = published[0].get("eventId")
+            self.assertIs(type(event_id), int)
+            self.assertGreater(event_id, 0)
+            self.assertEqual(listener.records[turn["key"]]["status"], "published")
+            view = self.site.owner.api("/api/rooms/" + self.site.a)
+            seat_events = [
+                e
+                for e in view["events"]
+                if e.get("seat") == self.seat and e["channel"] == channel
+            ]
+            self.assertEqual(len(seat_events), 1)
+            self.assertEqual(seat_events[0]["id"], event_id)
+            self.assertEqual(seat_events[0]["text"], "lock-recovered-once")
+        finally:
+            for holder in holder_threads:
+                holder.join(timeout=3.0)
+
+    def _assert_lock_wait_invalidation_discards_answer(
+        self, operation, *, private=False, expect_stopped=False
+    ):
+        worker, listener, turn, _channel = self.launch_local_worker(private=private)
+        turn["job"]["expires"] = time.time() + 5
+        adapter = worker.route[1]
+        original_reply = listener.exchange.reply
+        reply_calls = 0
+        holder_threads = []
+
+        def contended_reply(current_turn, answer):
+            nonlocal reply_calls
+            reply_calls += 1
+            if reply_calls == 1:
+                locked = threading.Event()
+
+                def hold_and_invalidate():
+                    with worker.lock:
+                        locked.set()
+                        operation()
+                        time.sleep(1.2)
+
+                holder = threading.Thread(target=hold_and_invalidate, daemon=True)
+                holder_threads.append(holder)
+                holder.start()
+                self.assertTrue(locked.wait(timeout=2.0))
+            return original_reply(current_turn, answer)
+
+        listener.exchange.reply = contended_reply
+        try:
+            with patch.object(dsh, "ACP") as cls:
+                peer = cls.return_value.__enter__.return_value
+                peer.sid = "lock-invalidate-session"
+                peer.prompt.return_value = '{"text":"stale-after-lock"}'
+                if expect_stopped:
+                    with self.assertRaises(wake.BridgeStopped):
+                        dsh.play(listener, turn)
+                else:
+                    try:
+                        outcome = dsh.play(listener, turn)
+                    except InterruptedError:
+                        outcome = "cancelled"
+                    self.assertEqual(outcome, "cancelled")
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(reply_calls, 1)
+            self.assertEqual(list(adapter.root.glob("*.response.json")), [])
+            for rid in (self.site.a, self.site.b):
+                view = self.site.owner.api("/api/rooms/" + rid)
+                self.assertFalse(
+                    any(e.get("text") == "stale-after-lock" for e in view["events"])
+                )
+        finally:
+            for holder in holder_threads:
+                holder.join(timeout=3.0)
+
+    def test_lock_contention_room_move_discards_stale_reply(self):
+        self._assert_lock_wait_invalidation_discards_answer(
+            lambda: self.site.move(self.site.b)
+        )
+
+    def test_lock_contention_revocation_discards_stale_reply(self):
+        self._assert_lock_wait_invalidation_discards_answer(
+            lambda: self.site.owner.api(self.path + "/disconnect", {}),
+            expect_stopped=True,
+        )
+
+    def test_lock_contention_dm_audience_change_discards_stale_reply(self):
+        self._assert_lock_wait_invalidation_discards_answer(
+            lambda: self.site.owner.action(
+                self.site.a, "room.settings", {"listen": "read"}
+            ),
+            private=True,
         )

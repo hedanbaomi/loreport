@@ -1068,7 +1068,8 @@ class NetworkTransportUnitTests(unittest.TestCase):
             (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", srv.port)),
         ]
 
-        server = Server(f"http://127.0.0.1:{srv.port}")
+        with patch.object(client, "is_loopback", return_value=True):
+            server = Server(f"http://dualstack.test:{srv.port}")
         self.addCleanup(server.close)
         server.lease = "lease-fallback"
 
@@ -1084,6 +1085,663 @@ class NetworkTransportUnitTests(unittest.TestCase):
         self.assertEqual(len(failed_socks), 1)
         self.assertTrue(failed_socks[0].was_closed)
         self.assertEqual(failed_socks[0].fileno(), -1)
+
+    def test_numeric_ip_bypasses_getaddrinfo_and_dns_thread(self):
+        def handle(conn, conn_id, _stop):
+            while True:
+                req = _read_http_request(conn)
+                if req is None:
+                    return
+                _send_json_response(
+                    conn,
+                    200,
+                    {"view": {"events": []}, "cursor": conn_id, "jobs": [], "control": []},
+                    close=False,
+                )
+
+        srv = _ScriptedRawHTTPServer(handle).start()
+        self.addCleanup(srv.close)
+
+        real_thread = threading.Thread
+        dns_threads = []
+
+        def tracking_thread(*args, **kwargs):
+            if kwargs.get("name") == "bridge-dns":
+                dns_threads.append((args, kwargs))
+            return real_thread(*args, **kwargs)
+
+        with (
+            patch.object(
+                client.socket,
+                "getaddrinfo",
+                side_effect=AssertionError("numeric IP must bypass getaddrinfo"),
+            ),
+            patch.object(client.threading, "Thread", side_effect=tracking_thread),
+        ):
+            deadline = time.monotonic() + 5.0
+            self.assertEqual(
+                client._resolve_host_interruptible(
+                    "127.0.0.1", srv.port, deadline, None, None
+                ),
+                [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", srv.port))],
+            )
+            if socket.has_ipv6:
+                expected_v6 = [
+                    (
+                        socket.AF_INET6,
+                        socket.SOCK_STREAM,
+                        0,
+                        "",
+                        ("::1", srv.port, 0, 0),
+                    )
+                ]
+                self.assertEqual(
+                    client._resolve_host_interruptible(
+                        "::1", srv.port, deadline, None, None
+                    ),
+                    expected_v6,
+                )
+                self.assertEqual(
+                    client._resolve_host_interruptible(
+                        "[::1]", srv.port, deadline, None, None
+                    ),
+                    expected_v6,
+                )
+
+            server = Server(f"http://127.0.0.1:{srv.port}")
+            self.addCleanup(server.close)
+            server.lease = "lease-numeric"
+            self.assertEqual(server.state()["cursor"], 1)
+            self.assertEqual(server.state(1, wait=1)["cursor"], 2)
+            self.assertEqual(
+                request_json(f"http://127.0.0.1:{srv.port}/ping")["cursor"], 3
+            )
+        self.assertEqual(dns_threads, [])
+
+        # Scoped IPv6 and bracketed IPv4 must NOT take the numeric IP fast path.
+        self.assertIsNone(client._numeric_ip_addrs("fe80::1%1", srv.port))
+        self.assertIsNone(client._numeric_ip_addrs("[127.0.0.1]", srv.port))
+        fallback_calls = []
+        sentinel = [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", srv.port))
+        ]
+
+        def record_getaddrinfo(host, port, *args, **kwargs):
+            fallback_calls.append((host, port))
+            return sentinel
+
+        with patch.object(
+            client.socket, "getaddrinfo", side_effect=record_getaddrinfo
+        ):
+            deadline = time.monotonic() + 5.0
+            self.assertEqual(
+                client._resolve_host_interruptible(
+                    "fe80::1%1", srv.port, deadline, None, None
+                ),
+                sentinel,
+            )
+            self.assertEqual(
+                client._resolve_host_interruptible(
+                    "[127.0.0.1]", srv.port, deadline, None, None
+                ),
+                sentinel,
+            )
+        self.assertEqual(
+            fallback_calls, [("fe80::1%1", srv.port), ("[127.0.0.1]", srv.port)]
+        )
+
+    def test_resolve_host_with_wake_r_and_no_wake_notify_does_not_stall(self):
+        wake_r, wake_w = socket.socketpair()
+        wake_r.setblocking(False)
+        wake_w.setblocking(False)
+        self.addCleanup(wake_r.close)
+        self.addCleanup(wake_w.close)
+
+        expected = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 8080))]
+
+        # 1. Slow-ish DNS (~0.05s) with wake_notify=None resolves promptly well
+        # before a 5.0s deadline (and does not falsely time out on the 20ms slice).
+        def delayed_getaddrinfo(host, port, *args, **kwargs):
+            time.sleep(0.05)
+            return expected
+
+        with patch.object(
+            client.socket, "getaddrinfo", side_effect=delayed_getaddrinfo
+        ):
+            t0 = time.monotonic()
+            got = client._resolve_host_interruptible(
+                "no-notify.invalid",
+                8080,
+                time.monotonic() + 5.0,
+                wake_r,
+                lambda: False,
+                wake_notify=None,
+            )
+            elapsed = time.monotonic() - t0
+        self.assertEqual(got, expected)
+        self.assertLess(elapsed, 0.5)
+
+        # 2. Blocked DNS with wake_notify=None still honors deadline timeout AND
+        # immediate wake_r abort.
+        release = threading.Event()
+        all_exited = threading.Event()
+        entered = threading.Event()
+        exit_lock = threading.Lock()
+        exited = {"n": 0}
+        self.addCleanup(release.set)
+
+        def blocked_getaddrinfo(host, port, *args, **kwargs):
+            entered.set()
+            release.wait(timeout=5.0)
+            try:
+                return expected
+            finally:
+                with exit_lock:
+                    exited["n"] += 1
+                    if exited["n"] >= 2:
+                        all_exited.set()
+
+        with patch.object(
+            client.socket, "getaddrinfo", side_effect=blocked_getaddrinfo
+        ):
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                client._resolve_host_interruptible(
+                    "no-notify-timeout.invalid",
+                    8080,
+                    time.monotonic() + 0.12,
+                    wake_r,
+                    lambda: False,
+                    wake_notify=None,
+                )
+            self.assertLess(time.monotonic() - t0, 0.6)
+
+            entered.clear()
+            aborted = {"flag": False}
+            errors = []
+            t = threading.Thread(
+                target=lambda: _capture(
+                    errors,
+                    lambda: client._resolve_host_interruptible(
+                        "no-notify-abort.invalid",
+                        8080,
+                        time.monotonic() + 5.0,
+                        wake_r,
+                        lambda: aborted["flag"],
+                        wake_notify=None,
+                    ),
+                ),
+                daemon=True,
+            )
+            t.start()
+            self.assertTrue(entered.wait(timeout=5.0))
+            t0 = time.monotonic()
+            aborted["flag"] = True
+            wake_w.send(b"\x01")
+            t.join(timeout=2.0)
+            self.assertFalse(t.is_alive())
+            self.assertLess(time.monotonic() - t0, 0.5)
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], PollInterrupted)
+
+        release.set()
+        self.assertTrue(all_exited.wait(timeout=5.0))
+
+    def test_interrupt_poll_during_blocked_dns_aborts_and_ignores_late_result(self):
+        poll2_parked = threading.Event()
+        poll2_release = threading.Event()
+        self.addCleanup(poll2_release.set)
+
+        def handle(conn, conn_id, _stop):
+            req = _read_http_request(conn)
+            if req is None:
+                return
+            poll2_parked.set()
+            poll2_release.wait(timeout=5.0)
+            _send_json_response(
+                conn,
+                200,
+                {"view": {"events": []}, "cursor": 42, "jobs": [], "control": []},
+                close=False,
+            )
+
+        srv = _ScriptedRawHTTPServer(handle).start()
+        self.addCleanup(srv.close)
+
+        for connect_timeout in (0.15, 10.0):
+            with self.subTest(connect_timeout=connect_timeout):
+                dns_entered = threading.Event()
+                dns_release = threading.Event()
+                dns_exited = threading.Event()
+                self.addCleanup(dns_release.set)
+
+                def blocked_getaddrinfo(host, port, *args, **kwargs):
+                    dns_entered.set()
+                    dns_release.wait(timeout=5.0)
+                    try:
+                        return [
+                            (
+                                socket.AF_INET,
+                                socket.SOCK_STREAM,
+                                0,
+                                "",
+                                ("127.0.0.1", srv.port),
+                            )
+                        ]
+                    finally:
+                        dns_exited.set()
+
+                server = Server(f"https://slow-dns.invalid:{srv.port}")
+                self.addCleanup(server.close)
+                server.lease = "lease-dns-cancel"
+
+                errors = []
+                with (
+                    patch.object(client, "CONNECT_TIMEOUT", connect_timeout),
+                    patch.object(
+                        client.socket, "getaddrinfo", side_effect=blocked_getaddrinfo
+                    ),
+                ):
+                    poll_thread = threading.Thread(
+                        target=lambda: _capture(
+                            errors, lambda: server.state(5, wait=20)
+                        ),
+                        daemon=True,
+                    )
+                    poll_thread.start()
+                    self.assertTrue(dns_entered.wait(timeout=5.0))
+                    self.assertTrue(poll_thread.is_alive())
+                    self.assertFalse(dns_release.is_set())
+
+                    t0 = time.monotonic()
+                    server.interrupt_poll()
+                    poll_thread.join(timeout=2.0)
+                    elapsed = time.monotonic() - t0
+
+                self.assertFalse(poll_thread.is_alive())
+                self.assertFalse(dns_release.is_set())
+                self.assertLess(elapsed, 0.5)
+                self.assertEqual(len(errors), 1)
+                self.assertIsInstance(errors[0], PollInterrupted)
+                self.assertNotIsInstance(errors[0], TransportError)
+                self.assertEqual(len(server._poll_pool._idle), 0)
+
+                # Releasing the blocked DNS late must NOT connect to the server.
+                dns_release.set()
+                self.assertTrue(dns_exited.wait(timeout=5.0))
+                time.sleep(0.05)
+                self.assertEqual(srv.accepted, 0)
+
+        # Late DNS completion from a cancelled poll must not connect or break a
+        # subsequent parked poll on the same Server instance.
+        poll2_parked.clear()
+        poll2_release.clear()
+        dns1_entered = threading.Event()
+        dns1_release = threading.Event()
+        dns1_exited = threading.Event()
+        self.addCleanup(dns1_release.set)
+        dns_calls = {"count": 0}
+        dns_lock = threading.Lock()
+
+        def first_blocked_then_fast(host, port, *args, **kwargs):
+            with dns_lock:
+                dns_calls["count"] += 1
+                call_idx = dns_calls["count"]
+            if call_idx == 1:
+                dns1_entered.set()
+                dns1_release.wait(timeout=5.0)
+                try:
+                    return [
+                        (
+                            socket.AF_INET,
+                            socket.SOCK_STREAM,
+                            0,
+                            "",
+                            ("127.0.0.1", srv.port),
+                        )
+                    ]
+                finally:
+                    dns1_exited.set()
+            return [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    0,
+                    "",
+                    ("127.0.0.1", srv.port),
+                )
+            ]
+
+        with patch.object(client, "is_loopback", return_value=True):
+            reused_server = Server(f"http://slow-dns.invalid:{srv.port}")
+        self.addCleanup(reused_server.close)
+        reused_server.lease = "lease-dns-next-poll"
+
+        errors1 = []
+        results2 = []
+        errors2 = []
+        with patch.object(
+            client.socket, "getaddrinfo", side_effect=first_blocked_then_fast
+        ):
+            t1 = threading.Thread(
+                target=lambda: _capture(
+                    errors1, lambda: reused_server.state(5, wait=20)
+                ),
+                daemon=True,
+            )
+            t1.start()
+            self.assertTrue(dns1_entered.wait(timeout=5.0))
+            t0 = time.monotonic()
+            reused_server.interrupt_poll()
+            t1.join(timeout=2.0)
+            self.assertFalse(t1.is_alive())
+            self.assertLess(time.monotonic() - t0, 0.5)
+            self.assertEqual(len(errors1), 1)
+            self.assertIsInstance(errors1[0], PollInterrupted)
+            self.assertEqual(srv.accepted, 0)
+
+            # Start next poll BEFORE releasing poll 1's blocked DNS!
+            t2 = threading.Thread(
+                target=lambda: _capture(
+                    errors2, lambda: results2.append(reused_server.state(5, wait=20))
+                ),
+                daemon=True,
+            )
+            t2.start()
+            self.assertTrue(poll2_parked.wait(timeout=5.0))
+            self.assertEqual(srv.accepted, 1)
+
+            # Now release poll 1's late DNS; poll 2 must remain parked undisturbed
+            # and no extra TCP connection may be opened.
+            dns1_release.set()
+            self.assertTrue(dns1_exited.wait(timeout=5.0))
+            time.sleep(0.05)
+            self.assertTrue(t2.is_alive())
+            self.assertEqual(srv.accepted, 1)
+
+            poll2_release.set()
+            t2.join(timeout=5.0)
+
+        self.assertFalse(t2.is_alive())
+        self.assertEqual(errors2, [])
+        self.assertEqual(len(results2), 1)
+        self.assertEqual(results2[0]["cursor"], 42)
+        self.assertEqual(srv.accepted, 1)
+
+    def test_blocked_dns_natural_timeout_across_poll_api_and_oneshot(self):
+        def handle(conn, conn_id, _stop):
+            req = _read_http_request(conn)
+            if req is None:
+                return
+            _send_json_response(
+                conn,
+                200,
+                {"view": {"events": []}, "cursor": conn_id, "jobs": [], "control": []},
+                close=False,
+            )
+
+        srv = _ScriptedRawHTTPServer(handle).start()
+        self.addCleanup(srv.close)
+
+        dns_release = threading.Event()
+        self.addCleanup(dns_release.set)
+        lock = threading.Lock()
+        entered_count = {"n": 0}
+        exited_count = {"n": 0}
+        all_exited = threading.Event()
+
+        def blocked_getaddrinfo(host, port, *args, **kwargs):
+            with lock:
+                entered_count["n"] += 1
+            dns_release.wait(timeout=5.0)
+            try:
+                return [
+                    (
+                        socket.AF_INET,
+                        socket.SOCK_STREAM,
+                        0,
+                        "",
+                        ("127.0.0.1", srv.port),
+                    )
+                ]
+            finally:
+                with lock:
+                    exited_count["n"] += 1
+                    if exited_count["n"] >= 3:
+                        all_exited.set()
+
+        server = Server(f"https://slow-dns.invalid:{srv.port}")
+        self.addCleanup(server.close)
+        server.lease = "lease-dns-timeout"
+
+        with (
+            patch.object(client, "CONNECT_TIMEOUT", 0.15),
+            patch.object(
+                client.socket, "getaddrinfo", side_effect=blocked_getaddrinfo
+            ),
+        ):
+            # 1. _PollPool (wait=20 -> HTTP timeout=35s) times out within CONNECT_TIMEOUT.
+            t0 = time.monotonic()
+            with self.assertRaises(TransportError) as ctx_poll:
+                server.state(5, wait=20)
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertIsInstance(ctx_poll.exception.__cause__, TimeoutError)
+            self.assertFalse(dns_release.is_set())
+            self.assertEqual(len(server._poll_pool._idle), 0)
+
+            # 2. _api_pool (default timeout=30s) times out within CONNECT_TIMEOUT.
+            t0 = time.monotonic()
+            with self.assertRaises(TransportError) as ctx_api:
+                server.state()
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertIsInstance(ctx_api.exception.__cause__, TimeoutError)
+            self.assertFalse(dns_release.is_set())
+            self.assertEqual(len(server._api_pool._idle), 0)
+
+            # 3. _one_shot_request also bounds DNS within CONNECT_TIMEOUT.
+            t0 = time.monotonic()
+            with self.assertRaises(TransportError) as ctx_oneshot:
+                request_json(
+                    f"http://slow-dns.invalid:{srv.port}/ping", timeout=30
+                )
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertIsInstance(ctx_oneshot.exception.__cause__, TimeoutError)
+            self.assertFalse(dns_release.is_set())
+
+        self.assertEqual(entered_count["n"], 3)
+        dns_release.set()
+        self.assertTrue(all_exited.wait(timeout=5.0))
+        time.sleep(0.05)
+        self.assertEqual(srv.accepted, 0)
+
+        # gaierror from background DNS propagates cleanly as TransportError.
+        with patch.object(
+            client.socket,
+            "getaddrinfo",
+            side_effect=socket.gaierror(socket.EAI_NONAME, "name not resolved"),
+        ):
+            with self.assertRaises(TransportError) as ctx_gai:
+                server.state(5, wait=20)
+            self.assertIsInstance(ctx_gai.exception.__cause__, socket.gaierror)
+
+        # Rapid back-to-back hostname polls with instant DNS must never spuriously
+        # trip PollInterrupted via leftover wake_r bytes.
+        def close_handle(conn, conn_id, _stop):
+            req = _read_http_request(conn)
+            if req is None:
+                return
+            _send_json_response(
+                conn,
+                200,
+                {"view": {"events": []}, "cursor": conn_id, "jobs": [], "control": []},
+                close=True,
+            )
+
+        close_srv = _ScriptedRawHTTPServer(close_handle).start()
+        self.addCleanup(close_srv.close)
+        fast_addr = [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", close_srv.port))
+        ]
+        with patch.object(client, "is_loopback", return_value=True):
+            fast_server = Server(f"http://fast-dns.invalid:{close_srv.port}")
+        self.addCleanup(fast_server.close)
+        fast_server.lease = "lease-fast-dns"
+        with patch.object(client.socket, "getaddrinfo", return_value=fast_addr):
+            for idx in range(1, 11):
+                res = fast_server.state(idx, wait=1)
+                self.assertEqual(res["cursor"], idx)
+
+    def test_bounded_inflight_dns_cap_and_recovery(self):
+        def handle(conn, conn_id, _stop):
+            while True:
+                req = _read_http_request(conn)
+                if req is None:
+                    return
+                _send_json_response(
+                    conn,
+                    200,
+                    {"view": {"events": []}, "cursor": 99, "jobs": [], "control": []},
+                    close=False,
+                )
+
+        srv = _ScriptedRawHTTPServer(handle).start()
+        self.addCleanup(srv.close)
+
+        cap = client.MAX_INFLIGHT_DNS
+        dns_release = threading.Event()
+        self.addCleanup(dns_release.set)
+        lock = threading.Lock()
+        stats = {"entered": 0, "active": 0, "max_active": 0, "exited": 0}
+        all_saturated = threading.Event()
+        all_exited = threading.Event()
+
+        def saturated_getaddrinfo(host, port, *args, **kwargs):
+            with lock:
+                stats["entered"] += 1
+                stats["active"] += 1
+                if stats["active"] > stats["max_active"]:
+                    stats["max_active"] = stats["active"]
+                if stats["entered"] >= cap:
+                    all_saturated.set()
+            dns_release.wait(timeout=5.0)
+            try:
+                return [
+                    (
+                        socket.AF_INET,
+                        socket.SOCK_STREAM,
+                        0,
+                        "",
+                        ("127.0.0.1", srv.port),
+                    )
+                ]
+            finally:
+                with lock:
+                    stats["active"] -= 1
+                    stats["exited"] += 1
+                    if stats["exited"] >= cap:
+                        all_exited.set()
+
+        with patch.object(client, "is_loopback", return_value=True):
+            server = Server(f"http://saturated-dns.invalid:{srv.port}")
+        self.addCleanup(server.close)
+        server.lease = "lease-dns-cap"
+
+        with patch.object(
+            client.socket, "getaddrinfo", side_effect=saturated_getaddrinfo
+        ):
+            # Fill all MAX_INFLIGHT_DNS slots with timed-out background lookups.
+            fill_errors = []
+
+            def fill_one():
+                try:
+                    request_json(
+                        f"http://saturated-dns.invalid:{srv.port}/fill", timeout=30
+                    )
+                except BaseException as exc:
+                    fill_errors.append(exc)
+
+            with patch.object(client, "CONNECT_TIMEOUT", 0.08):
+                fill_threads = [
+                    threading.Thread(target=fill_one, daemon=True) for _ in range(cap)
+                ]
+                for t in fill_threads:
+                    t.start()
+                self.assertTrue(all_saturated.wait(timeout=5.0))
+                for t in fill_threads:
+                    t.join(timeout=5.0)
+                    self.assertFalse(t.is_alive())
+
+            self.assertEqual(len(fill_errors), cap)
+            for exc in fill_errors:
+                self.assertIsInstance(exc, TransportError)
+                self.assertIsInstance(exc.__cause__, TimeoutError)
+            self.assertEqual(stats["entered"], cap)
+            self.assertEqual(stats["max_active"], cap)
+
+            # Additional _api_pool and _PollPool requests do NOT spawn new DNS threads
+            # and fail cleanly with TimeoutError("DNS resolver busy").
+            with patch.object(client, "CONNECT_TIMEOUT", 0.1):
+                t0 = time.monotonic()
+                with self.assertRaises(TransportError) as ctx_api:
+                    server.state()
+                self.assertLess(time.monotonic() - t0, 1.0)
+                self.assertIsInstance(ctx_api.exception.__cause__, TimeoutError)
+                self.assertIn("DNS resolver busy", str(ctx_api.exception.__cause__))
+
+                t0 = time.monotonic()
+                with self.assertRaises(TransportError) as ctx_poll:
+                    server.state(5, wait=20)
+                self.assertLess(time.monotonic() - t0, 1.0)
+                self.assertIsInstance(ctx_poll.exception.__cause__, TimeoutError)
+                self.assertIn("DNS resolver busy", str(ctx_poll.exception.__cause__))
+
+            # Waiting for a saturated DNS slot on _PollPool is ALSO interruptible!
+            with patch.object(client, "CONNECT_TIMEOUT", 10.0):
+                interrupt_errors = []
+                waiting_poll = threading.Thread(
+                    target=lambda: _capture(
+                        interrupt_errors, lambda: server.state(5, wait=20)
+                    ),
+                    daemon=True,
+                )
+                waiting_poll.start()
+                time.sleep(0.06)
+                self.assertTrue(waiting_poll.is_alive())
+                t0 = time.monotonic()
+                server.interrupt_poll()
+                waiting_poll.join(timeout=2.0)
+                elapsed = time.monotonic() - t0
+                self.assertFalse(waiting_poll.is_alive())
+                self.assertLess(elapsed, 0.5)
+                self.assertEqual(len(interrupt_errors), 1)
+                self.assertIsInstance(interrupt_errors[0], PollInterrupted)
+
+            # Still zero extra getaddrinfo calls beyond MAX_INFLIGHT_DNS!
+            self.assertEqual(stats["entered"], cap)
+            self.assertEqual(stats["max_active"], cap)
+
+            # Release blocked DNS calls and wait for all slots to return cleanly.
+            dns_release.set()
+            self.assertTrue(all_exited.wait(timeout=5.0))
+            deadline = time.monotonic() + 2.0
+            acquired = 0
+            try:
+                while acquired < cap and time.monotonic() < deadline:
+                    if client._DNS_SEMAPHORE.acquire(timeout=0.05):
+                        acquired += 1
+                self.assertEqual(acquired, cap)
+            finally:
+                for _ in range(acquired):
+                    client._DNS_SEMAPHORE.release()
+            self.assertEqual(srv.accepted, 0)
+
+        # Once slots recover, normal hostname resolution succeeds on both pools.
+        fast_addr = [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", srv.port))
+        ]
+        with patch.object(client.socket, "getaddrinfo", return_value=fast_addr):
+            self.assertEqual(server.state()["cursor"], 99)
+            self.assertEqual(server.state(5, wait=1)["cursor"], 99)
 
     def test_arm_poll_catches_interrupt_before_state_enters_without_http(self):
         def handle(conn, conn_id, _stop):

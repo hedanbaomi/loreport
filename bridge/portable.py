@@ -699,7 +699,11 @@ class Worker:
             if not mcp_stdio.valid_turn_key(key) or args.get("session") != self.wake_session:
                 raise ValueError("invalid receipt request")
             if not self.verify_exchange() or self.status()["target"] != args.get("target"):
-                if self.status()["target"] == args.get("target"):
+                if (
+                    self.target is not None
+                    and self.status()["target"] == args.get("target")
+                    and self.target["accessRevision"] == args.get("accessRevision")
+                ):
                     raise ExchangeDeadline("Refreshing authorization.")
                 return {"result": "cancelled"}
             adapter = self.route[1]
@@ -707,11 +711,13 @@ class Worker:
                 return {"result": "cancelled"}
             if key in adapter.receipts:
                 return adapter.receipts[key]
-            if key in adapter.pending_replies:
+            if key in adapter.pending_replies or mcp_stdio.regular(
+                adapter.root / (key + ".response.json")
+            ):
                 return {"result": "queued"}
-            if key not in mcp_stdio.active(adapter.root, require_live=True):
-                return {"result": "unknown"}
-            return {"result": "queued"}
+            if key in mcp_stdio.active(adapter.root, require_live=True):
+                return {"result": "pending"}
+            return {"result": "unknown"}
         if name in ("wake_poll", "wake_reply"):
             return self.wake_tool(name, args)
         if name == "status":
@@ -833,7 +839,7 @@ class LocalExchange:
             raise wake.BridgeStopped("The paired bridge has stopped.")
         try:
             result = self.worker.tool("wake_poll", {"key": key, "skip": list(skip)})
-        except ExchangeOffline as exc:
+        except (ExchangeOffline, PairingRevoked) as exc:
             raise wake.BridgeStopped("The paired bridge has stopped.") from exc
         except ExchangeDeadline as exc:
             raise wake.BridgeUnverified(str(exc)) from None
@@ -855,7 +861,7 @@ class LocalExchange:
         args = dict(result, key=turn["key"])
         try:
             return self.worker.tool("wake_reply", args)
-        except ExchangeOffline as exc:
+        except (ExchangeOffline, PairingRevoked) as exc:
             raise wake.BridgeStopped("The paired bridge has stopped.") from exc
         except ExchangeDeadline as exc:
             raise wake.BridgeUnverified(str(exc)) from None
@@ -875,23 +881,38 @@ class LocalExchange:
                     "accessRevision": turn["context"]["snapshot"]["accessRevision"],
                 },
             )
-        except ExchangeOffline:
+        except (ExchangeOffline, PairingRevoked):
             raise wake.BridgeStopped("The paired bridge has stopped.") from None
         except ExchangeDeadline:
             raise wake.BridgeUnverified("Waiting for authority.") from None
 
     def current_seq(self):
-        with self.worker.lock:
-            return self.worker.state_seq
+        return self.worker.state_seq
 
     def notify(self):
         self.worker.notify_state()
 
     def wait_change(self, seq, timeout, *, stop_event=None, extra_event=None):
-        with self.worker.lock:
-            if timeout <= 0:
+        if timeout <= 0:
+            return self.worker.state_seq
+        deadline = time.monotonic() + timeout
+        acquired = False
+        while True:
+            if (
+                self.worker.state_seq != seq
+                or self.worker.stopping.is_set()
+                or self.worker.revoked
+                or (stop_event is not None and stop_event.is_set())
+                or (extra_event is not None and extra_event.is_set())
+            ):
                 return self.worker.state_seq
-            deadline = time.monotonic() + timeout
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return self.worker.state_seq
+            if self.worker.lock.acquire(timeout=min(remaining, 0.2)):
+                acquired = True
+                break
+        try:
             while (
                 self.worker.state_seq == seq
                 and not self.worker.stopping.is_set()
@@ -904,6 +925,9 @@ class LocalExchange:
                     break
                 self.worker.state_changed.wait(timeout=remaining)
             return self.worker.state_seq
+        finally:
+            if acquired:
+                self.worker.lock.release()
 
 
 class WakeHost:
