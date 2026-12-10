@@ -1,8 +1,10 @@
 """Tests for P2-1 HTTP/1.1 keep-alive pooling, TLS reuse, and poll interruption."""
 
 import asyncio
+import errno
 import json
 import os
+import select
 import shutil
 import socket
 import ssl
@@ -772,6 +774,316 @@ class NetworkTransportUnitTests(unittest.TestCase):
             with self.assertRaises(PollInterrupted):
                 server.state(1, wait=20)
         self.assertEqual(len(server._poll_pool._idle), 0)
+
+    def test_interrupt_poll_during_stalled_tls_handshake_aborts_under_500ms(self):
+        client_hello = []
+        hello_seen = threading.Event()
+        peer_release = threading.Event()
+        peer_eof = threading.Event()
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        port = listener.getsockname()[1]
+        self.addCleanup(listener.close)
+        self.addCleanup(peer_release.set)
+
+        def stall_after_client_hello():
+            listener.settimeout(5.0)
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                conn.settimeout(5.0)
+                data = conn.recv(4096)
+                client_hello.append(data)
+                hello_seen.set()
+                # Hold peer socket open silently until test releases it;
+                # poll thread must abort WITHOUT closing the peer first.
+                peer_release.wait(timeout=10.0)
+                conn.settimeout(0.5)
+                try:
+                    if conn.recv(1) == b"":
+                        peer_eof.set()
+                except OSError:
+                    peer_eof.set()
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        peer_thread = threading.Thread(target=stall_after_client_hello, daemon=True)
+        peer_thread.start()
+        self.addCleanup(peer_thread.join, 5)
+
+        server = Server(f"https://127.0.0.1:{port}")
+        self.addCleanup(server.close)
+        server.lease = "lease-tls-stall"
+
+        errors = []
+        poll_thread = threading.Thread(
+            target=lambda: _capture(errors, lambda: server.state(1, wait=20)),
+            daemon=True,
+        )
+        poll_thread.start()
+        self.assertTrue(hello_seen.wait(timeout=5.0))
+        self.assertTrue(client_hello and client_hello[0].startswith(b"\x16\x03"))
+        self.assertTrue(poll_thread.is_alive())
+        self.assertFalse(peer_release.is_set())
+
+        t0 = time.monotonic()
+        server.interrupt_poll()
+        poll_thread.join(timeout=2.0)
+        elapsed = time.monotonic() - t0
+
+        self.assertFalse(poll_thread.is_alive())
+        self.assertFalse(peer_release.is_set())
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], PollInterrupted)
+        self.assertNotIsInstance(errors[0], TransportError)
+        self.assertEqual(len(server._poll_pool._idle), 0)
+
+        # Verify the worker closed its TLS socket cleanly in its own thread.
+        peer_release.set()
+        self.assertTrue(peer_eof.wait(timeout=2.0))
+
+    def test_interrupt_poll_during_stalled_tcp_connect_aborts_and_closes_socket(self):
+        real_socket_cls = socket.socket
+        real_select = select.select
+        in_progress = getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)
+
+        for scheme in ("http", "https"):
+            with self.subTest(scheme=scheme):
+                connect_started = threading.Event()
+                stalled_socks = []
+                select_checks = {"wlist": False, "xlist": False}
+
+                class _StalledConnectSocket(real_socket_cls):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, **kwargs)
+                        self.was_blocking_at_connect = None
+                        self.was_closed = False
+
+                    def connect_ex(self, address):
+                        self.was_blocking_at_connect = self.getblocking()
+                        stalled_socks.append(self)
+                        connect_started.set()
+                        return in_progress
+
+                    def close(self):
+                        self.was_closed = True
+                        super().close()
+
+                def filtered_select(rlist, wlist, xlist, timeout=None):
+                    stalled_set = set(stalled_socks)
+                    if stalled_set and (
+                        any(s in stalled_set for s in wlist)
+                        or any(s in stalled_set for s in xlist)
+                    ):
+                        if any(s in stalled_set for s in wlist):
+                            select_checks["wlist"] = True
+                        if any(s in stalled_set for s in xlist):
+                            select_checks["xlist"] = True
+                        return real_select(
+                            rlist,
+                            [s for s in wlist if s not in stalled_set],
+                            [s for s in xlist if s not in stalled_set],
+                            timeout,
+                        )
+                    return real_select(rlist, wlist, xlist, timeout)
+
+                server = Server(f"{scheme}://127.0.0.1:1")
+                self.addCleanup(server.close)
+                server.lease = f"lease-tcp-stall-{scheme}"
+
+                errors = []
+                with (
+                    patch.object(client.socket, "socket", _StalledConnectSocket),
+                    patch.object(client.select, "select", filtered_select),
+                ):
+                    poll_thread = threading.Thread(
+                        target=lambda: _capture(
+                            errors, lambda: server.state(1, wait=20)
+                        ),
+                        daemon=True,
+                    )
+                    poll_thread.start()
+                    self.assertTrue(connect_started.wait(timeout=5.0))
+                    self.assertTrue(poll_thread.is_alive())
+
+                    t0 = time.monotonic()
+                    server.interrupt_poll()
+                    poll_thread.join(timeout=2.0)
+                    elapsed = time.monotonic() - t0
+
+                self.assertFalse(poll_thread.is_alive())
+                self.assertLess(elapsed, 0.5)
+                self.assertEqual(len(errors), 1)
+                self.assertIsInstance(errors[0], PollInterrupted)
+                self.assertNotIsInstance(errors[0], TransportError)
+                self.assertEqual(len(stalled_socks), 1)
+                self.assertFalse(stalled_socks[0].was_blocking_at_connect)
+                self.assertTrue(stalled_socks[0].was_closed)
+                self.assertEqual(stalled_socks[0].fileno(), -1)
+                self.assertTrue(select_checks["wlist"])
+                self.assertTrue(select_checks["xlist"])
+                self.assertEqual(len(server._poll_pool._idle), 0)
+
+    def test_stalled_tls_handshake_times_out_with_connect_timeout(self):
+        peer_release = threading.Event()
+        hellos = []
+        eof_events = []
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        port = listener.getsockname()[1]
+        self.addCleanup(listener.close)
+        self.addCleanup(peer_release.set)
+
+        def accept_two_stalls():
+            listener.settimeout(5.0)
+            conns = []
+            try:
+                for _ in range(2):
+                    try:
+                        conn, _ = listener.accept()
+                    except OSError:
+                        break
+                    conns.append(conn)
+                    conn.settimeout(2.0)
+                    data = conn.recv(4096)
+                    hellos.append(data)
+                    eof_seen = threading.Event()
+                    eof_events.append(eof_seen)
+
+                    def wait_eof(c=conn, ev=eof_seen):
+                        try:
+                            c.settimeout(2.0)
+                            if c.recv(1) == b"":
+                                ev.set()
+                        except OSError:
+                            ev.set()
+
+                    threading.Thread(target=wait_eof, daemon=True).start()
+                peer_release.wait(timeout=10.0)
+            finally:
+                for c in conns:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+
+        peer_thread = threading.Thread(target=accept_two_stalls, daemon=True)
+        peer_thread.start()
+        self.addCleanup(peer_thread.join, 5)
+
+        server = Server(f"https://127.0.0.1:{port}")
+        self.addCleanup(server.close)
+        server.lease = "lease-tls-timeout"
+
+        with patch.object(client, "CONNECT_TIMEOUT", 0.2):
+            # 1. _PollPool (wait=20 -> HTTP timeout=35s) must time out handshake in ~0.2s.
+            t0 = time.monotonic()
+            with self.assertRaises(TransportError) as ctx:
+                server.state(1, wait=20)
+            elapsed_poll = time.monotonic() - t0
+            self.assertIsInstance(ctx.exception.__cause__, TimeoutError)
+            self.assertLess(elapsed_poll, 1.5)
+            self.assertEqual(len(server._poll_pool._idle), 0)
+
+            # 2. _api_pool (default timeout=30s) also bounds handshake by CONNECT_TIMEOUT.
+            t0 = time.monotonic()
+            with self.assertRaises(TransportError) as ctx2:
+                server.state()
+            elapsed_api = time.monotonic() - t0
+            self.assertIsInstance(ctx2.exception.__cause__, TimeoutError)
+            self.assertLess(elapsed_api, 1.5)
+            self.assertEqual(len(server._api_pool._idle), 0)
+
+        self.assertEqual(len(hellos), 2)
+        for hello in hellos:
+            self.assertTrue(hello.startswith(b"\x16\x03"))
+        for ev in eof_events:
+            self.assertTrue(ev.wait(timeout=2.0))
+        peer_release.set()
+
+    def test_connect_exceptional_so_error_falls_back_to_next_address(self):
+        def handle(conn, conn_id, _stop):
+            req = _read_http_request(conn)
+            if req is None:
+                return
+            _send_json_response(
+                conn,
+                200,
+                {"view": {"events": []}, "cursor": 7, "jobs": [], "control": []},
+                close=False,
+            )
+
+        srv = _ScriptedRawHTTPServer(handle).start()
+        self.addCleanup(srv.close)
+
+        real_socket_cls = socket.socket
+        real_select = select.select
+        in_progress = getattr(errno, "WSAEWOULDBLOCK", errno.EWOULDBLOCK)
+        failed_socks = []
+        call_count = {"connect_ex": 0}
+
+        class _FailFirstSocket(real_socket_cls):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.was_closed = False
+
+            def connect_ex(self, address):
+                call_count["connect_ex"] += 1
+                if call_count["connect_ex"] == 1:
+                    failed_socks.append(self)
+                    return in_progress
+                return super().connect_ex(address)
+
+            def getsockopt(self, level, optname, *args):
+                if (
+                    self in failed_socks
+                    and level == socket.SOL_SOCKET
+                    and optname == socket.SO_ERROR
+                ):
+                    return errno.ECONNREFUSED
+                return super().getsockopt(level, optname, *args)
+
+            def close(self):
+                self.was_closed = True
+                super().close()
+
+        def select_with_exceptional(rlist, wlist, xlist, timeout=None):
+            for s in failed_socks:
+                if s in xlist:
+                    return ([], [], [s])
+            return real_select(rlist, wlist, xlist, timeout)
+
+        two_addrs = [
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", srv.port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", srv.port)),
+        ]
+
+        server = Server(f"http://127.0.0.1:{srv.port}")
+        self.addCleanup(server.close)
+        server.lease = "lease-fallback"
+
+        with (
+            patch.object(client.socket, "getaddrinfo", return_value=two_addrs),
+            patch.object(client.socket, "socket", _FailFirstSocket),
+            patch.object(client.select, "select", select_with_exceptional),
+        ):
+            res = server.state(1, wait=1)
+
+        self.assertEqual(res["cursor"], 7)
+        self.assertEqual(call_count["connect_ex"], 2)
+        self.assertEqual(len(failed_socks), 1)
+        self.assertTrue(failed_socks[0].was_closed)
+        self.assertEqual(failed_socks[0].fileno(), -1)
 
     def test_arm_poll_catches_interrupt_before_state_enters_without_http(self):
         def handle(conn, conn_id, _stop):

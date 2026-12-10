@@ -1,5 +1,7 @@
 """Disposable zipapp, process death, authenticated recovery and manual fallback."""
 
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -456,6 +458,282 @@ class LoginTests(unittest.TestCase):
                 self.assertIn(b"100%%", content)
                 self.assertIn(b"--foreground", content)
                 self.assertFalse(path.exists())
+
+    def _run_windows_login(
+        self,
+        tmp,
+        *,
+        existing_xml,
+        launcher,
+        bundle,
+        action="enable",
+        sid="S-1-5-21-100-200-300-1001",
+    ):
+        home = Path(tmp) / "home"
+        root = home / ".byoh-agents" / ("a" * 64)
+        exchange = root / "exchange"
+        exchange.mkdir(parents=True, exist_ok=True)
+        (root / device.PROFILE).write_text("{}", encoding="utf-8")
+        calls = []
+        created_xml = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            exe = Path(cmd[0]).name.lower()
+            if exe == "whoami.exe":
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=f'"HOST\\user","{sid}"\r\n'.encode("ascii"),
+                    stderr=b"",
+                )
+            if exe == "schtasks.exe":
+                if "/Query" in cmd:
+                    if existing_xml is None:
+                        return subprocess.CompletedProcess(
+                            cmd, 1, stdout=b"", stderr=b"ERROR: not found"
+                        )
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=existing_xml, stderr=b""
+                    )
+                if "/Create" in cmd:
+                    xml_path = Path(cmd[cmd.index("/XML") + 1])
+                    created_xml.append(xml_path.read_bytes())
+                    return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+            raise AssertionError(f"unexpected command: {cmd!r}")
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(Path, "home", return_value=home))
+            stack.enter_context(
+                patch.object(device, "read_profile", return_value=(None, None, {}))
+            )
+            stack.enter_context(patch.object(login.os, "name", "nt"))
+            stack.enter_context(
+                patch.object(login.subprocess, "run", side_effect=fake_run)
+            )
+            if not hasattr(login.subprocess, "CREATE_NO_WINDOW"):
+                stack.enter_context(
+                    patch.object(login.subprocess, "CREATE_NO_WINDOW", 0, create=True)
+                )
+            if not hasattr(login.ctypes, "windll"):
+                fake_windll = Mock()
+
+                def fake_sysdir(buf, _size):
+                    buf.value = r"C:\Windows\System32"
+                    return len(buf.value)
+
+                fake_windll.kernel32.GetSystemDirectoryW.side_effect = fake_sysdir
+                stack.enter_context(
+                    patch.object(login.ctypes, "windll", fake_windll, create=True)
+                )
+            result = login.configure(exchange, action, launcher, str(bundle))
+        return result, calls, created_xml
+
+    def test_windows_enable_updates_owned_task_when_bundle_or_launcher_changes(self):
+        sid = "S-1-5-21-100-200-300-1001"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            root = home / ".byoh-agents" / ("a" * 64)
+            exchange = root / "exchange"
+            full_name = (
+                "org.loreport.bridge."
+                + root.name
+                + "."
+                + hashlib.sha256(sid.encode()).hexdigest()[:16]
+            )
+            old_py = str(Path(tmp) / "py311" / "pythonw.exe")
+            new_py = str(Path(tmp) / "py312" / "pythonw.exe")
+            old_bundle = Path(tmp) / "pkg-old" / "byoh-agent.pyz"
+            new_bundle = Path(tmp) / "pkg-new" / "byoh-agent.pyz"
+            old_cmd = [
+                old_py,
+                str(old_bundle),
+                "resume",
+                "--foreground",
+                "--exchange",
+                str(exchange),
+            ]
+            existing_xml = login._xml(full_name, old_cmd, sid)
+
+            # 1. Updating to a new .pyz path calls schtasks.exe /Create /F with updated XML.
+            result, calls, created_xml = self._run_windows_login(
+                tmp,
+                existing_xml=existing_xml,
+                launcher=[old_py, str(new_bundle)],
+                bundle=new_bundle,
+                sid=sid,
+            )
+            self.assertEqual(result, {"ok": True, "loginEnabled": True})
+            create_calls = [c for c in calls if "/Create" in c]
+            self.assertEqual(len(create_calls), 1)
+            self.assertIn("/F", create_calls[0])
+            self.assertIn(full_name, create_calls[0])
+            self.assertEqual(len(created_xml), 1)
+            tree = ET.fromstring(created_xml[0])
+            self.assertEqual(
+                tree.findtext(".//{*}Description"), login.MARKER + full_name
+            )
+            self.assertEqual(tree.findtext(".//{*}Principal/{*}UserId"), sid)
+            self.assertEqual(
+                tree.findtext(".//{*}Actions/{*}Exec/{*}Command"), old_py
+            )
+            expected_args = subprocess.list2cmdline(
+                [str(new_bundle), "resume", "--foreground", "--exchange", str(exchange)]
+            )
+            self.assertEqual(
+                tree.findtext(".//{*}Actions/{*}Exec/{*}Arguments"), expected_args
+            )
+            self.assertNotIn(str(old_bundle), expected_args)
+
+            # 2. Updating the Python launcher path also calls schtasks.exe /Create /F.
+            result2, calls2, created_xml2 = self._run_windows_login(
+                tmp,
+                existing_xml=existing_xml,
+                launcher=[new_py, str(old_bundle)],
+                bundle=old_bundle,
+                sid=sid,
+            )
+            self.assertEqual(result2, {"ok": True, "loginEnabled": True})
+            create_calls2 = [c for c in calls2 if "/Create" in c]
+            self.assertEqual(len(create_calls2), 1)
+            self.assertIn("/F", create_calls2[0])
+            tree2 = ET.fromstring(created_xml2[0])
+            self.assertEqual(
+                tree2.findtext(".//{*}Actions/{*}Exec/{*}Command"), new_py
+            )
+
+    def test_windows_enable_skips_recreate_when_owned_task_matches(self):
+        sid = "S-1-5-21-100-200-300-1001"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            root = home / ".byoh-agents" / ("a" * 64)
+            exchange = root / "exchange"
+            full_name = (
+                "org.loreport.bridge."
+                + root.name
+                + "."
+                + hashlib.sha256(sid.encode()).hexdigest()[:16]
+            )
+            py_exe = str(Path(tmp) / "py311" / "pythonw.exe")
+            bundle = Path(tmp) / "pkg" / "byoh-agent.pyz"
+            cmd = [
+                py_exe,
+                str(bundle),
+                "resume",
+                "--foreground",
+                "--exchange",
+                str(exchange),
+            ]
+            existing_xml = login._xml(full_name, cmd, sid)
+
+            result, calls, created_xml = self._run_windows_login(
+                tmp,
+                existing_xml=existing_xml,
+                launcher=[py_exe, str(bundle)],
+                bundle=bundle,
+                sid=sid,
+            )
+            self.assertEqual(result, {"ok": True, "loginEnabled": True})
+            self.assertTrue(any("/Query" in c for c in calls))
+            self.assertFalse(any("/Create" in c for c in calls))
+            self.assertEqual(created_xml, [])
+
+    def test_windows_enable_refuses_unowned_task_without_overwriting(self):
+        sid = "S-1-5-21-100-200-300-1001"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            root = home / ".byoh-agents" / ("a" * 64)
+            exchange = root / "exchange"
+            full_name = (
+                "org.loreport.bridge."
+                + root.name
+                + "."
+                + hashlib.sha256(sid.encode()).hexdigest()[:16]
+            )
+            py_exe = str(Path(tmp) / "py311" / "pythonw.exe")
+            bundle = Path(tmp) / "pkg-new" / "byoh-agent.pyz"
+            old_cmd = [
+                py_exe,
+                str(Path(tmp) / "pkg-old" / "byoh-agent.pyz"),
+                "resume",
+                "--foreground",
+                "--exchange",
+                str(exchange),
+            ]
+
+            wrong_desc_tree = ET.fromstring(login._xml(full_name, old_cmd, sid))
+            wrong_desc_tree.find(".//{*}Description").text = "Unrelated scheduled task"
+            wrong_desc_xml = ET.tostring(
+                wrong_desc_tree, encoding="utf-16", xml_declaration=True
+            )
+
+            wrong_sid_xml = login._xml(full_name, old_cmd, "S-1-5-21-999-888-777-500")
+
+            for label, bad_xml in (
+                ("foreign_description", wrong_desc_xml),
+                ("foreign_sid", wrong_sid_xml),
+                ("malformed_xml", b"<Task><broken"),
+            ):
+                with self.subTest(case=label):
+                    calls = []
+
+                    def fake_run(cmd, _xml_bytes=bad_xml, _calls=calls, **_kwargs):
+                        _calls.append(list(cmd))
+                        exe = Path(cmd[0]).name.lower()
+                        if exe == "whoami.exe":
+                            return subprocess.CompletedProcess(
+                                cmd,
+                                0,
+                                stdout=f'"HOST\\user","{sid}"\r\n'.encode("ascii"),
+                                stderr=b"",
+                            )
+                        if exe == "schtasks.exe" and "/Query" in cmd:
+                            return subprocess.CompletedProcess(
+                                cmd, 0, stdout=_xml_bytes, stderr=b""
+                            )
+                        raise AssertionError(f"must not modify unowned task: {cmd!r}")
+
+                    exchange.mkdir(parents=True, exist_ok=True)
+                    (root / device.PROFILE).write_text("{}", encoding="utf-8")
+                    with contextlib.ExitStack() as stack:
+                        stack.enter_context(patch.object(Path, "home", return_value=home))
+                        stack.enter_context(
+                            patch.object(
+                                device, "read_profile", return_value=(None, None, {})
+                            )
+                        )
+                        stack.enter_context(patch.object(login.os, "name", "nt"))
+                        stack.enter_context(
+                            patch.object(login.subprocess, "run", side_effect=fake_run)
+                        )
+                        if not hasattr(login.subprocess, "CREATE_NO_WINDOW"):
+                            stack.enter_context(
+                                patch.object(
+                                    login.subprocess, "CREATE_NO_WINDOW", 0, create=True
+                                )
+                            )
+                        if not hasattr(login.ctypes, "windll"):
+                            fake_windll = Mock()
+
+                            def fake_sysdir(buf, _size):
+                                buf.value = r"C:\Windows\System32"
+                                return len(buf.value)
+
+                            fake_windll.kernel32.GetSystemDirectoryW.side_effect = (
+                                fake_sysdir
+                            )
+                            stack.enter_context(
+                                patch.object(
+                                    login.ctypes, "windll", fake_windll, create=True
+                                )
+                            )
+                        with self.assertRaisesRegex(
+                            client.BridgeError, "同名任务不属于当前设备"
+                        ):
+                            login.configure(
+                                exchange, "enable", [py_exe, str(bundle)], str(bundle)
+                            )
+                    self.assertFalse(any("/Create" in c for c in calls))
 
 
 class ForgetTests(unittest.TestCase):

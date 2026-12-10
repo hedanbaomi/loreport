@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bridge import client, dsh, wake
+from bridge import client, dsh, portable, wake
 from storage import uid
 from test_bridge import FakeServer
 
@@ -389,6 +389,569 @@ class NativeProtocolTests(unittest.TestCase):
             restarted2 = wake.Listener(ex2, cfg, listener2.directory)
             restarted2.retry_previous_failures()
             self.assertEqual(restarted2.records[turn["key"]]["status"], "unknown")
+
+    def test_listen_retries_precommit_bridge_unverified_and_keeps_postcommit_unknown(
+        self,
+    ):
+        import time
+
+        current = {
+            "key": "c" * 64,
+            "target": {"room": "one", "seat": "s", "generation": 1},
+            "job": {
+                "seat": "s",
+                "channel": "ic",
+                "id": "job-unverified",
+                "step": 0,
+                "expires": time.time() + 60,
+                "event": {"channel": "ic", "knowers": "public"},
+            },
+            "context": {"snapshot": {"id": "one", "accessRevision": 2}},
+        }
+
+        class FakeACP:
+            def __init__(self, _config, _root, check=lambda: None):
+                self.check = check
+                self.sid = "acp-session"
+                self.awaiting_receipt = False
+                self.prompts = 0
+
+            def __enter__(self):
+                self.check()
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def open(self, _sid=None):
+                return ("p/one", ["p/one"])
+
+            def prompt(self, _text):
+                self.prompts += 1
+                return '{"text":"verified answer"}'
+
+        # 1. Pre-commit BridgeUnverified before ACP launch -> retries with backoff, then succeeds.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+            ex = Mock()
+            ex.session = "sess-1"
+            checked = {"count": 0}
+            acp_instances = []
+
+            def make_acp(config, root, check=lambda: None):
+                peer = FakeACP(config, root, check)
+                acp_instances.append(peer)
+                return peer
+
+            def poll(*, key=None, skip=(), target=None, require_verified=False):
+                if key is not None:
+                    checked["count"] += 1
+                    if checked["count"] == 1:
+                        raise wake.BridgeUnverified(
+                            "The bridge is refreshing authorization."
+                        )
+                    return current
+                if current["key"] in skip:
+                    raise wake.BridgeStopped("done")
+                return current
+
+            ex.poll.side_effect = poll
+            ex.reply.return_value = {"queued": True}
+            ex.receipt.return_value = {"result": "published", "eventId": 12}
+            listener = wake.Listener(ex, cfg, directory)
+            with (
+                patch.object(dsh, "ACP", side_effect=make_acp),
+                patch.object(wake, "RETRY_DELAYS", (0, 0)),
+                patch.object(wake, "POLL_INTERVAL", 0),
+            ):
+                dsh.listen(listener)
+            self.assertEqual(ex.reply.call_count, 1)
+            self.assertEqual(len(acp_instances), 2)
+            self.assertEqual(acp_instances[0].prompts, 0)
+            self.assertEqual(acp_instances[1].prompts, 1)
+            self.assertEqual(listener.records[current["key"]]["status"], "published")
+            self.assertEqual(listener.records[current["key"]]["attempts"], 2)
+            self.assertEqual(listener.last_reply["result"], "published")
+
+        # 2. Persistent pre-commit BridgeUnverified stops after bounded retries -> failed.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+            ex = Mock()
+            ex.session = "sess-1"
+
+            def always_unverified(
+                *, key=None, skip=(), target=None, require_verified=False
+            ):
+                if key is not None:
+                    raise wake.BridgeUnverified("still refreshing")
+                if current["key"] in skip:
+                    raise wake.BridgeStopped("done")
+                return current
+
+            ex.poll.side_effect = always_unverified
+            listener = wake.Listener(ex, cfg, directory)
+            with (
+                patch.object(dsh, "ACP", side_effect=FakeACP),
+                patch.object(wake, "RETRY_DELAYS", (0, 0)),
+                patch.object(wake, "POLL_INTERVAL", 0),
+            ):
+                dsh.listen(listener)
+            self.assertEqual(ex.reply.call_count, 0)
+            self.assertEqual(listener.records[current["key"]]["status"], "failed")
+            self.assertEqual(listener.records[current["key"]]["attempts"], 3)
+            self.assertEqual(listener.last_reply["result"], "failed")
+
+        # 3. Scope/audience change before retry cancels instead of re-sending.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+            ex = Mock()
+            ex.session = "sess-1"
+            poll_calls = {"top": 0}
+            changed = dict(
+                current,
+                context={"snapshot": {"id": "one", "accessRevision": 3}},
+            )
+
+            def poll_then_change(
+                *, key=None, skip=(), target=None, require_verified=False
+            ):
+                if key is not None:
+                    raise wake.BridgeUnverified("refreshing")
+                if current["key"] in skip:
+                    raise wake.BridgeStopped("done")
+                poll_calls["top"] += 1
+                return current if poll_calls["top"] == 1 else changed
+
+            ex.poll.side_effect = poll_then_change
+            listener = wake.Listener(ex, cfg, directory)
+            with (
+                patch.object(dsh, "ACP", side_effect=FakeACP),
+                patch.object(wake, "RETRY_DELAYS", (0, 0)),
+                patch.object(wake, "POLL_INTERVAL", 0),
+            ):
+                dsh.listen(listener)
+            self.assertEqual(ex.reply.call_count, 0)
+            self.assertEqual(listener.records[current["key"]]["status"], "cancelled")
+
+        # 4. Post-commit BridgeUnverified must stay unknown and never retry.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+            ex = Mock()
+            ex.session = "sess-1"
+
+            def poll_once(*, key=None, skip=(), target=None, require_verified=False):
+                if current["key"] in skip:
+                    raise wake.BridgeStopped("done")
+                return current
+
+            ex.poll.side_effect = poll_once
+            listener = wake.Listener(ex, cfg, directory)
+
+            def post_commit_unverified(_listener, _turn, *, attempts=1, state=None):
+                if state is not None:
+                    state["committed"] = True
+                raise wake.BridgeUnverified("post-commit authority lost")
+
+            with (
+                patch.object(dsh, "play", side_effect=post_commit_unverified) as play_fn,
+                patch.object(wake, "RETRY_DELAYS", (0, 0)),
+                patch.object(wake, "POLL_INTERVAL", 0),
+            ):
+                dsh.listen(listener)
+            play_fn.assert_called_once()
+            self.assertEqual(listener.records[current["key"]]["status"], "unknown")
+            self.assertEqual(listener.last_reply["result"], "unknown")
+
+    def test_listen_recovers_rotated_key_after_resume_and_blocks_unsafe_changes(self):
+        import time
+
+        def make_turn(
+            key,
+            *,
+            room="one",
+            generation=1,
+            access_revision=2,
+            channel="ic",
+            knowers="public",
+        ):
+            return {
+                "key": key,
+                "target": {"room": room, "seat": "s", "generation": generation},
+                "job": {
+                    "seat": "s",
+                    "channel": channel,
+                    "id": "job-dsh-resume",
+                    "step": 0,
+                    "expires": time.time() + 60,
+                    "event": {"channel": channel, "knowers": knowers},
+                },
+                "context": {"snapshot": {"id": room, "accessRevision": access_revision}},
+            }
+
+        # 1. Pre-commit dispatching/retrying recovers cleanly when session + key rotate with same scope.
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+            t1 = make_turn("1" * 64)
+            t2 = make_turn("2" * 64)
+            ex1 = Mock()
+            ex1.session = "s1"
+            seed = wake.Listener(ex1, cfg, directory)
+            seed.mark(t1, "dispatching", 1)
+
+            ex2 = Mock()
+            ex2.session = "s2"
+
+            def poll_t2(*, skip=(), require_verified=False):
+                if t2["key"] in skip:
+                    raise wake.BridgeStopped("done")
+                return t2
+
+            ex2.poll.side_effect = poll_t2
+            resumed = wake.Listener(ex2, cfg, directory)
+            with (
+                patch.object(dsh, "play", return_value="published") as play_fn,
+                patch.object(wake, "POLL_INTERVAL", 0),
+            ):
+                dsh.listen(resumed)
+            play_fn.assert_called_once()
+            self.assertEqual(resumed.records[t1["key"]]["status"], "superseded")
+            self.assertEqual(resumed.records[t2["key"]]["status"], "published")
+            self.assertEqual(resumed.records[t2["key"]]["attempts"], 2)
+
+        # 1b. Pre-commit dispatching crash-loop stays capped even across retry_previous_failures().
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+            dispatches = 0
+
+            def run_crash(session_name, key_char):
+                nonlocal dispatches
+                current = make_turn(key_char * 64)
+                ex = Mock()
+                ex.session = session_name
+
+                def poll_once(*, skip=(), require_verified=False):
+                    if current["key"] in skip:
+                        raise wake.BridgeStopped("done")
+                    return current
+
+                ex.poll.side_effect = poll_once
+                listener = wake.Listener(ex, cfg, directory)
+                listener.retry_previous_failures()
+
+                def crash_before_commit(*_a, **_kw):
+                    nonlocal dispatches
+                    dispatches += 1
+                    raise wake.BridgeStopped("killed")
+
+                with (
+                    patch.object(dsh, "play", side_effect=crash_before_commit),
+                    patch.object(wake, "POLL_INTERVAL", 0),
+                ):
+                    dsh.listen(listener)
+                return listener, current["key"]
+
+            for sess, ch in (("s1", "1"), ("s2", "2"), ("s3", "3")):
+                run_crash(sess, ch)
+            self.assertEqual(dispatches, 3)
+            l4, k4 = run_crash("s4", "4")
+            self.assertEqual(l4.records[k4]["status"], "failed")
+            self.assertEqual(dispatches, 3)
+            l5, k5 = run_crash("s5", "5")
+            self.assertEqual(l5.records[k5]["status"], "failed")
+            self.assertEqual(dispatches, 3)
+
+        # 2. Never recover if committed/non-webhook-delivered, same session, or scope/audience changed.
+        unsafe_cases = [
+            ("same_session", "dispatching", "s1", "s1", make_turn("1" * 64), make_turn("2" * 64)),
+            ("missing_session", "dispatching", "s1", None, make_turn("1" * 64), make_turn("2" * 64)),
+            ("room_moved", "dispatching", "s1", "s2", make_turn("1" * 64), make_turn("2" * 64, room="two", generation=2)),
+            ("access_changed", "dispatching", "s1", "s2", make_turn("1" * 64), make_turn("2" * 64, access_revision=3)),
+            (
+                "dm_audience_changed",
+                "dispatching",
+                "s1",
+                "s2",
+                make_turn("1" * 64, channel="dm/t1", knowers=["s", "owner"]),
+                make_turn("2" * 64, channel="dm/t1", knowers=["s", "owner", "kp"]),
+            ),
+            *[
+                (
+                    f"status_{status}",
+                    status,
+                    "s1",
+                    "s2",
+                    make_turn("1" * 64),
+                    make_turn("2" * 64),
+                )
+                for status in (
+                    "queued",
+                    "unknown",
+                    "published",
+                    "draft_pending",
+                    "discarded",
+                    "rejected",
+                    "cancelled",
+                    "delivered",
+                )
+            ],
+        ]
+        for label, prior_status, old_sess, new_sess, t1, t2 in unsafe_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                cfg = {"agent": "dsh", "workspace": tmp, "session": None}
+                ex1 = Mock()
+                ex1.session = old_sess
+                seed = wake.Listener(ex1, cfg, directory)
+                seed.mark(t1, prior_status, 1)
+
+                ex2 = Mock()
+                ex2.session = new_sess
+
+                def poll_once(*, skip=(), require_verified=False, current=t2):
+                    if current["key"] in skip:
+                        raise wake.BridgeStopped("done")
+                    return current
+
+                ex2.poll.side_effect = poll_once
+                resumed = wake.Listener(ex2, cfg, directory)
+                with (
+                    patch.object(dsh, "play") as play_fn,
+                    patch.object(wake, "POLL_INTERVAL", 0),
+                ):
+                    dsh.listen(resumed)
+                play_fn.assert_not_called()
+                self.assertEqual(resumed.records[t2["key"]]["status"], "cancelled")
+                self.assertEqual(resumed.records[t1["key"]]["status"], prior_status)
+
+    def test_play_queries_receipt_after_ipc_reply_timeout_for_published_and_continued(
+        self,
+    ):
+        import time
+
+        step0 = {
+            "key": "d" * 64,
+            "target": {"room": "one", "seat": "s", "generation": 1},
+            "job": {
+                "seat": "s",
+                "channel": "ic",
+                "id": "job-ipc-timeout",
+                "step": 0,
+                "expires": time.time() + 60,
+                "event": {"channel": "ic", "knowers": "public"},
+            },
+            "context": {"snapshot": {"id": "one", "accessRevision": 2}},
+        }
+        step1 = {
+            "key": "e" * 64,
+            "target": {"room": "one", "seat": "s", "generation": 1},
+            "job": {
+                "seat": "s",
+                "channel": "ic",
+                "id": "job-ipc-timeout",
+                "step": 1,
+                "expires": time.time() + 60,
+                "action_receipts": [{"index": 0, "op": "game.roll", "ok": True}],
+                "event": {"channel": "ic", "knowers": "public"},
+            },
+            "context": {"snapshot": {"id": "one", "accessRevision": 2}},
+        }
+
+        # 1. Standalone IPC wake.Exchange.reply times out -> queries wake_receipt in same ACP session -> published.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            root = Path(tmp)
+            ex_dir = root / "exchange"
+            ex_dir.mkdir()
+            (ex_dir / portable.ROUTE).write_text("{}", encoding="utf-8")
+            wake_dir = root / "wake"
+            wake_dir.mkdir()
+            calls = {"reply": 0, "receipt": 0}
+            order = []
+
+            def fake_ipc(_dir, tool, _args, *, reply_timeout=7):
+                if tool == "wake_poll":
+                    return {
+                        "session": "sess-ipc",
+                        "target": step0["target"],
+                        "uncertain": False,
+                        "turn": step0,
+                    }
+                if tool == "wake_reply":
+                    calls["reply"] += 1
+                    order.append("reply_timeout")
+                    raise portable.ExchangeDeadline(
+                        "The local Agent bridge did not respond in time."
+                    )
+                if tool == "wake_receipt":
+                    calls["receipt"] += 1
+                    res = (
+                        {"result": "queued"}
+                        if calls["receipt"] == 1
+                        else {"result": "published", "eventId": 42}
+                    )
+                    order.append("receipt:" + res["result"])
+                    return res
+                raise AssertionError(f"unexpected tool {tool}")
+
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "ipc-session"
+            peer.prompt.return_value = '{"text":"confirmed after timeout"}'
+            cls.return_value.__exit__.side_effect = lambda *_a: order.append("closed")
+            with (
+                patch.object(portable, "ipc_connection", side_effect=fake_ipc),
+                patch.object(dsh, "_wait"),
+            ):
+                exchange = wake.Exchange(ex_dir)
+                listener = wake.Listener(
+                    exchange, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+                )
+                result = dsh.play(listener, step0)
+            self.assertEqual(result, "published")
+            self.assertEqual(calls["reply"], 1)
+            self.assertEqual(calls["receipt"], 2)
+            self.assertEqual(cls.call_count, 1)
+            self.assertEqual(peer.prompt.call_count, 1)
+            self.assertEqual(
+                order,
+                ["reply_timeout", "receipt:queued", "receipt:published", "closed"],
+            )
+            self.assertIs(peer.awaiting_receipt, False)
+            self.assertEqual(listener.records[step0["key"]]["status"], "published")
+
+        # 2. IPC reply timeout on step 0 -> receipt returns continued -> step 1 runs in SAME ACP session.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            root = Path(tmp)
+            ex_dir = root / "exchange"
+            ex_dir.mkdir()
+            (ex_dir / portable.ROUTE).write_text("{}", encoding="utf-8")
+            wake_dir = root / "wake"
+            wake_dir.mkdir()
+            calls = {"reply": [], "receipt": []}
+            order = []
+            current_turn = {"value": step0}
+
+            def fake_ipc_multi(_dir, tool, args, *, reply_timeout=7):
+                if tool == "wake_poll":
+                    return {
+                        "session": "sess-ipc",
+                        "target": step0["target"],
+                        "uncertain": False,
+                        "turn": current_turn["value"],
+                    }
+                if tool == "wake_reply":
+                    calls["reply"].append(args["key"])
+                    if args["key"] == step0["key"]:
+                        current_turn["value"] = step1
+                        order.append("reply0_timeout")
+                        raise portable.ExchangeDeadline("reply timed out")
+                    order.append("reply1_ok")
+                    return {"queued": True}
+                if tool == "wake_receipt":
+                    calls["receipt"].append(args["key"])
+                    if args["key"] == step0["key"]:
+                        order.append("receipt0_continued")
+                        return {"result": "continued"}
+                    order.append("receipt1_published")
+                    return {"result": "published", "eventId": 99}
+                raise AssertionError(f"unexpected tool {tool}")
+
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "ipc-multi-session"
+            peer.prompt.side_effect = [
+                json.dumps(
+                    {
+                        "text": "rolling",
+                        "intents": [{"op": "game.roll", "data": {"expression": "1d6"}}],
+                        "continue": True,
+                    }
+                ),
+                '{"text":"final step answer"}',
+            ]
+            cls.return_value.__exit__.side_effect = lambda *_a: order.append("closed")
+            with (
+                patch.object(portable, "ipc_connection", side_effect=fake_ipc_multi),
+                patch.object(dsh, "_wait"),
+            ):
+                exchange = wake.Exchange(ex_dir)
+                listener = wake.Listener(
+                    exchange, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+                )
+                result = dsh.play(listener, step0)
+            self.assertEqual(result, "published")
+            self.assertEqual(cls.call_count, 1)
+            self.assertEqual(peer.prompt.call_count, 2)
+            self.assertEqual(calls["reply"], [step0["key"], step1["key"]])
+            self.assertEqual(calls["receipt"], [step0["key"], step1["key"]])
+            self.assertEqual(
+                order,
+                [
+                    "reply0_timeout",
+                    "receipt0_continued",
+                    "reply1_ok",
+                    "receipt1_published",
+                    "closed",
+                ],
+            )
+            self.assertIs(peer.awaiting_receipt, False)
+            self.assertEqual(listener.records[step0["key"]]["status"], "delivered")
+            self.assertEqual(listener.records[step1["key"]]["status"], "published")
+
+        # 3. IPC reply timeout with no confirmed receipt before expiry returns unknown (never double-sends).
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dsh, "ACP") as cls:
+            root = Path(tmp)
+            ex_dir = root / "exchange"
+            ex_dir.mkdir()
+            (ex_dir / portable.ROUTE).write_text("{}", encoding="utf-8")
+            wake_dir = root / "wake"
+            wake_dir.mkdir()
+            calls = {"reply": 0, "receipt": 0}
+            now_box = {"t": 100.0}
+
+            def fake_monotonic():
+                return now_box["t"]
+
+            def fake_wait(_listener, _seq, _max_wait, *, fallback=None):
+                now_box["t"] += 100.0
+
+            def fake_ipc_unconfirmed(_dir, tool, _args, *, reply_timeout=7):
+                if tool == "wake_poll":
+                    return {
+                        "session": "sess-ipc",
+                        "target": step0["target"],
+                        "uncertain": False,
+                        "turn": step0,
+                    }
+                if tool == "wake_reply":
+                    calls["reply"] += 1
+                    raise portable.ExchangeDeadline("reply timed out")
+                if tool == "wake_receipt":
+                    calls["receipt"] += 1
+                    return {"result": "queued"}
+                raise AssertionError(f"unexpected tool {tool}")
+
+            peer = cls.return_value.__enter__.return_value
+            peer.sid = "ipc-unconfirmed"
+            peer.prompt.return_value = '{"text":"uncertain"}'
+            with (
+                patch.object(portable, "ipc_connection", side_effect=fake_ipc_unconfirmed),
+                patch.object(dsh.time, "monotonic", side_effect=fake_monotonic),
+                patch.object(dsh, "_wait", side_effect=fake_wait),
+            ):
+                exchange = wake.Exchange(ex_dir)
+                listener = wake.Listener(
+                    exchange, {"agent": "dsh", "workspace": tmp, "session": None}, wake_dir
+                )
+                result = dsh.play(listener, step0)
+            self.assertEqual(result, "unknown")
+            self.assertEqual(calls["reply"], 1)
+            self.assertGreaterEqual(calls["receipt"], 1)
+            self.assertIs(peer.awaiting_receipt, True)
+            self.assertEqual(listener.records[step0["key"]]["status"], "unknown")
 
 
 class DSHBridgeTests(unittest.TestCase):

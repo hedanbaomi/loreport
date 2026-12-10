@@ -64,6 +64,21 @@ def _exchange_snapshot(adapter):
         return (), ()
 
 
+def _jobs_signature(jobs):
+    if not isinstance(jobs, list):
+        return ()
+    return tuple(
+        sorted(
+            (
+                "" if job.get("id") is None else str(job.get("id")),
+                "0" if job.get("step") is None else str(job.get("step")),
+            )
+            for job in jobs
+            if isinstance(job, dict)
+        )
+    )
+
+
 class PairingRevoked(client.BridgeError):
     pass
 
@@ -262,6 +277,7 @@ class Worker:
         self.wake_config = None
         self.connection_error = False
         self.last_report, self.next_report = None, 0
+        self._last_jobs = None
 
     def notify_state(self):
         with self.lock:
@@ -314,6 +330,7 @@ class Worker:
         self.ready = False
         self.access_revision = None
         self.route = None
+        self._last_jobs = None
         self.poll_epoch += 1
         try:
             self.resources.close()
@@ -367,6 +384,7 @@ class Worker:
     def reset_exchange(self):
         self.ready = False
         self.access_revision = None
+        self._last_jobs = None
         self.poll_epoch += 1
         self.reason = "The room's access changed. Refreshing visible context."
         if self.route is not None:
@@ -563,6 +581,8 @@ class Worker:
             prev_snap = _exchange_snapshot(adapter)
             prev_receipts = dict(adapter.receipts)
             prev_pending = set(adapter.pending_replies)
+            prev_jobs = self._last_jobs
+            cur_jobs = _jobs_signature(state.get("jobs"))
             try:
                 synced_access = state.get("view", {}).get("accessRevision")
                 if (
@@ -596,6 +616,7 @@ class Worker:
                 self.access_revision = revision
                 self.ready = True
                 self.reason = None
+                self._last_jobs = cur_jobs
                 new_snap = _exchange_snapshot(adapter)
                 changed = (
                     not prev_ready
@@ -630,6 +651,11 @@ class Worker:
                 self.reason = str(exc)
                 self.notify_state()
                 return ("backoff", None)
+            same_jobs = (
+                prev_jobs == cur_jobs
+                if prev_jobs is not None
+                else (not cur_jobs or len(prev_snap[0]) == len(cur_jobs))
+            )
             if (
                 allow_wait
                 and elapsed < POLL_INTERVAL
@@ -639,7 +665,7 @@ class Worker:
                     (
                         wait > 0
                         and state.get("cursor") == cursor
-                        and not state.get("jobs")
+                        and same_jobs
                     )
                     or (
                         wait == 0
@@ -798,7 +824,7 @@ class LocalExchange:
 
     def __init__(self, worker):
         self.worker = worker
-        self.session = None
+        self.session = getattr(worker, "wake_session", None)
 
     def poll(self, *, key=None, skip=(), target=None, require_verified=False):
         from . import wake

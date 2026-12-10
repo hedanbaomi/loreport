@@ -26,9 +26,19 @@
 - **4 席 / 8 席本机 HTTP 空闲**：进程 `8 → 4` / `16 → 8`（每席 1 进程），请求/分 `248 → 24` / `491 → 48`（每席 6 次/分，0 新建连接），RSS 中位数 `212.90 → 106.99 MiB` / `427.31 → 214.14 MiB`（约 -50%），CPU `5.078s → 0.703s` / `10.672s → 1.438s`（-86.2% / -86.5%）。
 - **1 席主动点名延迟（10 次连续 `@` 点名）**：`点名 → Webhook` P50 `1565.0 → 136.5 ms`（-91.3%）、P95 `2552.5 → 151.7 ms`（-94.1%）；`点名 → 服务端发布` P50 `3191.3 → 687.4 ms`（-78.5%）、P95 `3969.1 → 709.5 ms`（-82.1%），10/10 均在原 `ic` 频道精准产出单条回复。全部 7 项 P2 验收门禁通过。
 
+**PR #2 审查修复（2 项 P1 + 4 项 P2）**
+
+- **P1 #1 强杀后 `resume` 轮换键恢复与隔离（`bridge/wake.py`、`bridge/dsh.py`、`tests/test_wake_listener.py`、`tests/test_dsh.py`）**　新增 `Listener.prepare_turn()`，在同授权作用域（房间、席位、授权代次、`accessRevision`、频道及私聊 `knowers`）且交换会话实际轮换时，仅允许恢复 Webhook `delivered` 与未提交前 `dispatching`/`retrying`/`failed` 任务，并将旧键置为终态 `superseded`（确保旧键失效与原频道单条发布）；跨房、撤权、代次/访问版本变化、私聊受众变更、已提交终态/不确定态及 Codex `delivered` 均严格拒投，同时通过跨重启保留 `recoveries` 计数收紧崩溃循环恢复上限（`retry_previous_failures()` 跳过超限记录，`prepare_turn()` 按全部历史记录取最大 `recoveries`）。
+- **P1 #2 DSH 提交前临时未核验有界重试（`bridge/dsh.py`、`tests/test_dsh.py`）**　在 `dsh.listen()` 按 `committed` 区分提交前后错误：`committed=False` 遇到 `BridgeUnverified`/`ExchangeDeadline` 时经 `listener.fail()` 进入 `RETRY_DELAYS` 有界退避并在恢复后重新核验；`committed=True` 保持 `unknown` 不盲目重发，`BridgeStopped` 与 `InterruptedError`（`cancelled`）语义不变。
+- **P2 #3 DSH 本机 IPC 应答超时回执复核（`bridge/wake.py`、`bridge/dsh.py`、`tests/test_dsh.py`）**　`wake.Exchange` 在 `poll`/`reply`/`receipt` 统一将 `ExchangeOffline`/`FileNotFoundError` 映射为 `BridgeStopped`、将 `ExchangeDeadline` 映射为 `BridgeUnverified`；`dsh.play()` 在提交边界标记 `queued`，捕获 `(BridgeUnverified, ExchangeDeadline, TimeoutError)` 时保留 ACP 会话并有界轮询 `exchange.receipt(turn)`，确认终态回执或对 `continued` 在同一会话继续推进，避免重复推理或重复发帖。
+- **P2 #4 `_PollPool` 可中断建连、TLS 握手与发送（`bridge/client.py`、`tests/test_p2_network.py`）**　新增 `CONNECT_TIMEOUT = 10` 及非阻塞可中断的 TCP `connect_ex`（含 `wlist`/`xlist` `SO_ERROR` 与多地址回退）、`do_handshake_on_connect=False` TLS 握手与 `_send_all_interruptible`，在 `_PollPool`/`_api_pool`/`_one_shot_request` 生效；通过 `wake_r` 可在 `<500ms` 中断，由所属线程关闭套接字以消除 `ResourceWarning`，保持 `arm_poll()` 语义不变。
+- **P2 #5 旧服务端忽略 `wait` 时的未完成任务退避（`bridge/portable.py`、`tests/test_p2_consolidation.py`）**　新增 `_jobs_signature()` 与 `Worker._last_jobs`（于 `detach()`/`reset_exchange()` 重置），当游标、待办任务集合与本机状态均无变化时走可中断 `sleep_fallback`，收到本地 `reply` 经 `nudge()` 立即唤醒。
+- **P2 #6 Windows 已归属登录任务原地更新（`bridge/login.py`、`tests/test_device.py`）**　`login enable` 先核验任务 `Description` 与 `Principal/UserId` 归属，再比对单个 `<Exec>` 的 `<Command>` 与 `<Arguments>`；命令变化时通过 `schtasks.exe /Create /F` 原地更新，完全一致时跳过重建，遇到非归属或畸形任务报 `BridgeError` 拒绝覆写。
+- **修复后复验**　全量 Python 回归（`unittest discover -s tests` 启用 `-W default`）运行 **395 项，389 通过，6 跳过，0 失败，0 `ResourceWarning`**；Node QQ 宿主 `integrations/deepseek_qq/host.test.mjs` **19/19 通过**；真实 Chrome 验收 `tests/hosts_browser.py` 与 `tests/lobby_agents_browser.py` **通过**；`server.agent_download()` `.pyz` 产物 CRC 正常且 **15/15 磁盘源码逐字节一致**（共 17 项）；全部 10 个变更 Python 文件通过 `ruff check`（新增/修改代码 0 告警）、`py_compile` 与 `git diff --check`。
+
 **当前状态与剩余实机检查**
 
-- P2 已提交至本地 `main`，尚未推送或部署。仍待在对应真实环境完成手工验收：真人浏览器冷启动 `@` 点名联动独立 DSH、真实远程公网 HTTPS 域名链路，以及 macOS/Linux 实机宿主检查。
+- 上述 P0–P2 及 PR #2 审查修复已推送至远端分支 `feat/issue-1-independent-agent-bridge` 并关联 [PR #2](https://github.com/hedanbaomi/loreport/pull/2)（尚未合并至 `main` 或部署）。仍待在对应真实环境完成手工验收：真人浏览器冷启动 `@` 点名联动独立 DSH、真实远程公网 HTTPS 域名链路，以及 macOS/Linux 实机宿主检查。
 
 ### [Issue #1](https://github.com/hedanbaomi/loreport/issues/1) · P1 设备恢复、三端大厅与第二宿主
 

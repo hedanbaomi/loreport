@@ -192,6 +192,7 @@ class P2UnitTests(unittest.TestCase):
         worker = self._make_worker()
         local = portable.LocalExchange(worker)
         self.assertTrue(local.native_wake)
+        self.assertEqual(local.session, worker.wake_session)
         seq = local.current_seq()
         stop_ev = threading.Event()
 
@@ -257,6 +258,124 @@ class P2UnitTests(unittest.TestCase):
         self.assertEqual(outcome, "sleep_fallback")
         self.assertIsNotNone(delay)
         self.assertGreater(delay, 1.0)
+
+    def test_old_server_ignoring_wait_with_pending_job_sleeps_and_wakes_on_reply(self):
+        job = {"id": "job-think", "seat": "seat-1", "channel": "ic", "text": "hello"}
+
+        class OldPendingServer:
+            base = "http://127.0.0.1:1"
+            origin = ("http", "127.0.0.1", 1, "")
+            identity = None
+            lease = "lease-1"
+
+            def __init__(self, target):
+                self._target = target
+                self.waits = []
+                self.jobs = [job]
+                self.cursor = 5
+                self.replies = []
+
+            def agent_target(self, _token):
+                return {
+                    "agentId": "ag-1",
+                    "owner": "owner-1",
+                    "persona": "Harbor",
+                    "generation": 1,
+                    "target": dict(self._target),
+                }
+
+            def action(self, op, data, identifier, job_id=None, *, timeout=30):
+                self.replies.append((op, data, identifier, job_id))
+                return {"eventId": 42}
+
+            def state(self, since=None, *, wait=0, lease=None):
+                self.waits.append(wait)
+                return {
+                    "cursor": self.cursor,
+                    "view": {
+                        "id": "room-1",
+                        "accessRevision": 0,
+                        "me": {"id": "seat-1", "admin": "owner-1"},
+                        "events": [],
+                        "eventsComplete": False,
+                    },
+                    "jobs": list(self.jobs),
+                    "control": [],
+                }
+
+        worker = self._make_worker()
+        srv = OldPendingServer(worker.target)
+        worker.server = srv
+        mem = client.Memory(self.root / "mem-think")
+        mem.root.mkdir()
+        mem.initialize(worker.target)
+        client.atomic_json(mem.root / "sync.json", {"cursor": 5, "completed": []})
+        adapter = client.FileAdapter(self.root / "room-think", strict_access=True)
+        adapter.access_revision = 0
+        adapter.bind(mem.manifest())
+        worker.route = (mem, adapter)
+        worker.ready = False
+        worker.access_revision = 0
+        worker.needs_refresh = False
+
+        # Initial step publishes the pending job (no .response.json yet).
+        outcome, _ = worker.step(allow_wait=False)
+        self.assertEqual(outcome, "ok")
+        active = client.load_json(adapter.root / "active.json")["active"]
+        self.assertEqual(len(active), 1)
+        key = active[0]
+
+        # While the model is thinking, an old server ignoring wait=20 returns the
+        # same cursor + pending job immediately -> must pace via sleep_fallback.
+        srv.waits.clear()
+        for _ in range(5):
+            outcome, delay = worker.step(allow_wait=True)
+            self.assertEqual(outcome, "sleep_fallback")
+            self.assertIsNotNone(delay)
+            self.assertGreater(delay, 1.0)
+        self.assertEqual(srv.waits, [portable.LONG_POLL_WAIT] * 5)
+
+        # Adding a new job while the first is still thinking must NOT sleep_fallback.
+        job2 = {"id": "job-second", "seat": "seat-1", "channel": "ic", "text": "next"}
+        srv.jobs = [job, job2]
+        outcome, delay = worker.step(allow_wait=True)
+        self.assertEqual((outcome, delay), ("ok", None))
+        # Once both jobs are published and unchanged, subsequent polls pace again.
+        outcome, delay = worker.step(allow_wait=True)
+        self.assertEqual(outcome, "sleep_fallback")
+        self.assertGreater(delay, 1.0)
+
+        # Calling reply -> nudge() wakes _wait_interruptible immediately (zero 2s lag)
+        # and the next step submits the reply with wait=0.
+        srv.jobs = [job]
+        worker.step(allow_wait=False)
+        outcome, delay = worker.step(allow_wait=True)
+        self.assertEqual(outcome, "sleep_fallback")
+
+        control = device.Control(worker)
+        woke = threading.Event()
+
+        def sleeper():
+            portable._wait_interruptible(worker, control, delay)
+            woke.set()
+
+        t = threading.Thread(target=sleeper, daemon=True)
+        t.start()
+        time.sleep(0.05)
+        t0 = time.monotonic()
+        queued = worker.tool("reply", {"key": key, "text": "Done thinking!"})
+        self.assertEqual(queued, {"queued": True})
+        self.assertTrue(woke.wait(timeout=0.5))
+        self.assertLess(time.monotonic() - t0, 0.5)
+        t.join(timeout=1.0)
+
+        srv.waits.clear()
+        outcome, _ = worker.step(allow_wait=True)
+        self.assertEqual(srv.waits, [0])
+        self.assertEqual(outcome, "ok")
+        self.assertEqual(len(srv.replies), 1)
+        self.assertEqual(srv.replies[0][0], "bridge.reply")
+        self.assertEqual(adapter.receipts[key], {"result": "published", "eventId": 42})
 
     def test_rejected_corrupt_and_stray_response_files_do_not_busy_spin(self):
         job = {"id": "job-1", "seat": "seat-1", "channel": "ic", "text": "hi"}
@@ -782,6 +901,254 @@ class P2LiveConsolidationTests(unittest.TestCase):
             timeout=3.0,
         )
         self.assertIsNone(proc.poll())
+
+    def _drain_posts(self):
+        while True:
+            try:
+                self.posts.get_nowait()
+            except queue.Empty:
+                return
+
+    def _spawn_resume(self, exchange):
+        proc = subprocess.Popen(
+            [*self.command, "resume", "--foreground", "--exchange", str(exchange)],
+            cwd=self.root,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+        )
+        self.addCleanup(self._kill, proc)
+        proc.stdin.close()
+        report = self._read_json_line(proc)
+        self.assertTrue(report.get("ok"), report)
+        return proc, report
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_kill_before_reply_and_resume_recovers_pending_mention_once(self):
+        self._drain_posts()
+        _, _, seat, proc, report = self._spawn_portable(
+            "Phoenix", mode="secure", extra=self.wake_flags
+        )
+        exchange = Path(report["exchange"])
+        self.addCleanup(self._cli, "forget", "--exchange", str(exchange), check=False)
+        self.assertEqual(report["status"], "ready")
+        self.assertTrue(report["wake"]["enabled"])
+
+        # Send human @ mention and wait for webhook to receive key1 + record delivered.
+        self.owner.action(
+            self.room_a,
+            "chat.send",
+            {"channel": "ic", "text": "Hello @Phoenix please answer"},
+        )
+        payload1, idem1 = self.posts.get(timeout=5.0)
+        key1 = payload1["key"]
+        self.assertEqual(idem1, key1)
+        self.assertEqual(payload1["target"], {"room": self.room_a, "seat": seat})
+        jobs_file = wake.state_path(exchange) / "jobs.json"
+        self._eventually(
+            lambda: (client.load_json(jobs_file, {}).get(key1) or {}).get("status")
+            == "delivered",
+            timeout=5.0,
+        )
+
+        # Do NOT reply yet; hard-kill the bridge process and run resume.
+        proc.kill()
+        proc.wait(timeout=8)
+
+        resumed, resumed_report = self._spawn_resume(exchange)
+        self.assertEqual(resumed_report["status"], "ready")
+        self.assertTrue(resumed_report["wake"]["enabled"])
+
+        # Old key1 must now be invalid (next-turn --key key1 returns waiting).
+        stale_turn = self._cli(
+            "next-turn", "--exchange", str(exchange), "--key", key1
+        )
+        self.assertTrue(stale_turn.get("waiting"))
+        self.assertNotIn("key", stale_turn)
+
+        # Webhook must receive a fresh notification with a new key2 != key1.
+        payload2, idem2 = self.posts.get(timeout=8.0)
+        key2 = payload2["key"]
+        self.assertNotEqual(key2, key1)
+        self.assertEqual(idem2, key2)
+        self.assertEqual(payload2["target"], {"room": self.room_a, "seat": seat})
+
+        fresh_turn = self._cli(
+            "next-turn", "--exchange", str(exchange), "--key", key2
+        )
+        self.assertEqual(fresh_turn.get("key"), key2)
+
+        # Replying with key2 publishes exactly 1 event in the original channel.
+        queued = self._cli(
+            "reply",
+            "--exchange",
+            str(exchange),
+            stdin=json.dumps({"key": key2, "text": "Recovered single answer"}),
+        )
+        self.assertEqual(queued, {"queued": True})
+        self._eventually(
+            lambda: any(
+                e.get("text") == "Recovered single answer"
+                for e in self.owner.api(f"/api/rooms/{self.room_a}")["events"]
+            ),
+            timeout=5.0,
+        )
+        time.sleep(0.4)
+        seat_events = [
+            e
+            for e in self.owner.api(f"/api/rooms/{self.room_a}")["events"]
+            if e.get("seat") == seat and e.get("channel") == "ic"
+        ]
+        self.assertEqual(len(seat_events), 1)
+        self.assertEqual(seat_events[0]["text"], "Recovered single answer")
+        self.assertTrue(self.posts.empty())
+
+        self._cli("stop", "--exchange", str(exchange))
+        resumed.wait(timeout=5)
+        self._cli("forget", "--exchange", str(exchange))
+
+    @unittest.skipUnless(sys.platform == "win32", "native Windows DPAPI integration")
+    def test_kill_and_resume_no_stale_redelivery_after_room_move_or_revocation(self):
+        # 1. Room moved before resume (and even moved back with bumped generation).
+        self._drain_posts()
+        _, api, _, proc, report = self._spawn_portable(
+            "Nomad", mode="secure", extra=self.wake_flags
+        )
+        exchange = Path(report["exchange"])
+        self.addCleanup(self._cli, "forget", "--exchange", str(exchange), check=False)
+        initial_gen = report["target"]["generation"]
+
+        self.owner.action(
+            self.room_a, "chat.send", {"channel": "ic", "text": "Ping @Nomad"}
+        )
+        payload1, _ = self.posts.get(timeout=5.0)
+        key1 = payload1["key"]
+        jobs_file = wake.state_path(exchange) / "jobs.json"
+        self._eventually(
+            lambda: (client.load_json(jobs_file, {}).get(key1) or {}).get("status")
+            == "delivered",
+            timeout=5.0,
+        )
+        proc.kill()
+        proc.wait(timeout=8)
+
+        # Move agent to room_b before resume.
+        self.owner.api(api + "/room", {"room": self.room_b})
+        resumed, resumed_report = self._spawn_resume(exchange)
+        self.assertEqual(resumed_report["status"], "ready")
+        self.assertEqual(resumed_report["target"]["room"], self.room_b)
+        self.assertTrue(
+            self._cli("next-turn", "--exchange", str(exchange), "--key", key1).get(
+                "waiting"
+            )
+        )
+        time.sleep(0.8)
+        self.assertTrue(self.posts.empty())
+
+        # Moving back to room_a increments generation -> scope changed -> still no re-delivery.
+        self.owner.api(api + "/room", {"room": self.room_a})
+        self._eventually(
+            lambda: (
+                (st := portable.exchange_tool(exchange, "status", {})).get("status")
+                == "ready"
+                and (st.get("target") or {}).get("room") == self.room_a
+                and (st.get("target") or {}).get("generation", -1) > initial_gen
+            ),
+            timeout=5.0,
+        )
+        time.sleep(0.8)
+        self.assertTrue(self.posts.empty())
+
+        self._cli("stop", "--exchange", str(exchange))
+        resumed.wait(timeout=5)
+        self._cli("forget", "--exchange", str(exchange))
+
+        # 2. Device disconnected/revoked BEFORE resume -> resume fails & no re-delivery.
+        self._drain_posts()
+        _, api2, _, proc2, report2 = self._spawn_portable(
+            "RevokedBefore", mode="secure", extra=self.wake_flags
+        )
+        exchange2 = Path(report2["exchange"])
+        self.addCleanup(self._cli, "forget", "--exchange", str(exchange2), check=False)
+
+        self.owner.action(
+            self.room_a, "chat.send", {"channel": "ic", "text": "Ping @RevokedBefore"}
+        )
+        payload_b, _ = self.posts.get(timeout=5.0)
+        key_b = payload_b["key"]
+        jobs_file2 = wake.state_path(exchange2) / "jobs.json"
+        self._eventually(
+            lambda: (client.load_json(jobs_file2, {}).get(key_b) or {}).get("status")
+            == "delivered",
+            timeout=5.0,
+        )
+        proc2.kill()
+        proc2.wait(timeout=8)
+
+        self.owner.api(api2 + "/disconnect", {})
+        failed_resume = self._cli(
+            "resume", "--foreground", "--exchange", str(exchange2), check=False
+        )
+        self.assertNotEqual(failed_resume.returncode, 0)
+        self.assertFalse((exchange2.parent / device.PROFILE).exists())
+        time.sleep(0.5)
+        self.assertTrue(self.posts.empty())
+
+        # 3. Device disconnected/revoked AFTER resume -> exits promptly, key2 cannot publish.
+        self._drain_posts()
+        _, api3, seat3, proc3, report3 = self._spawn_portable(
+            "RevokedAfter", mode="secure", extra=self.wake_flags
+        )
+        exchange3 = Path(report3["exchange"])
+        self.addCleanup(self._cli, "forget", "--exchange", str(exchange3), check=False)
+
+        self.owner.action(
+            self.room_a, "chat.send", {"channel": "ic", "text": "Ping @RevokedAfter"}
+        )
+        payload_c, _ = self.posts.get(timeout=5.0)
+        key_c1 = payload_c["key"]
+        jobs_file3 = wake.state_path(exchange3) / "jobs.json"
+        self._eventually(
+            lambda: (client.load_json(jobs_file3, {}).get(key_c1) or {}).get("status")
+            == "delivered",
+            timeout=5.0,
+        )
+        proc3.kill()
+        proc3.wait(timeout=8)
+
+        resumed3, resumed_report3 = self._spawn_resume(exchange3)
+        self.assertEqual(resumed_report3["status"], "ready")
+        payload_c2, _ = self.posts.get(timeout=8.0)
+        key_c2 = payload_c2["key"]
+        self.assertNotEqual(key_c2, key_c1)
+
+        self.owner.api(api3 + "/disconnect", {})
+        resumed3.wait(timeout=8)
+        self.assertFalse((exchange3.parent / device.PROFILE).exists())
+        bad_reply = self._cli(
+            "reply",
+            "--exchange",
+            str(exchange3),
+            stdin=json.dumps({"key": key_c2, "text": "Must not publish"}),
+            check=False,
+        )
+        self.assertNotEqual(bad_reply.returncode, 0)
+        seat3_events = [
+            e
+            for e in self.owner.api(f"/api/rooms/{self.room_a}")["events"]
+            if e.get("seat") == seat3
+        ]
+        self.assertEqual(seat3_events, [])
+        self.assertNotEqual(
+            self._cli(
+                "resume", "--foreground", "--exchange", str(exchange3), check=False
+            ).returncode,
+            0,
+        )
+        self.assertTrue(self.posts.empty())
 
 
 if __name__ == "__main__":

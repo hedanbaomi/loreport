@@ -641,7 +641,7 @@ def _wait(listener, seq, max_wait, *, fallback=None):
 
 
 def play(listener, turn, *, attempts=1, state=None):
-    from . import wake
+    from . import portable, wake
 
     exchange = listener.exchange
     material = transport._prompt(turn)
@@ -700,8 +700,15 @@ def play(listener, turn, *, attempts=1, state=None):
                 peer.awaiting_receipt = True
                 if state is not None:
                     state["committed"] = True
-                exchange.reply(turn, answer)
                 listener.mark(turn, "queued", step_attempts)
+                try:
+                    exchange.reply(turn, answer)
+                except (
+                    wake.BridgeUnverified,
+                    portable.ExchangeDeadline,
+                    TimeoutError,
+                ):
+                    pass
                 listener.publish("queued", attempts=step_attempts)
                 # A lost transport response can take more than one HTTP timeout.
                 # Keep the same session while the lease and task remain valid.
@@ -709,10 +716,15 @@ def play(listener, turn, *, attempts=1, state=None):
                 while True:
                     seq = _state_seq(listener)
                     if listener.stopped() or time.monotonic() >= until:
+                        listener.mark(turn, "unknown", step_attempts)
                         return "unknown"
                     try:
                         receipt = exchange.receipt(turn)
-                    except (wake.BridgeUnverified, TimeoutError):
+                    except (
+                        wake.BridgeUnverified,
+                        portable.ExchangeDeadline,
+                        TimeoutError,
+                    ):
                         _wait(
                             listener,
                             seq,
@@ -726,7 +738,11 @@ def play(listener, turn, *, attempts=1, state=None):
                         # must abort the transport, never acknowledge completion.
                         try:
                             following = exchange.poll(require_verified=True)
-                        except wake.BridgeUnverified:
+                        except (
+                            wake.BridgeUnverified,
+                            portable.ExchangeDeadline,
+                            TimeoutError,
+                        ):
                             _wait(
                                 listener,
                                 seq,
@@ -759,6 +775,7 @@ def play(listener, turn, *, attempts=1, state=None):
                             state["attempts"] = step_attempts
                         listener.mark(turn, "dispatching", step_attempts)
                         material = transport._prompt(turn)
+                        peer.awaiting_receipt = False
                         peer.check = check
                         break
                     if result != "queued":
@@ -766,6 +783,7 @@ def play(listener, turn, *, attempts=1, state=None):
                             type(receipt.get("eventId")) is not int
                             or receipt["eventId"] <= 0
                         ):
+                            listener.mark(turn, "unknown", step_attempts)
                             return "unknown"
                         peer.awaiting_receipt = result not in (
                             "published",
@@ -797,7 +815,7 @@ def play(listener, turn, *, attempts=1, state=None):
 
 def listen(listener):
     """Keep one ACP runtime for a job's steps, until the server acknowledges it."""
-    from . import wake
+    from . import portable, wake
 
     while not listener.stopped():
         seq = _state_seq(listener)
@@ -813,28 +831,17 @@ def listen(listener):
             turn = listener.exchange.poll(skip=skip, require_verified=True)
             if turn is not None:
                 acted = True
-                key = turn["key"]
-                old = listener.records.get(key)
-                if (old is not None and old["scope"] != wake.scope(turn)) or any(
-                    k != key and r["job"] == wake.job_identity(turn)
-                    for k, r in listener.records.items()
-                ):
-                    listener.mark(turn, "cancelled", old["attempts"] if old else 0)
+                prepared = listener.prepare_turn(turn, set_last_reply=True)
+                if prepared is None:
                     continue
-                attempts = (old["attempts"] if old else 0) + 1
-                if attempts > len(wake.RETRY_DELAYS) + 1:
-                    listener.last_reply = {
-                        "result": "failed",
-                        "at": int(time.time() * 1000),
-                    }
-                    listener.mark(turn, "failed", attempts - 1)
-                    listener.publish(
-                        "failed",
-                        attempts=attempts - 1,
-                        reason="Wake retry limit reached.",
-                    )
-                    continue
-                listener.mark(turn, "dispatching", attempts)
+                attempts, recoveries, superseded = prepared
+                listener.mark(
+                    turn,
+                    "dispatching",
+                    attempts,
+                    supersede=superseded,
+                    recoveries=recoveries,
+                )
                 listener.publish("dispatching", attempts=attempts)
                 state = {"turn": turn, "committed": False, "attempts": attempts}
                 reason = None
@@ -844,7 +851,7 @@ def listen(listener):
                     raise
                 except InterruptedError:
                     result = "cancelled"
-                except Error as exc:
+                except (Error, wake.BridgeUnverified, portable.ExchangeDeadline) as exc:
                     if not state["committed"]:
                         failed_attempts = state["attempts"]
                         listener.last_reply = {
@@ -853,7 +860,11 @@ def listen(listener):
                             else "failed",
                             "at": int(time.time() * 1000),
                         }
-                        listener.fail(state["turn"], failed_attempts, str(exc))
+                        listener.fail(
+                            state["turn"],
+                            failed_attempts,
+                            str(exc) or "等待桥接重新确认授权。",
+                        )
                         continue
                     result, reason = "unknown", "未取得可验证的 DSH 回帖回执。"
                 except (

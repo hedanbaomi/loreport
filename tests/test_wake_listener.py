@@ -21,20 +21,39 @@ from server import make_server
 from storage import uid
 
 
-def turn(key, *, reason="mention", actor="human", channel="ic", expiry=None):
-    return {
+def turn(
+    key,
+    *,
+    job_id=None,
+    step=0,
+    reason="mention",
+    actor="human",
+    channel="ic",
+    expiry=None,
+    target=None,
+    access_revision=0,
+    knowers=None,
+):
+    event = {"channel": channel}
+    if knowers is not None:
+        event["knowers"] = knowers
+    value = {
         "key": key,
         "job": {
-            "id": key,
-            "step": 0,
+            "id": key if job_id is None else job_id,
+            "step": step,
             "seat": "guest",
             "expires": time.time() + 60 if expiry is None else expiry,
             "wakeReason": reason,
             "wakeBy": actor,
             "channel": channel,
+            "event": event,
         },
-        "context": {"snapshot": {"id": "room", "accessRevision": 0}},
+        "context": {"snapshot": {"id": "room", "accessRevision": access_revision}},
     }
+    if target is not None:
+        value["target"] = target
+    return value
 
 
 class WakeSelectionTests(unittest.TestCase):
@@ -675,6 +694,421 @@ class WakeSelectionTests(unittest.TestCase):
             ):
                 self.assertEqual(wake.stop(exchange), stopped)
 
+    def test_scope_includes_channel_and_dm_audience_knowers(self):
+        target = {"room": "room", "seat": "guest", "generation": 1}
+        ic = turn("a" * 64, job_id="job-scope", target=target, channel="ic")
+        ooc = turn("a" * 64, job_id="job-scope", target=target, channel="ooc")
+        dm1 = turn(
+            "a" * 64,
+            job_id="job-scope",
+            target=target,
+            channel="dm/t1",
+            knowers=["guest", "owner"],
+        )
+        dm1_reordered = turn(
+            "a" * 64,
+            job_id="job-scope",
+            target=target,
+            channel="dm/t1",
+            knowers=["owner", "guest"],
+        )
+        dm1_wider = turn(
+            "a" * 64,
+            job_id="job-scope",
+            target=target,
+            channel="dm/t1",
+            knowers=["guest", "owner", "kp"],
+        )
+        dm2 = turn(
+            "a" * 64,
+            job_id="job-scope",
+            target=target,
+            channel="dm/t2",
+            knowers=["guest", "owner"],
+        )
+        self.assertEqual(wake.scope(dm1), wake.scope(dm1_reordered))
+        self.assertEqual(
+            len(
+                {
+                    wake.scope(ic),
+                    wake.scope(ooc),
+                    wake.scope(dm1),
+                    wake.scope(dm1_wider),
+                    wake.scope(dm2),
+                }
+            ),
+            5,
+        )
+
+    def test_resume_key_rotation_recovers_webhook_and_bounds_crash_loops(self):
+        target = {"room": "room", "seat": "guest", "generation": 1}
+
+        class SessionExchange:
+            def __init__(self, session, pending):
+                self.session = session
+                self.pending = pending
+
+            def poll(self, *, key=None, skip=(), target=None):
+                selected = self.pending
+                if selected["key"] in skip:
+                    return None
+                if key is not None and selected["key"] != key:
+                    return None
+                return selected
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(wake, "RETRY_DELAYS", (0, 0)),
+            patch.object(wake_transports, "dispatch", return_value=None) as dispatch,
+        ):
+            path = Path(directory)
+            config = {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+            # Deliver on session s1 with k1, then simulate kill + resume across s2..s5.
+            k1 = "1" * 64
+            t1 = turn(k1, job_id="job-resume", target=target)
+            l1 = wake.Listener(SessionExchange("s1", t1), config, path)
+            l1.begin()
+            l1.inflight.thread.join(3)
+            l1.finish()
+            self.assertEqual(l1.records[k1]["status"], "delivered")
+            self.assertEqual(l1.records[k1]["session"], "s1")
+
+            # Crash-loop recoveries are bounded to len(RETRY_DELAYS) + 1 = 3.
+            keys = [k1]
+            for idx, ch in enumerate(("2", "3", "4"), start=1):
+                key = ch * 64
+                keys.append(key)
+                current = turn(key, job_id="job-resume", target=target)
+                listener = wake.Listener(
+                    SessionExchange(f"s{idx + 1}", current), config, path
+                )
+                listener.begin()
+                self.assertIsNotNone(listener.inflight)
+                listener.inflight.thread.join(3)
+                listener.finish()
+                self.assertEqual(listener.records[keys[-2]]["status"], "superseded")
+                self.assertEqual(listener.records[key]["status"], "delivered")
+                self.assertEqual(listener.records[key]["recoveries"], idx)
+            self.assertEqual(dispatch.call_count, 4)
+
+            # 4th recovery exceeds the cap and fails without dispatching again.
+            k5 = "5" * 64
+            t5 = turn(k5, job_id="job-resume", target=target)
+            l5 = wake.Listener(SessionExchange("s5", t5), config, path)
+            l5.begin()
+            self.assertIsNone(l5.inflight)
+            self.assertEqual(l5.records[keys[-1]]["status"], "superseded")
+            self.assertEqual(l5.records[k5]["status"], "failed")
+            self.assertEqual(dispatch.call_count, 4)
+
+            # Subsequent resume startup calling retry_previous_failures() must stay capped.
+            k6 = "6" * 64
+            t6 = turn(k6, job_id="job-resume", target=target)
+            l6 = wake.Listener(SessionExchange("s6", t6), config, path)
+            l6.retry_previous_failures()
+            self.assertEqual(l6.records[k5]["status"], "failed")
+            l6.begin()
+            self.assertIsNone(l6.inflight)
+            self.assertEqual(l6.records[k6]["status"], "failed")
+            self.assertEqual(dispatch.call_count, 4)
+
+            # Superseded keys are permanently skipped in begin().
+            l_old = wake.Listener(SessionExchange("s6", t1), config, path)
+            l_old.begin()
+            self.assertIsNone(l_old.inflight)
+            self.assertEqual(dispatch.call_count, 4)
+
+        # Normal 3-attempt delivery failure (recoveries=0) still retries after retry_previous_failures() on both same-session restart and resume.
+        for label, next_session, next_key in (
+            ("same_session_restart", "s1", "1" * 64),
+            ("resume_rotated_key", "s2", "2" * 64),
+        ):
+            with (
+                self.subTest(restart=label),
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(wake, "RETRY_DELAYS", (0, 0)),
+                patch.object(
+                    wake_transports,
+                    "dispatch",
+                    side_effect=[
+                        wake_transports.WakeTransportError("down 1"),
+                        wake_transports.WakeTransportError("down 2"),
+                        wake_transports.WakeTransportError("down 3"),
+                        None,
+                    ],
+                ) as dispatch,
+            ):
+                path = Path(directory)
+                config = {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+                t1 = turn("1" * 64, job_id="job-normal-fail", target=target)
+                l1 = wake.Listener(SessionExchange("s1", t1), config, path)
+                for _ in range(3):
+                    l1.begin()
+                    l1.inflight.thread.join(3)
+                    l1.finish()
+                self.assertEqual(l1.records[t1["key"]]["status"], "failed")
+                self.assertEqual(l1.records[t1["key"]]["recoveries"], 0)
+                t_next = turn(next_key, job_id="job-normal-fail", target=target)
+                restarted = wake.Listener(
+                    SessionExchange(next_session, t_next), config, path
+                )
+                restarted.retry_previous_failures()
+                restarted.begin()
+                self.assertIsNotNone(restarted.inflight)
+                restarted.inflight.thread.join(3)
+                restarted.finish()
+                self.assertEqual(restarted.records[next_key]["status"], "delivered")
+                self.assertEqual(dispatch.call_count, 4)
+
+        # In-session retry of a recovered key must not self-cancel against the superseded key.
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(wake, "RETRY_DELAYS", (0, 0)),
+            patch.object(
+                wake_transports,
+                "dispatch",
+                side_effect=[
+                    None,
+                    wake_transports.WakeTransportError("temporary 503"),
+                    None,
+                ],
+            ) as dispatch,
+        ):
+            path = Path(directory)
+            config = {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+            t1 = turn("1" * 64, job_id="job-in-session-retry", target=target)
+            l1 = wake.Listener(SessionExchange("s1", t1), config, path)
+            l1.begin()
+            l1.inflight.thread.join(3)
+            l1.finish()
+            t2 = turn("2" * 64, job_id="job-in-session-retry", target=target)
+            l2 = wake.Listener(SessionExchange("s2", t2), config, path)
+            l2.begin()
+            l2.inflight.thread.join(3)
+            l2.finish()
+            self.assertEqual(l2.records[t2["key"]]["status"], "retrying")
+            l2.begin()
+            l2.inflight.thread.join(3)
+            l2.finish()
+            self.assertEqual(l2.records[t2["key"]]["status"], "delivered")
+            self.assertEqual(dispatch.call_count, 3)
+
+    def test_key_rotation_refuses_recovery_on_scope_session_or_committed_status(self):
+        target = {"room": "room", "seat": "guest", "generation": 1}
+
+        class SessionExchange:
+            def __init__(self, session, pending):
+                self.session = session
+                self.pending = pending
+
+            def poll(self, *, key=None, skip=(), target=None):
+                selected = self.pending
+                if selected["key"] in skip:
+                    return None
+                if key is not None and selected["key"] != key:
+                    return None
+                return selected
+
+            def reply(self, _pending, _response):
+                return {"queued": True}
+
+        cases = [
+            (
+                "same_session",
+                "webhook",
+                "delivered",
+                "s1",
+                "s1",
+                turn("2" * 64, job_id="job-guard", target=target),
+            ),
+            (
+                "missing_current_session",
+                "webhook",
+                "delivered",
+                "s1",
+                None,
+                turn("2" * 64, job_id="job-guard", target=target),
+            ),
+            (
+                "room_moved",
+                "webhook",
+                "delivered",
+                "s1",
+                "s2",
+                turn(
+                    "2" * 64,
+                    job_id="job-guard",
+                    target={"room": "room-2", "seat": "guest", "generation": 2},
+                ),
+            ),
+            (
+                "generation_changed",
+                "webhook",
+                "delivered",
+                "s1",
+                "s2",
+                turn(
+                    "2" * 64,
+                    job_id="job-guard",
+                    target={"room": "room", "seat": "guest", "generation": 2},
+                ),
+            ),
+            (
+                "access_revision_changed",
+                "webhook",
+                "delivered",
+                "s1",
+                "s2",
+                turn("2" * 64, job_id="job-guard", target=target, access_revision=1),
+            ),
+            (
+                "channel_changed",
+                "webhook",
+                "delivered",
+                "s1",
+                "s2",
+                turn(
+                    "2" * 64,
+                    job_id="job-guard",
+                    target=target,
+                    channel="dm/t1",
+                    knowers=["guest", "owner"],
+                ),
+            ),
+            (
+                "codex_already_delivered",
+                "codex",
+                "delivered",
+                "s1",
+                "s2",
+                turn("2" * 64, job_id="job-guard", target=target),
+            ),
+            *[
+                (
+                    f"committed_{status}",
+                    "webhook",
+                    status,
+                    "s1",
+                    "s2",
+                    turn("2" * 64, job_id="job-guard", target=target),
+                )
+                for status in (
+                    "queued",
+                    "unknown",
+                    "published",
+                    "draft_pending",
+                    "discarded",
+                    "rejected",
+                    "cancelled",
+                )
+            ],
+        ]
+        for label, agent, prior_status, old_sess, new_sess, t2 in cases:
+            with (
+                self.subTest(case=label),
+                tempfile.TemporaryDirectory() as directory,
+                patch.object(wake_transports, "dispatch") as dispatch,
+            ):
+                path = Path(directory)
+                t1 = turn("1" * 64, job_id="job-guard", target=target)
+                cfg = (
+                    {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+                    if agent == "webhook"
+                    else {"agent": "codex"}
+                )
+                seed = wake.Listener(SessionExchange(old_sess, t1), cfg, path)
+                seed.mark(t1, prior_status, 1)
+                resumed = wake.Listener(SessionExchange(new_sess, t2), cfg, path)
+                resumed.begin()
+                self.assertIsNone(resumed.inflight)
+                dispatch.assert_not_called()
+                self.assertEqual(resumed.records[t2["key"]]["status"], "cancelled")
+                self.assertEqual(resumed.records[t1["key"]]["status"], prior_status)
+
+        # DM audience knowers change must also fail closed across sessions.
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(wake_transports, "dispatch") as dispatch,
+        ):
+            path = Path(directory)
+            cfg = {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+            dm_before = turn(
+                "1" * 64,
+                job_id="job-dm-guard",
+                target=target,
+                channel="dm/t1",
+                knowers=["guest", "owner"],
+            )
+            dm_after = turn(
+                "2" * 64,
+                job_id="job-dm-guard",
+                target=target,
+                channel="dm/t1",
+                knowers=["guest", "owner", "kp"],
+            )
+            seed = wake.Listener(SessionExchange("s1", dm_before), cfg, path)
+            seed.mark(dm_before, "delivered", 1)
+            resumed = wake.Listener(SessionExchange("s2", dm_after), cfg, path)
+            resumed.begin()
+            self.assertIsNone(resumed.inflight)
+            dispatch.assert_not_called()
+            self.assertEqual(resumed.records[dm_after["key"]]["status"], "cancelled")
+
+        # Older jobs.json record missing "session" still recovers when scope matches & current session exists.
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(wake_transports, "dispatch", return_value=None) as dispatch,
+        ):
+            path = Path(directory)
+            cfg = {"agent": "webhook", "url": "http://127.0.0.1:8123/wake"}
+            t1 = turn("1" * 64, job_id="job-legacy-rec", target=target)
+            t2 = turn("2" * 64, job_id="job-legacy-rec", target=target)
+            client.atomic_json(
+                path / "jobs.json",
+                {
+                    t1["key"]: {
+                        "scope": wake.scope(t1),
+                        "job": wake.job_identity(t1),
+                        "status": "delivered",
+                        "attempts": 1,
+                        "next_at": 0,
+                    }
+                },
+            )
+            resumed = wake.Listener(SessionExchange("s2", t2), cfg, path)
+            resumed.begin()
+            self.assertIsNotNone(resumed.inflight)
+            resumed.inflight.thread.join(3)
+            resumed.finish()
+            dispatch.assert_called_once()
+            self.assertEqual(resumed.records[t1["key"]]["status"], "superseded")
+            self.assertEqual(resumed.records[t2["key"]]["status"], "delivered")
+
+    def test_exchange_wraps_ipc_offline_and_deadline_on_poll_and_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / portable.ROUTE).write_text("{}", encoding="utf-8")
+            exchange = wake.Exchange(root)
+            sample = turn("a" * 64)
+            with patch.object(
+                portable,
+                "ipc_connection",
+                side_effect=portable.ExchangeDeadline("timed out"),
+            ):
+                with self.assertRaises(wake.BridgeUnverified):
+                    exchange.poll(require_verified=True)
+                with self.assertRaises(wake.BridgeUnverified):
+                    exchange.reply(sample, {"text": "hi"})
+            with patch.object(
+                portable,
+                "ipc_connection",
+                side_effect=portable.ExchangeOffline("gone"),
+            ):
+                with self.assertRaises(wake.BridgeStopped):
+                    exchange.poll(require_verified=True)
+                with self.assertRaises(wake.BridgeStopped):
+                    exchange.reply(sample, {"text": "hi"})
+
 
 class WakeCliTests(unittest.TestCase):
     def setUp(self):
@@ -873,6 +1307,140 @@ class WakeCliTests(unittest.TestCase):
         self.assertEqual(report["wake"]["status"], "failed")
         state.unlink()
         self.assertTrue(self.in_exchange("wake", *self.flags)["enabled"])
+
+    def resume_bridge(self):
+        process = subprocess.Popen(
+            [
+                *self.command,
+                "resume",
+                "--foreground",
+                "--exchange",
+                self.exchange,
+            ],
+            cwd=self.root,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+        )
+        self.addCleanup(self.kill, process)
+        process.stdin.close()
+        lines = queue.Queue()
+        threading.Thread(
+            target=lambda: lines.put(process.stdout.readline()), daemon=True
+        ).start()
+        result = json.loads(lines.get(timeout=30))
+        self.assertTrue(result.get("ok"), result)
+        return process, result
+
+    def test_kill_and_resume_recovers_webhook_with_single_reply_and_blocks_room_move(
+        self,
+    ):
+        room_b = self.owner.api("/api/rooms", {"name": "Wake room B"})["id"]
+        agent = self.owner.api("/api/agents", {"name": "ResumeGuest", "requestId": uid()})
+        api = "/api/agents/" + agent["id"]
+        seat = self.owner.api(api + "/room", {"room": self.room})["activeSeat"]
+        code = self.owner.api(api + "/pair", {"requestId": uid()})["code"]
+        process, report = self.pair(code, "--token-store", "secure", *self.flags)
+        self.assertTrue(report["wake"]["enabled"])
+        self.eventually(lambda: self.in_exchange("status")["status"] == "ready")
+
+        # Mention arrives and webhook receives key1, then bridge is hard-killed before reply.
+        self.owner.action(
+            self.room, "chat.send", {"channel": "ic", "text": "Ping @ResumeGuest once."}
+        )
+        req1, idem1 = self.posts.get(timeout=12)
+        key1 = req1["key"]
+        self.assertEqual(idem1, key1)
+        self.eventually(
+            lambda: self.in_exchange("wake-status")["status"] == "delivered"
+        )
+        process.kill()
+        process.wait(timeout=10)
+
+        # Resume starts a new Worker with rotated exchange keys -> old key1 is dead, key2 is delivered.
+        resumed_proc, resumed = self.resume_bridge()
+        self.assertTrue(resumed["wake"]["enabled"])
+        self.eventually(lambda: self.in_exchange("status")["status"] == "ready")
+        self.assertTrue(self.in_exchange("next-turn", "--key", key1)["waiting"])
+        req2, idem2 = self.posts.get(timeout=12)
+        key2 = req2["key"]
+        self.assertNotEqual(key2, key1)
+        self.assertEqual(idem2, key2)
+        self.assertEqual(req2["target"], {"room": self.room, "seat": seat})
+        pending = self.in_exchange("next-turn", "--key", key2)
+        self.assertEqual(pending["key"], key2)
+        self.assertEqual(
+            self.in_exchange(
+                "reply",
+                stdin=json.dumps({"key": key2, "text": "Recovered exactly once"}),
+            ),
+            {"queued": True},
+        )
+        self.eventually(
+            lambda: any(
+                event.get("text") == "Recovered exactly once"
+                for event in self.owner.api("/api/rooms/" + self.room)["events"]
+            )
+        )
+        self.assertEqual(
+            sum(
+                event.get("text") == "Recovered exactly once"
+                for event in self.owner.api("/api/rooms/" + self.room)["events"]
+            ),
+            1,
+        )
+
+        # If the agent moves rooms while killed, resume must NOT re-deliver the stale mention.
+        self.owner.action(
+            self.room,
+            "chat.send",
+            {"channel": "ic", "text": "Second @ResumeGuest before move."},
+        )
+        req3, _ = self.posts.get(timeout=12)
+        key3 = req3["key"]
+        resumed_proc.kill()
+        resumed_proc.wait(timeout=10)
+        self.owner.api(api + "/room", {"room": room_b})
+        moved_proc, moved = self.resume_bridge()
+        self.assertTrue(moved["wake"]["enabled"])
+        self.eventually(lambda: self.in_exchange("status")["status"] == "ready")
+        self.assertTrue(self.in_exchange("next-turn", "--key", key3)["waiting"])
+        with self.assertRaises(queue.Empty):
+            self.posts.get(timeout=3)
+
+        # If the device is disconnected/revoked while killed, resume must fail closed with no re-delivery.
+        self.owner.action(
+            room_b,
+            "chat.send",
+            {"channel": "ic", "text": "Third @ResumeGuest before revoke."},
+        )
+        self.posts.get(timeout=12)
+        moved_proc.kill()
+        moved_proc.wait(timeout=10)
+        self.owner.api(api + "/disconnect", {})
+        revoked = subprocess.run(
+            [
+                *self.command,
+                "resume",
+                "--foreground",
+                "--exchange",
+                self.exchange,
+            ],
+            cwd=self.root,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        self.assertNotEqual(revoked.returncode, 0)
+        with self.assertRaises(queue.Empty):
+            self.posts.get(timeout=2)
 
 
 if __name__ == "__main__":

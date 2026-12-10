@@ -22,7 +22,18 @@ LEGACY_REFRESH = 0.5
 LEGACY_LIVE_WINDOW = 8
 RETRY_DELAYS = (3, 9)
 MAX_RECORDS = 128
-TERMINAL = {"delivered", "cancelled", "failed"}
+TERMINAL = {
+    "delivered",
+    "cancelled",
+    "failed",
+    "superseded",
+    "queued",
+    "unknown",
+    "published",
+    "draft_pending",
+    "discarded",
+    "rejected",
+}
 
 
 class BridgeStopped(client.BridgeError):
@@ -66,14 +77,42 @@ def status_file(operation, path, *args, **options):
             time.sleep(0.05)
 
 
+def _session_id(exchange):
+    value = getattr(exchange, "session", None)
+    if isinstance(value, str) and value:
+        return value
+    if (
+        isinstance(value, (tuple, list))
+        and value
+        and all(type(item) in (int, str) for item in value)
+    ):
+        return list(value)
+    return None
+
+
 def scope(turn):
     snapshot = turn.get("context", {}).get("snapshot", {})
+    job = turn["job"]
+    channel = job.get("channel")
+    knowers = None
+    if isinstance(channel, str) and channel.startswith("dm/"):
+        event = job.get("event")
+        raw = event.get("knowers") if isinstance(event, dict) else None
+        if isinstance(raw, (list, tuple, set)):
+            try:
+                knowers = sorted(raw)
+            except TypeError:
+                knowers = list(raw)
+        else:
+            knowers = raw
     return client.archive_hash(
         [
             turn.get("target"),
             snapshot.get("id"),
             snapshot.get("accessRevision"),
-            turn["job"].get("seat"),
+            job.get("seat"),
+            channel,
+            knowers,
         ]
     )
 
@@ -192,6 +231,8 @@ class Exchange:
             return turn
         except (portable.ExchangeOffline, FileNotFoundError) as exc:
             raise BridgeStopped("The paired bridge has stopped.") from exc
+        except portable.ExchangeDeadline as exc:
+            raise BridgeUnverified(str(exc)) from None
 
     def poll_previous_worker(self, key, skip, target, require_verified=False):
         marker = self.marker.stat()
@@ -220,9 +261,14 @@ class Exchange:
         args = dict(result, key=turn["key"])
         if self.portable:
             tool = "wake_reply" if self.native_wake else "reply"
-            return portable.ipc_connection(
-                self.directory, tool, args, reply_timeout=IPC_TIMEOUT
-            )
+            try:
+                return portable.ipc_connection(
+                    self.directory, tool, args, reply_timeout=IPC_TIMEOUT
+                )
+            except (portable.ExchangeOffline, FileNotFoundError) as exc:
+                raise BridgeStopped("The paired bridge has stopped.") from exc
+            except portable.ExchangeDeadline as exc:
+                raise BridgeUnverified(str(exc)) from None
         publication = self.legacy_publication(turn)
         if (
             publication is None
@@ -239,7 +285,7 @@ class Exchange:
                  "accessRevision": turn["context"]["snapshot"]["accessRevision"]},
                 reply_timeout=IPC_TIMEOUT,
             )
-        except portable.ExchangeOffline:
+        except (portable.ExchangeOffline, FileNotFoundError):
             raise BridgeStopped("The paired bridge has stopped.") from None
         except portable.ExchangeDeadline:
             raise BridgeUnverified("Waiting for authority.") from None
@@ -363,8 +409,17 @@ class Listener:
                 self.on_publish(dict(public))
         return public
 
-    def mark(self, turn, status, attempts, *, next_at=0):
+    def mark(
+        self, turn, status, attempts, *, next_at=0, supersede=(), recoveries=None
+    ):
         key = turn["key"]
+        existing = self.records.get(key)
+        if recoveries is None:
+            recoveries = existing.get("recoveries", 0) if existing else 0
+        for old_key in supersede:
+            if old_key in self.records and old_key != key:
+                self.records[old_key]["status"] = "superseded"
+                self.records[old_key]["next_at"] = 0
         self.records.pop(key, None)
         self.records[key] = {
             "scope": scope(turn),
@@ -372,6 +427,8 @@ class Listener:
             "status": status,
             "attempts": attempts,
             "next_at": next_at,
+            "session": _session_id(self.exchange),
+            "recoveries": recoveries,
         }
         if len(self.records) > MAX_RECORDS:
             del self.records[next(iter(self.records))]
@@ -379,8 +436,11 @@ class Listener:
         client.atomic_json(self.directory / "jobs.json", self.records)
 
     def retry_previous_failures(self):
+        limit = len(RETRY_DELAYS) + 1
         failed = [
-            record for record in self.records.values() if record["status"] == "failed"
+            record
+            for record in self.records.values()
+            if record["status"] == "failed" and record.get("recoveries", 0) <= limit
         ]
         if failed:
             for record in failed:
@@ -462,6 +522,80 @@ class Listener:
             self.mark(turn, "failed", attempts)
             self.publish("failed", attempts=attempts, reason=reason)
 
+    def _recoverable_status(self, status):
+        if status in ("dispatching", "retrying", "failed", "superseded"):
+            return True
+        return self.config.get("agent") == "webhook" and status == "delivered"
+
+    def prepare_turn(self, turn, *, set_last_reply=False):
+        key = turn["key"]
+        current_scope = scope(turn)
+        current_job = job_identity(turn)
+        old = self.records.get(key)
+        if old is not None and old.get("scope") != current_scope:
+            self.mark(turn, "cancelled", old.get("attempts", 0))
+            return None
+        prior = [
+            (k, record)
+            for k, record in self.records.items()
+            if k != key and record.get("job") == current_job
+        ]
+        superseded = ()
+        if prior:
+            current_session = _session_id(self.exchange)
+            if current_session is None or not all(
+                record.get("scope") == current_scope
+                and record.get("session") != current_session
+                and self._recoverable_status(record.get("status"))
+                for _, record in prior
+            ):
+                self.mark(turn, "cancelled", old.get("attempts", 0) if old else 0)
+                return None
+            superseded = tuple(
+                k for k, record in prior if record.get("status") != "superseded"
+            )
+        if old is not None:
+            base_attempts = old.get("attempts", 0)
+            recoveries = old.get("recoveries", 0)
+        elif prior:
+            active_prior = [
+                record for _, record in prior if record.get("status") != "superseded"
+            ]
+            pool = active_prior or [record for _, record in prior]
+            recoveries = max(record.get("recoveries", 0) for _, record in prior) + 1
+            if self.config.get("agent") == "webhook" and all(
+                record.get("status") == "delivered" for record in pool
+            ):
+                base_attempts = 0
+            else:
+                base_attempts = max(record.get("attempts", 0) for record in pool)
+        else:
+            base_attempts = 0
+            recoveries = 0
+        attempts = base_attempts + 1
+        limit = len(RETRY_DELAYS) + 1
+        if attempts > limit or recoveries > limit:
+            reported = min(max(attempts - 1, recoveries - 1), limit)
+            if set_last_reply:
+                self.last_reply = {
+                    "result": "failed",
+                    "at": int(time.time() * 1000),
+                }
+            self.mark(
+                turn,
+                "failed",
+                reported,
+                supersede=superseded,
+                recoveries=recoveries,
+            )
+            self.publish(
+                "failed",
+                attempts=reported,
+                reason="Wake retry limit reached.",
+            )
+            return None
+        return attempts, recoveries, superseded
+
     def begin(self):
         now = time.time()
         skip = [
@@ -472,32 +606,33 @@ class Listener:
         turn = self.exchange.poll(skip=skip)
         if turn is None:
             return
-        key = turn["key"]
-        old = self.records.get(key)
-        if (old is not None and old["scope"] != scope(turn)) or any(
-            k != key and record["job"] == job_identity(turn)
-            for k, record in self.records.items()
-        ):
-            self.mark(turn, "cancelled", old["attempts"] if old else 0)
+        prepared = self.prepare_turn(turn)
+        if prepared is None:
             return
-        attempts = (old["attempts"] if old else 0) + 1
-        if attempts > len(RETRY_DELAYS) + 1:
-            self.mark(turn, "failed", attempts - 1)
-            self.publish(
-                "failed", attempts=attempts - 1, reason="Wake retry limit reached."
-            )
-            return
+        attempts, recoveries, superseded = prepared
         if self.config["agent"] == "codex" and turn.get("unattested"):
             safe_turn = legacy_trigger(turn)
             if safe_turn is None:
-                self.mark(turn, "cancelled", 0)
+                self.mark(
+                    turn,
+                    "cancelled",
+                    0,
+                    supersede=superseded,
+                    recoveries=recoveries,
+                )
                 self.publish(
                     "failed",
                     reason="This older room bridge cannot verify the private reply audience.",
                 )
                 return
             turn = safe_turn
-        self.mark(turn, "dispatching", attempts)
+        self.mark(
+            turn,
+            "dispatching",
+            attempts,
+            supersede=superseded,
+            recoveries=recoveries,
+        )
         self.publish("dispatching", attempts=attempts)
         self.dispatch_done.clear()
         self.inflight = Dispatch(self.config, turn, on_done=self._on_dispatch_done)
@@ -550,6 +685,8 @@ class Listener:
                 return
             try:
                 self.exchange.reply(turn, started.answer)
+            except BridgeStopped:
+                raise
             except (OSError, ValueError, client.BridgeError):
                 self.retry_reply(started, attempts)
                 return

@@ -97,6 +97,7 @@ def _windows(action, name, command):
     name += "." + hashlib.sha256(sid.encode()).hexdigest()[:16]
     query = run("schtasks.exe", "/Query", "/TN", name, "/XML")
     present = not query.returncode
+    needs_update = False
     if present:
         try:
             tree = ET.fromstring(query.stdout)
@@ -107,11 +108,22 @@ def _windows(action, name, command):
                 raise ValueError()
         except (ET.ParseError, ValueError):
             raise client.BridgeError("同名任务不属于当前设备，已停止。") from None
-    if action == "enable" and not present:
+        if action == "enable":
+            actions = tree.findall(".//{*}Actions/*")
+            execs = tree.findall(".//{*}Actions/{*}Exec")
+            desired_args = subprocess.list2cmdline(command[1:])
+            needs_update = (
+                len(actions) != 1
+                or len(execs) != 1
+                or execs[0].findtext("{*}Command") != command[0]
+                or execs[0].findtext("{*}Arguments") != desired_args
+            )
+    if action == "enable" and (not present or needs_update):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "task.xml"
             path.write_bytes(_xml(name, command, sid))
-            result = run("schtasks.exe", "/Create", "/TN", name, "/XML", str(path))
+            create_args = ("/Create", "/F") if present else ("/Create",)
+            result = run("schtasks.exe", *create_args, "/TN", name, "/XML", str(path))
     elif action == "disable" and present:
         result = run("schtasks.exe", "/Delete", "/TN", name, "/F")
     else:
