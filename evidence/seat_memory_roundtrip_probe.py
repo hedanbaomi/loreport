@@ -10,8 +10,6 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
-from test_portable_bridge import PortableBridgeTests
-
 
 def exercise(table):
     a, b = table.a, table.b
@@ -42,17 +40,37 @@ def exercise(table):
 
     table.assertEqual(table.move(a), seat_a)
     first_target = table.ready(a)
-    public = table.owner.action(a, "chat.send", {"channel": "ooc", "text": habit})["id"]
+    public = table.owner.action(
+        a, "chat.send", {"channel": "ooc", "text": habit, "mentions": [seat_a]}
+    )["id"]
+    public_turn = table.next_turn(a)
+    table.assertEqual(public_turn["job"]["channel"], "ooc")
+    table.assertEqual(
+        table.tool(
+            "reply",
+            key=public_turn["key"],
+            text="Public note saved.",
+            memory={"persona": [{"text": "habit", "event": public}]},
+        ),
+        {"queued": True},
+    )
+    table.eventually(
+        lambda: any(
+            e.get("text") == "Public note saved."
+            for e in table.owner.api(f"/api/rooms/{a}")["events"]
+        )
+    )
     channel_a, source_a = place_clue(a, seat_a, clue_a)
     note = "A-private-note-" + clue_a
     first = table.next_turn(a)
-    table.assertIn(clue_a, json.dumps(first["context"]))
+    table.assertEqual(first["job"]["text"], clue_a)
+    table.assertEqual(first["job"]["event"]["id"], source_a)
+    table.assertEqual(json.dumps(first).count(clue_a), 1)
     label = "roundtrip-roll-" + uuid4().hex
     original_reply = dict(
         key=first["key"], text="Noted.",
         intents=[{"op": "game.roll", "data": {"expression": "1d20", "label": label}}],
         memory={
-            "persona": [{"text": "habit", "event": public}],
             "campaign": [{"text": note, "event": source_a}],
         },
     )
@@ -68,9 +86,10 @@ def exercise(table):
     second_target = table.ready(b)
     place_clue(b, seat_b, clue_b)
     second = table.next_turn(b)
-    view_b = json.dumps(second["context"])
+    view_b = json.dumps(second)
     table.assertIn(habit, json.dumps(second["context"]["shared_persona"]))
-    table.assertIn(clue_b, view_b)
+    table.assertEqual(second["job"]["text"], clue_b)
+    table.assertEqual(view_b.count(clue_b), 1)
     table.assertNotIn(clue_a, view_b)
     table.assertNotIn(note, view_b)
 
@@ -107,6 +126,8 @@ def exercise(table):
 
 
 if __name__ == "__main__":
+    from test_portable_bridge import PortableBridgeTests
+
     fixture = PortableBridgeTests()
     def probe():
         try:

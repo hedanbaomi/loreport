@@ -21,6 +21,7 @@
 | `bridge/` | 纯标准库本机桥接。`client.py` 管理 HTTP/1.1 Keep-Alive 双连接池、可中断长轮询、文件交换、推理心跳和回执，`portable.py` 管理跨房授权、IPC 与单进程合并唤醒宿主（`LocalExchange` / `WakeHost`），`agent_setup.py` 负责预检与配对，`wake.py` / `wake_transports.py` 处理事件驱动点名与 Webhook/Codex，`dsh.py` 负责独立 DSH ACP，`deepseek_qq.py` / `qq_install.py` 仅用于主动选择的 QQ 共享会话。 |
 | `bridge/device.py`、`vault.py`、`login.py` | 大厅设备管理与上报、受限凭据存储、用户显式启用的登录恢复。管理 IPC 独立于模型接单工具。 |
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
+| `bridge/turn_context.py` | 生成 MCP、CLI 和单房文件的有界领单视图，校验私聊与记忆引用。内部唤醒读取同键完整任务，各宿主独立裁剪。 |
 | `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
 | `web/v2/` | 独立原创 Studio V2 零构建前端（挂载于 `/v2/`）：`index.html`、`css/{tokens,base,layout,timeline,panels}.css`、`js/{main,contract,dom,api,auth,lobby,room,timeline,idle-chat,dice-panel,sheet-panel,combat-panel,scenes-panel,studio-panel}.js` |
 | `web/v3/` | 幕间跑团桌（`/v3/`）。独立的海岛场景试玩、账号入口、战役目录和房间工具导航，复用已有 AI 管理、时间线和规则工具。 |
@@ -94,6 +95,7 @@
 | 桥接长轮询、连接复用与进程合并（P2） | `py -3.11 -B -m unittest discover -s tests -p "test_p2_*.py" -v`（覆盖 `test_p2_network.py` 与 `test_p2_consolidation.py`） |
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
 | 独立 DSH 回执与隔离 | `py -3.11 -B -m unittest discover -s tests -p "test_dsh.py" -v`，离线测试不调用真实模型。 |
+| MCP 与 Codex 上下文 | `python -B -m unittest discover -s tests -p "test_turn_context.py"`，`python -B tests/benchmark_turn_context.py` 在本机与 Git 基线对比，不调用模型。 |
 | 设备恢复、凭据及上报 | 分别以 `test_device.py`、`test_vault.py`、`test_agent_report.py` 作为 `py -3.11 -B -m unittest discover -s tests -p 文件名 -v` 的匹配项。三端验证运行 `py -3.11 -B tests/hosts_browser.py`。 |
 | QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |

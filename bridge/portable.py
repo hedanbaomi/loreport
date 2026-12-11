@@ -15,7 +15,7 @@ from pathlib import Path
 
 from integrations import mcp_stdio
 
-from . import client, device
+from . import client, device, turn_context
 
 CODE = re.compile(r"a1_[A-Za-z0-9_-]{43}")
 ROUTE = "portable.json"
@@ -727,8 +727,13 @@ class Worker:
             return self.status()
         if name == "next_turn":
             if self.ready:
-                value = mcp_stdio.tool(
-                    self.route[1].root, name, args, require_live=True
+                # Authenticated IPC stays lossless for poll_previous_worker.
+                # The MCP/CLI client applies its window after authority checks.
+                value = next(
+                    mcp_stdio.pending_turns(
+                        self.route[1].root, require_live=True, key=args.get("key")
+                    ),
+                    {},
                 )
                 if (
                     "key" in value
@@ -1150,21 +1155,22 @@ def ipc_connection(exchange, name, args, *, reply_timeout=90):
 
 
 def exchange_tool(exchange, name, args):
-    try:
+    if name != "next_turn":
         return ipc_connection(exchange, name, args)
+    mcp_stdio.turn_wait(args)
+    # Never forward new window options to an older portable worker.
+    wire = {k: args[k] for k in ("wait", "key") if k in args}
+    try:
+        result = ipc_connection(exchange, name, wire)
     except ValueError as exc:
-        if (
-            str(exc) != "wait must be an integer from 0 to 30"
-            or name != "next_turn"
-            or not isinstance(args, dict)
-            or "key" not in args
-        ):
+        if str(exc) != "wait must be an integer from 0 to 30" or "key" not in args:
             raise
-        mcp_stdio.turn_wait(args)
         # Older portable workers reject the optional key. Never expose the
         # context from their unfiltered response unless the key matches.
         result = ipc_connection(exchange, name, {"wait": args.get("wait", 0)})
-        return result if result.get("key") == args["key"] else {"waiting": True}
+    if "key" in args and result.get("key") != args["key"]:
+        return {"waiting": True}
+    return turn_context.project(result, args)
 
 
 def handle_call(peer, tool, sent=None):

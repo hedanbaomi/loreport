@@ -40,6 +40,7 @@ def run():
         "bridge/portable.py",
         "bridge/wake.py",
         "bridge/wake_transports.py",
+        "bridge/turn_context.py",
         "bridge/dsh.py",
         "bridge/login.py",
         "bridge/device.py",

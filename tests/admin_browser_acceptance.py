@@ -10,7 +10,6 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from server import make_server
 
 
 ADMIN = "雾港值班员"
@@ -25,6 +24,8 @@ NEW_PASSWORD = "synthetic-new-browser-fixture"
 
 @contextmanager
 def local_server():
+    from server import make_server
+
     with TemporaryDirectory(prefix="byoh-admin-browser-") as temporary:
         with make_server(
             "127.0.0.1", 0, Path(temporary) / "admin-acceptance.sqlite3"
