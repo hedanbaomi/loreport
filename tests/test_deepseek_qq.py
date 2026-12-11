@@ -30,8 +30,44 @@ class TableSessionTests(unittest.TestCase):
                 "event": {"channel": "ic", "text": "public question"},
             },
             "context": {
-                "persona": {"notes": "hidden persona draft"},
-                "campaign": {"notes": "secret inference"},
+                "master_card": {
+                    "text": "master personality",
+                    "documents": True,
+                    "path": str(self.root / "private.md"),
+                },
+                "shared_persona": {"notes": "shared personality"},
+                "persona": {
+                    "notes": "seat persona",
+                    "growth": [
+                        {"text": "unverified growth"},
+                        {
+                            "text": "valid growth",
+                            "source": {"room": "room-A", "event": 1, "channel": "ic"},
+                        },
+                        {
+                            "text": "wrong thread growth",
+                            "source": {
+                                "room": "room-A",
+                                "event": 2,
+                                "channel": "dm/one",
+                            },
+                        },
+                    ],
+                },
+                "campaign": {
+                    "notes": "campaign notes",
+                    "facts": [
+                        {"text": "unverified fact"},
+                        {
+                            "text": "other campaign fact",
+                            "source": {"room": "room-B", "event": 1, "channel": "ic"},
+                        },
+                        {
+                            "text": "hidden fact",
+                            "source": {"room": "room-A", "event": 4, "channel": "ic"},
+                        },
+                    ],
+                },
                 "snapshot": {
                     "id": "room-A",
                     "me": {"id": "seat-A", "role": "pl"},
@@ -44,6 +80,12 @@ class TableSessionTests(unittest.TestCase):
                             "id": 3,
                             "knowers": ["other"],
                             "text": "limited chat",
+                        },
+                        {
+                            "channel": "ic",
+                            "id": 4,
+                            "text": "hidden event",
+                            "hidden": True,
                         },
                     ],
                 },
@@ -63,11 +105,23 @@ class TableSessionTests(unittest.TestCase):
         self.assertEqual(first["material"]["cards"]["memory"], ["old card"])
         material = json.dumps(first["material"])
         self.assertIn("visible table talk", material)
+        for allowed in (
+            "master personality",
+            "shared personality",
+            "seat persona",
+            "campaign notes",
+            "valid growth",
+        ):
+            self.assertIn(allowed, material)
         for forbidden in (
             "private whisper",
             "limited chat",
-            "hidden persona draft",
-            "secret inference",
+            "unverified growth",
+            "unverified fact",
+            "wrong thread growth",
+            "other campaign fact",
+            "hidden fact",
+            "hidden event",
             str(self.root),
         ):
             self.assertNotIn(forbidden, material)

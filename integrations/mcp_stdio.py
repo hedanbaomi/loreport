@@ -14,7 +14,7 @@ from pathlib import Path
 if not __package__:  # Also supported as python integrations/mcp_stdio.py.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bridge import client, turn_context
+from bridge import client, persona, turn_context
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TURN_KEY = re.compile(r"[0-9a-f]{64}")
@@ -305,6 +305,13 @@ def tool(directory, name, args, *, require_live=False):
         if type(args["continue"]) is not bool:
             raise ValueError("continue must be a boolean")
         result["continue"] = args["continue"]
+    source = _source(directory, key)
+    try:
+        persona.check_reply(
+            args, [source.get("context", {}).get("master_card", {}).get("text")]
+        )
+    except client.BridgeError as exc:
+        raise ValueError(str(exc)) from exc
     if "memory" in args:
         memory = args["memory"]
         if not isinstance(memory, dict) or set(memory) - {"campaign", "persona"}:
@@ -323,7 +330,6 @@ def tool(directory, name, args, *, require_live=False):
                     or not 0 < len(str(entry["event"])) <= 200
                 ):
                     raise ValueError("invalid memory entry")
-        source = _source(directory, key)
         turn_context.validate_memory(source["job"], source.get("context", {}), memory)
         result["memory"] = memory
     if dest.exists():

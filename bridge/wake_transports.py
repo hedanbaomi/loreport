@@ -42,15 +42,18 @@ CODEX_INSTRUCTIONS = (
 
 def _codex_instructions(turn):
     """Instructions for a projected turn, matching the Codex output schema."""
+    from .persona import ROLE
+
     job = turn["job"]
     channel = job["channel"]
+    base = CODEX_INSTRUCTIONS + ROLE + "\n"
     if channel.startswith("dm/"):
         return (
-            CODEX_INSTRUCTIONS
+            base
             + "Reply only in this DM. Take no actions. Cite only events from this thread.\n"
         )
     snapshot = turn["context"]["snapshot"]
-    instructions = CODEX_INSTRUCTIONS + (
+    instructions = base + (
         'Optional inner "intents" [{op,data}]. Use "continue":true only to await '
         "action_receipts before your final reply. "
     )
@@ -438,6 +441,8 @@ def _is_trigger_copy(item, channel, event_id, text):
 
 
 def _prompt(turn, *, omit_trigger=False):
+    from . import turn_context
+
     job, context = turn.get("job"), turn.get("context", {})
     if not isinstance(job, dict) or not isinstance(context, dict):
         raise WakeTransportError("当前回合缺少有效的席位上下文。")
@@ -491,6 +496,16 @@ def _prompt(turn, *, omit_trigger=False):
             container[key] = safe
             remaining -= size
 
+    try:
+        background = turn_context.background(context, job)
+    except ValueError as exc:
+        raise WakeTransportError("回合来源或记忆受众已失效。") from exc
+    for field, value in background.items():
+        if value:
+            include(prompt["context"], field, value)
+            if field == "master_card" and field not in prompt["context"]:
+                raise WakeTransportError("本轮主人格卡超出上下文预算，请缩短卡片后重试。")
+
     events = snapshot.get("events", [])
     recent = []
     public_events = {}
@@ -528,8 +543,17 @@ def _prompt(turn, *, omit_trigger=False):
     for entry in shared.get("public_memories", [])[-20:]:
         source = _fields(entry, ("source",)).get("source", {})
         if (
-            source.get("room") == view.get("id")
+            isinstance(source, dict)
+            and source.get("room") == view.get("id")
             and (known := public_events.get(str(source.get("event"))))
+            # Older notebooks used only a citation. Resolve its public source
+            # without re-emitting current-format memories or stale fingerprints.
+            and "fingerprint" not in source and "knowers" not in entry
+            and not any(
+                note["source"].get("event") == source.get("event")
+                and note["source"].get("room") == source.get("room")
+                for note in background.get("shared_persona", {}).get("public_memories", [])
+            )
             and not (
                 omit_trigger
                 and _is_trigger_copy(known, channel, trigger_id, trigger_text)
@@ -768,6 +792,8 @@ def _codex_error(code, stdout, stderr):
 
 
 def _read_reply(stdout, result_path):
+    from . import persona
+
     try:
         complete = False
         for line in stdout.splitlines():
@@ -789,6 +815,8 @@ def _read_reply(stdout, result_path):
         message = envelope["text"]
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         raise WakeTransportError("Codex CLI 未返回有效的游戏回复。") from None
+    if request := persona.parse_request(message):
+        return request
     try:
         response = json.loads(message)
     except ValueError:
@@ -842,6 +870,8 @@ def _scope_reply(response, prompt):
 
 
 def _codex(config, turn, cancel):
+    from . import client, persona
+
     prompt = _prompt(turn, omit_trigger=True)
     projected = json.loads(prompt)
     with tempfile.TemporaryDirectory(prefix="byoh-codex-") as folder:
@@ -860,7 +890,7 @@ def _codex(config, turn, cancel):
             )
         )
         instructions = root / "instructions.md"
-        instructions.write_text(_codex_instructions(projected), encoding="utf-8")
+        base = _codex_instructions(projected)
         result = root / "response.json"
         command = [
             _find_codex(config.get("executable"), workspace, cancel),
@@ -902,12 +932,34 @@ def _codex(config, turn, cancel):
             command.extend(("--disable", feature))
         if config.get("model") is not None:
             command.extend(("--model", config["model"]))
-        status, stdout, stderr = _run_process(
-            command + ["-"], workspace, cancel, prompt=prompt, timeout=CODEX_TIMEOUT
-        )
-        if status:
-            raise WakeTransportError(_codex_error(status, stdout, stderr))
-        return _scope_reply(_read_reply(stdout, result), projected)
+        def infer(instruction, documents):
+            _check_cancel(cancel)
+            instructions.write_text(base + instruction, encoding="utf-8")
+            result.unlink(missing_ok=True)
+            request = prompt
+            if documents:
+                followup = json.loads(prompt)
+                followup["local_documents"] = documents
+                request = _encode(followup)
+                events = followup["context"]["snapshot"].get("events", [])
+                while len(request) > PROMPT_BUDGET and events:
+                    events.pop(0)
+                    request = _encode(followup)
+                if len(request) > PROMPT_BUDGET:
+                    raise WakeTransportError("资料超出本轮上下文预算，请缩短主卡或附档。")
+            status, stdout, stderr = _run_process(
+                command + ["-"], workspace, cancel, prompt=request, timeout=CODEX_TIMEOUT
+            )
+            if status:
+                raise WakeTransportError(_codex_error(status, stdout, stderr))
+            _check_cancel(cancel)
+            return _read_reply(stdout, result)
+
+        try:
+            answer = persona.local_rounds(turn, config.get("_exchange"), infer)
+        except (client.BridgeError, persona.CardError) as exc:
+            raise WakeTransportError(str(exc)) from exc
+        return _scope_reply(answer, projected)
 
 
 def dispatch(config, turn, cancel=None):

@@ -635,7 +635,10 @@ class Listener:
         )
         self.publish("dispatching", attempts=attempts)
         self.dispatch_done.clear()
-        self.inflight = Dispatch(self.config, turn, on_done=self._on_dispatch_done)
+        config = self.config
+        if config["agent"] == "codex" and turn.get("context", {}).get("_card_revision"):
+            config = dict(config, _exchange=self.directory.with_name(self.directory.name.removesuffix(".wake")))
+        self.inflight = Dispatch(config, turn, on_done=self._on_dispatch_done)
 
     def finish(self):
         started = self.inflight

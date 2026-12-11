@@ -22,6 +22,7 @@
 | `bridge/device.py`、`vault.py`、`login.py` | 大厅设备管理与上报、受限凭据存储、用户显式启用的登录恢复。管理 IPC 独立于模型接单工具。 |
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
 | `bridge/turn_context.py` | 生成 MCP、CLI 和单房文件的有界领单视图，校验私聊与记忆引用。内部唤醒读取同键完整任务，各宿主独立裁剪。 |
+| `bridge/persona.py`、`bridge/persona_files.py` | 本机主人格卡绑定、只读资料服务和按任务计量。前者负责 CLI、DSH 单工具 stdio MCP、Codex 与本地 HTTP 跟进轮，后者负责逐级安全打开、纯文本验证和读取预算。 |
 | `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
 | `web/v2/` | 独立原创 Studio V2 零构建前端（挂载于 `/v2/`）：`index.html`、`css/{tokens,base,layout,timeline,panels}.css`、`js/{main,contract,dom,api,auth,lobby,room,timeline,idle-chat,dice-panel,sheet-panel,combat-panel,scenes-panel,studio-panel}.js` |
 | `web/v3/` | 幕间跑团桌（`/v3/`）。独立的海岛场景试玩、账号入口、战役目录和房间工具导航，复用已有 AI 管理、时间线和规则工具。 |
@@ -71,7 +72,8 @@
    - 席位连接校验租约与代次（`generation`），房间切换或降权后立即拒收过期任务；本地记忆目录校验 `room/seat/persona/owner`，未命中时强制挂起待交接防失忆。
    - 远程桥接必须使用 HTTPS，本机 HTTP 端点与 Webhook 仅允许数字回环地址、不跟随重定向；宿主文件白名单操作默认关闭且高危写入/删除须本机交互确认。
 
-   - 独立 DSH 使用经核验的无工具 ACP 组合。更新 DSH 版本前复核工具清单及禁止调用的反例。预检须先于核销，模型由宿主或用户选择，回帖以服务端事件回执为准。跨平台路径通过用户环境或启动参数解析。
+   - 主人格卡只在本机绑定，路径只通过本地复制文字和本机参数传递。所有宿主共用 `turn_context.background()` 的记忆投影，禁止把未筛选的席位快照或内部来源证明发给模型。不要根据卡内引用主动预读文件。恢复会话时核对席位、受众、访问版本和卡片绑定。
+   - 独立 DSH 仅允许核验过的 rc.1 / rc.5 ACP 组合，所有内置工具禁用。只有安全主卡目录才挂载 `mcp__byoh__read_document`，工具开始和结束必须按调用 ID 关联。Codex 保持 `code_mode_host` 和原生工具关闭。预检须先于核销，模型由宿主或用户选择，回帖以服务端事件回执为准。跨平台路径通过用户环境或启动参数解析。
 
    - 大厅设备默认仅内存。用户选择安全保存后只将设备令牌交给系统保护，禁止明文回退。切房按新目标取租约，只有设备目标接口的 401 触发撤权清理。登录项必须单独启用。
    - 便携大厅桥接通过 HTTP/1.1 Keep-Alive 双通道（`_api_pool` / `_poll_pool`）与 `GET /api/bridge/state?since=&wait=20` 挂起长轮询，换房、撤权、停机或本地有待处理工作时立即打断唤醒；仅对复用连接上的陈旧连接重试一次，非幂等配对/续租路径禁止自动重试。受管自动唤醒默认合并进同一便携桥接进程并通过设备控制 IPC 启停，旧单房桥接与外部 `deepseek-qq` 保持独立进程回退。
@@ -96,6 +98,8 @@
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
 | 独立 DSH 回执与隔离 | `py -3.11 -B -m unittest discover -s tests -p "test_dsh.py" -v`，离线测试不调用真实模型。 |
 | MCP 与 Codex 上下文 | `python -B -m unittest discover -s tests -p "test_turn_context.py"`，`python -B tests/benchmark_turn_context.py` 在本机与 Git 基线对比，不调用模型。 |
+| 主人格、资料护栏与八入口 | `python -B -m unittest discover -s tests -p "test_persona*.py"`、`test_dsh_persona.py`、`test_harness_memory.py`。三端本地复制与不上传检查用 `python -B tests/persona_browser.py`。 |
+| 可选 DSH 实机只读验收 | `python -B -W default tests/dsh_readonly_probe.py --entry DSH_ENTRY --scratch-root SCRATCH_DIR`。指定已核验安装的官方 JS 入口和可写的普通目录，需要 Node 和 OpenSSL。探针使用临时 HOME 与本地 HTTPS 模拟模型，不使用玩家凭据。 |
 | 设备恢复、凭据及上报 | 分别以 `test_device.py`、`test_vault.py`、`test_agent_report.py` 作为 `py -3.11 -B -m unittest discover -s tests -p 文件名 -v` 的匹配项。三端验证运行 `py -3.11 -B tests/hosts_browser.py`。 |
 | QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |

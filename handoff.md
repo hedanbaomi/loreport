@@ -4,6 +4,26 @@
 
 ## 当前交接点 · 2026-12-11
 
+### [Issue #5](https://github.com/hedanbaomi/loreport/issues/5) 主人格卡、跨宿主记忆和只读资料
+
+从合并 PR #4 后的 `main`（`136ade4`）新建 `codex/harness-persona-memory`，关联 [Issue #1](https://github.com/hedanbaomi/loreport/issues/1)。本轮没有合并或部署。服务端只修改 `agent_download()` 的源码清单，HTTP API 和数据库不变。
+
+- **本机绑定**　三版大厅共用 `web/agents.js`，首次连接可填写主卡，已配对 AI 可复制本机管理命令，重新配对须显式生成新码。路径只进入本地复制文字。`bridge/agent_setup.py` 与 `bridge/portable.py` 在配对前检查主卡。新包支持 `--master-card PATH` 和 `persona --exchange EXCHANGE_PATH` 加 `--master-card PATH`、`--status` 或 `--clear`。本机按站点、所属账号、AI 本体保存绑定，换房沿用，换设备重填。不要把用户原件当作 `--persona-dir`。
+- **统一记忆**　`bridge/turn_context.py` 的 `background()` 按受众、来源指纹和超窗证明过滤，再按入口预算投影。独立 DSH、Codex、MCP/CLI、文件交换、HTTP、Webhook 领单、手动 Antigravity 和主动绑定的 QQ 均能读取主人格与合法长期笔记。HTTP 推理也使用当前频道视图。刷新来源房间时，`SharedPersona.revalidate()` 剔除已知失效的跨团公开摘录。IC 以团内角色为主，大厅和 OOC 以主卡为主。旧 QQ 卡和原会话只作一致的补充。
+- **按需访问**　`bridge/persona_files.py` 逐级核对路径、打开的文件和范围，`bridge/persona.py` 实现本机绑定、只读 stdio MCP 和 JSON 读档。主卡最多 24 KiB，附档每个最多 16 KiB，每任务最多 4 次尝试、合计 48 KiB，续步和重新挂载共用额度。Codex 保持原生工具禁用，与本地 HTTP 一样最多追加两次本地模型调用。外部接单工具不授予文件访问权限。详见[桥接说明](bridge/README.md#主人格卡和附带资料)及[接入指南](web/agent-setup.md)。
+- **DSH**　`bridge/dsh.py` 校验两版组件和补丁摘要，支持顶层及嵌套 ACP，禁用团队和其他内置工具。只有独立资料目录可挂载唯一的 `mcp__byoh__read_document`。开始与结束事件按调用 ID 校验，恢复会话绑定主卡版本和原有席位、受众及授权范围。
+
+**验证证据**
+
+- Python 3.11 + OpenSSL 全量 `python -B -W default -m unittest discover -s tests` 共 465 项，461 通过、4 项环境跳过，0 失败、0 ResourceWarning。启用 `136ade4` 旧版真实安装包升级和隔离 QQ Bridge 夹具。Windows 跳过两项符号链接、POSIX FIFO 和 Linux bubblewrap。HTTPS 代理退出时仍有基线已知的 RemoteDisconnected 日志，单独复跑 HTTPS 2 项均通过。
+- 站点安装包通过 20 项 CRC、18 份源码逐字节核对。Docker 清单与三种 Colab 包共 33、34、35 个条目分别核对通过。全仓 `ruff check .`、26 个变动 Python 文件的 `py_compile`、`git diff --check` 与 `codegraph sync` 通过。
+- 运行 `python -B -W default tests/dsh_readonly_probe.py --entry DSH_ENTRY --scratch-root SCRATCH_DIR`。本机已安装的官方 rc.5 和临时隔离安装的官方 rc.1 均通过。对每版分别启动新会话、跨进程恢复会话，本地 HTTPS 模拟模型两次均只收到一个只读工具，按调用 ID 验证真实文档读取与回帖内容。仅临时子进程信任测试证书，未使用玩家登录态或真实在线模型。
+- `node --test integrations/deepseek_qq/host.test.mjs` 20/20。`python -B -W default evidence/seat_memory_roundtrip_probe.py` 通过。另用真实临时房间和回环 HTTP 模拟模型验证一次拉档、两次本地推理、一次正式发表，房间动作及战役事实中没有测试主卡和附档标记。
+- `tests/persona_browser.py`、`hosts_browser.py`、`lobby_agents_browser.py`、`agent_onboarding_browser.py`、`browser_acceptance.py`、`v2_browser_acceptance.py`、`v3_browser_acceptance.py` 均通过。三端 Chrome 覆盖首次连接和已有 AI、复制管理命令、请求体和 URL 不携带路径、关闭清空、窄屏布局。Ubuntu WSL 另跑 `test_persona_files.py`，13 项中 11 通过，2 项 Windows 专用检查跳过，真实 POSIX 符号链接与 FIFO 检查通过。
+- `python -B tests/benchmark_turn_context.py` 结果见[输入体积对比](evidence/turn-context/README.md)。未绑定主卡的合成样本中，Codex 普通公开回合比 PR #4 多 2,561 UTF-8 字节，补入此前遗漏的人格和长期笔记。MCP 原样本 16 轮累计仍为 246,210 字节。
+
+**边界**　升级接单工具时要一并更新运行中的桥接，旧进程不会自动加载新代码。主卡和手工笔记只能放允许该 AI 使用的资料。来源房间尚未同步的撤权或编辑无法离线获知。读档不作为房间动作发送，模型可接触授权资料，原生宿主也可能在本地保留历史。原文与片段检测无法保证识别所有改写。未验证 macOS 实机、真实模型回复质量和计费。
+
 ### [PR #4](https://github.com/hedanbaomi/loreport/pull/4) 复审修复
 
 在 `codex/mcp-codex-context` 的 `d43f879` 上复现并修复两项 P1、两项 P2。更新客户端和运行中的桥接进程后使用新规则，旧进程不会热替换。独立 DSH、Codex、QQ 共享会话、数据库及服务端接口未改动。

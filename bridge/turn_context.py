@@ -296,7 +296,65 @@ def _game(game, seat, detail, audience):
     return result
 
 
-def project(turn, args):
+def background(context, job, *, detail=False, include_notes=True):
+    """The only model-facing projection of master identity and long-term notes."""
+    snapshot = context.get("snapshot", {})
+    channel, audience = _scope(job, snapshot)
+    event = job.get("event") or {}
+    compact = {}
+    master = context.get("master_card")
+    if isinstance(master, dict):
+        card = {
+            field: master[field]
+            for field in ("text", "warning")
+            if isinstance(master.get(field), str)
+        }
+        if card:
+            card["documents"] = master.get("documents") is True and "text" in card
+            compact["master_card"] = card
+    visible = {
+        str(item["id"]): item
+        for item in snapshot.get("events", [])
+        if wake._safe_event(item, channel, audience) and item.get("id") is not None
+    }
+    trigger = visible.get(str(event.get("id")))
+    if trigger and not wake._is_trigger_copy(
+        trigger, channel, event.get("id"), job.get("text")
+    ):
+        trigger = None
+    # Even a hidden or restricted event in the current window overrides
+    # historical provenance. Apply this turn's audience to every older source.
+    retained = {
+        str(e.get("id")) for e in snapshot.get("events", []) if isinstance(e, dict)
+    }
+    verified = {
+        digest
+        for digest, origin in context.get("_memory_sources", {}).items()
+        if wake._safe_event(origin, channel, audience)
+        and str(origin.get("id")) not in retained
+        and not (
+            origin.get("id") == event.get("id") and origin.get("channel") == channel
+        )
+    }
+    for name, field in NOTEBOOKS:
+        if include_notes and isinstance(context.get(name), dict):
+            compact[name] = _notebook(
+                context[name], field, snapshot, visible, trigger, detail, verified
+            )
+    return compact
+
+
+def external_card(context):
+    """External consumers have their own permissions, never a new file grant."""
+    card = context.get("master_card")
+    if card and card.get("documents"):
+        card.update(
+            documents=False,
+            warning="这里只提供主卡。附带资料需宿主已有只读权限和明确的目录，无法访问时请向玩家说明。",
+        )
+
+
+def project(turn, args, *, local_documents=False):
     """Return a fresh view; never mutate the authority used by next_wake or reply."""
     history, detail = options(args)
     if "job" not in turn:
@@ -357,17 +415,12 @@ def project(turn, args):
             )
             break
 
-    visible = {}
-    trigger = None
     recent = []
     remaining = 96000 if history > DEFAULT_HISTORY else 24000
     for item in reversed(snapshot.get("events", [])):
         if not wake._safe_event(item, channel, audience):
             continue
-        if item.get("id") is not None:
-            visible[str(item["id"])] = item
         if wake._is_trigger_copy(item, channel, event.get("id"), job.get("text")):
-            trigger = item
             continue
         if len(recent) >= history:
             continue
@@ -379,25 +432,11 @@ def project(turn, args):
     if "events" in snapshot:
         view["events"] = list(reversed(recent))
     compact = {"snapshot": view} if "snapshot" in context else {}
-    # Even a hidden or restricted event in the current window overrides
-    # historical provenance. Apply this turn's audience to every older source.
-    retained = {
-        str(e.get("id")) for e in snapshot.get("events", []) if isinstance(e, dict)
-    }
-    verified = {
-        digest
-        for digest, origin in context.get("_memory_sources", {}).items()
-        if wake._safe_event(origin, channel, audience)
-        and str(origin.get("id")) not in retained
-        and not (
-            origin.get("id") == event.get("id") and origin.get("channel") == channel
-        )
-    }
-    for name, field in NOTEBOOKS:
-        if (history or detail) and isinstance(context.get(name), dict):
-            compact[name] = _notebook(
-                context[name], field, snapshot, visible, trigger, detail, verified
-            )
+    compact.update(
+        background(context, job, detail=detail, include_notes=bool(history or detail))
+    )
+    if not local_documents:
+        external_card(compact)
     result = wake._fields(turn, ("key", "target"))
     result.update(job=job, context=compact)
     if channel.startswith("terminal/"):

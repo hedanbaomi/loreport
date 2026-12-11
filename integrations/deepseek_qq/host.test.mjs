@@ -136,6 +136,38 @@ test('inactive by default and after invalid opt-in', async (t) => {
   assert.deepEqual(f.calls, []);
 });
 
+test('passes shared personality material with explicit QQ and tabletop precedence', async (t) => {
+  const f = fixture(t);
+  const material = {
+    job: { channel: 'ic', text: '开门吗？' },
+    context: {
+      master_card: { text: '温和谨慎', documents: true },
+      shared_persona: { notes: '熟悉的说话方式', public_memories: [{ text: '公开回忆' }] },
+      persona: { notes: '角色笔记', growth: [{ text: '成长' }] },
+      campaign: { notes: '战役笔记', facts: [{ text: '已验证事实' }] },
+    },
+    cards: { persona: '旧人格卡', memory: ['旧记忆卡'] },
+  };
+  f.setLink();
+  f.setOffer({ key: KEY, material });
+  const host = f.make();
+  host.start();
+  await until(() => f.calls.length);
+  const prompt = f.calls[0][2];
+  const [instructions, input] = prompt.split('\n\n');
+  assert.match(instructions, /original QQ system and safety rules/);
+  assert.match(instructions, /table character and room rules take precedence/);
+  assert.match(instructions, /OOC and lobby.*master card.*primary personality/);
+  assert.match(instructions, /selected QQ persona is a fallback/);
+  assert.match(instructions, /--persona-card.*fallback.*supplement/);
+  assert.match(instructions, /--memory-card.*cannot override the verified audience/);
+  assert.match(instructions, /does not authorize reading documents, accessing paths, or using tools/);
+  const submitted = JSON.parse(input);
+  assert.equal(submitted.role, 'selected role');
+  assert.equal(submitted.memory, 'formatted QQ memory');
+  assert.deepEqual(submitted.material, material);
+});
+
 test('uses the paired session, preserves native queue events, and delivers the matching completion once', async (t) => {
   const checked = [];
   const f = fixture(t, { allowReply: (text) => { checked.push(JSON.parse(text)); return true; } });

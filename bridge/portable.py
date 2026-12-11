@@ -15,7 +15,7 @@ from pathlib import Path
 
 from integrations import mcp_stdio
 
-from . import client, device, turn_context
+from . import client, device, persona, turn_context
 
 CODE = re.compile(r"a1_[A-Za-z0-9_-]{43}")
 ROUTE = "portable.json"
@@ -191,6 +191,7 @@ def seat_files(server, target, home, agent_root, restore, persona_dir, policy):
         private_directory(exchange)
         stack.enter_context(client.directory_lock(exchange))
         adapter = client.FileAdapter(exchange, scope=secrets.token_hex(32), strict_access=True)
+        adapter.persona_exchange = agent_root / "exchange"
         with client.directory_lock(registry_root, wait=5):
             registry = client.load_json(registry_file, {})
             registered = registry.get("paths", {}).get(key)
@@ -1322,7 +1323,7 @@ def redeem(server, code, snapshot):
 
 
 def run(server, code, restore, persona_dir, ready, mcp_command, *,
-        recovery="memory", host="other", wake_config=None):
+        recovery="memory", host="other", wake_config=None, master_card=None):
     if restore:
         restore = client.Memory(restore)
         if not client.valid_identity(restore.manifest()):
@@ -1384,6 +1385,9 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
                             server, target, home, root, restore, persona_dir, policy
                         )
                     )
+                persona.register(exchange, server, identity)
+                if master_card is not None:
+                    persona.preflight(master_card, exchange)
                 worker.token = redeem(server, code, snapshot)
                 if recovery == "secure":
                     device.remember(worker)
@@ -1393,6 +1397,8 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
                         device.forget(root)
                     except (client.BridgeError, OSError):
                         worker.storage_warning = "旧设备授权已失效，本机凭据清理失败，请执行 forget。"
+                if master_card is not None:
+                    persona.configure(exchange, master_card)
                 worker.reason = "Choose an active room for this Agent in the lobby."
                 del code
         except client.DirectoryBusy as exc:
@@ -1411,6 +1417,7 @@ def resume(exchange, ready, mcp_command):
         except client.DirectoryBusy:
             raise client.BridgeError("该大厅 AI 已运行，不能重复恢复。") from None
         server, token, profile = device.read_profile(root)
+        persona.register(exchange, server, profile["identity"])
         config = profile["wake"]
         restore = client.Memory(profile["memory"]) if profile.get("memory") else None
         worker = Worker(server, profile["identity"], token, Path.home(), root, restore, profile.get("personaDir"))
@@ -1453,6 +1460,7 @@ def serve(worker, stack, ready, mcp_command):
             pid=os.getpid(),
             exchange=str(exchange),
             mcp=mcp_command(exchange),
+            masterCard=persona.status(exchange),
         )
         if worker.wake_config is not None:
             try:
