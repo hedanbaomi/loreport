@@ -68,7 +68,19 @@ export function agentStatusDetails(agent) {
   ].join("\n");
 }
 
-export function agentInstructions(code, introduction, host = "other", secure = false) {
+function personaInstructions(path, operation = "pair") {
+  const safety = "主人格卡仅在 Agent 所在设备使用，不要上传路径和文件内容。若下方提供 JSON 字符串，请将它解析为单个文件路径参数，不要拼成 shell 命令。";
+  const behavior = "主卡是单个文件。--persona-dir 指共享记忆目录，QQ 的 --persona-card 是单独的补充设定。外部 Agent 只能按已有权限读取附档，幕间内置读档仅限主卡所在独立目录内的文本。不要递归预加载资料。";
+  if (operation === "clear") return "使用该 AI 原有的 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --clear。然后用 --status 核对。保留原文件和记忆存档。";
+  if (operation === "status") return "使用该 AI 原有的 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --status。只报告绑定、加载和附档状态，不回显本机路径或正文。";
+  if (operation === "bind" && !path.trim()) return "请填写原设备上的主人格卡文件路径，再复制给 Agent。留空不修改现有绑定。";
+  return [safety, `人格卡路径（JSON 字符串）：${JSON.stringify(path)}`,
+    operation === "bind"
+      ? "使用该 AI 原有的 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --master-card PATH。PATH 是上面的 JSON 字符串解析值。完成后用 --status 核对。"
+      : `${behavior}\n首次配对和 doctor 都使用 --master-card PATH。PATH 是上面的 JSON 字符串解析值，作为单个参数传入。`].join("\n");
+}
+
+export function agentInstructions(code, introduction, host = "other", secure = false, masterCard = "") {
   const { origin, loopback } = agentAddress();
   return [
     introduction,
@@ -77,6 +89,7 @@ export function agentInstructions(code, introduction, host = "other", secure = f
     `一次性配对码：${code}`,
     loopback ? "请从以上回环站点下载并校验接入工具，按所选宿主完成配置和自检。" : "请从本站 HTTPS 下载并校验接入工具，按所选宿主完成配置和自检。",
     ...(/^a1_[A-Za-z0-9_-]{43}$/.test(code) ? [setupInstructions, hostInstructions(host, secure)] : ["这是房内旧席位码。请按旧席位流程通过标准输入配对，不要回显。独立 DSH 或安全恢复需要先在大厅认领该 AI。"]),
+    ...(masterCard ? [personaInstructions(masterCard)] : []),
     ...(loopback ? ["Agent 必须和幕间服务运行在同一台机器上。"] : []),
   ].join("\n");
 }
@@ -143,6 +156,10 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
     element("dialog", {class: "lobby-agent-dialog", "aria-labelledby": "lobby-pair-title"},
       element("h3", {id: "lobby-pair-title"}, "连接 Agent"), element("p", {"data-pair-status": "", role: "status"}),
       element("div", {"data-host-options": ""}, label("选择宿主", element("select", {"data-host": ""}, hosts.map(([value, name]) => element("option", {value}, name)))), element("label", {}, element("input", {type: "checkbox", "data-host-secure": ""}), "我授权在个人设备安全保存凭证（默认仅内存）")),
+      element("div", {"data-persona-options": "", hidden: true},
+        label("主人格卡路径", element("input", {type: "text", "data-master-card": "", autocomplete: "off", spellcheck: "false", style: "display:block;width:100%;max-width:100%;box-sizing:border-box"})),
+        element("p", {}, "可选：填写 Agent 所在设备上的单个人格卡文件路径，仅用于本地复制的说明，不上传。"),
+        element("div", {"data-persona-actions": "", hidden: true}, label("人格卡操作", element("select", {"data-persona-action": ""}, element("option", {value: "bind"}, "绑定或更换"), element("option", {value: "clear"}, "解除绑定"), element("option", {value: "status"}, "查看状态"))))),
       element("div", {"data-pair-instructions": ""}), element("div", {class: "lobby-agent-buttons"}, button("生成新配对码", "data-pair-new"), button("完成", "data-pair-close")))
   );
   const find = (selector, scope = root) => scope.querySelector(selector);
@@ -259,6 +276,8 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
   function clearPairing() {
     clearTimeout(pairingTimer);
     receipt.replaceChildren();
+    find("[data-master-card]").value = "";
+    find("[data-persona-options]").hidden = true;
     pairing = null;
   }
 
@@ -266,6 +285,9 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
     const current = () => dialog.open && pairing === state && !signal.aborted;
     if (!current() || !agentAddress().supported || newCode.disabled) return;
     state.received = false;
+    find("[data-host-options]").hidden = false;
+    find("[data-persona-actions]").hidden = true;
+    find("[data-master-card]").disabled = false;
     receipt.replaceChildren();
     clearTimeout(pairingTimer);
     const status = find("[data-pair-status]");
@@ -290,7 +312,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
       const field = find("textarea", receipt);
       const updateInstructions = () => { field.value = agentInstructions(code, state.claimed
         ? "请按指南升级桥接，并重新连接幕间的 AI。"
-        : "请按指南接入幕间的 AI。", find("[data-host]").value, find("[data-host-secure]").checked); };
+        : "请按指南接入幕间的 AI。", find("[data-host]").value, find("[data-host-secure]").checked, find("[data-master-card]").value); };
       state.updateInstructions = updateInstructions;
       updateInstructions();
       const expire = () => {
@@ -318,6 +340,10 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
   function openPairing(agent, claimed = false) {
     clearPairing();
     pairing = { id: agent.id, claimed };
+    find("[data-persona-options]").hidden = false;
+    find("[data-persona-actions]").hidden = !agent.paired;
+    find("[data-persona-action]").value = "bind";
+    find("[data-master-card]").disabled = false;
     find("[data-host-options]").hidden = false;
     find("[data-host]").value = preferredHost(agent);
     find("[data-host-secure]").checked = false;
@@ -330,7 +356,22 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
       ? ""
       : "当前站点使用非本机 HTTP。请用 HTTPS 地址打开大厅后再生成配对码。";
     dialog.showModal();
-    if (supported) void issuePairing(pairing);
+    if (supported && agent.paired && !claimed) {
+      const state = pairing;
+      find("[data-host-options]").hidden = true;
+      find("[data-pair-status]").textContent = "此 AI 已连接。可在原设备上管理人格卡；重新配对请点击生成新配对码。";
+      receipt.replaceChildren(element("textarea", {"aria-label": "发给 Agent 的接入文字", readOnly: true, rows: "7"}), button("复制给 Agent", "data-copy", {class: "primary"}));
+      const field = find("textarea", receipt);
+      state.updateInstructions = () => {
+        const operation = find("[data-persona-action]").value;
+        const path = find("[data-master-card]").value;
+        find("[data-master-card]").disabled = operation !== "bind";
+        field.value = [`请在此 AI 已连接的原设备上操作，保留现有连接。按 ${agentAddress().origin}/agent/setup.md 下载并校验新版安装包。`,
+          personaInstructions(path, operation)].join("\n");
+      };
+      state.updateInstructions();
+      find("button", receipt).onclick = () => copyAgentInstructions(field, notify, () => dialog.open && pairing === state && field.isConnected);
+    } else if (supported) void issuePairing(pairing);
   }
 
   function closePairing() {
@@ -468,7 +509,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
   }, { signal });
 
   root.addEventListener("change", (event) => {
-    if (event.target.matches("[data-host], [data-host-secure]")) {
+    if (event.target.matches("[data-host], [data-host-secure], [data-persona-action]")) {
       pairing?.updateInstructions?.();
       return;
     }
@@ -481,6 +522,9 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
     form.dataset.dirty = "true";
     const agent = agents.find((item) => item.id === form.closest("[data-agent]").dataset.agent);
     if (agent) drawRoles(form, agent);
+  }, { signal });
+  root.addEventListener("input", (event) => {
+    if (event.target.matches("[data-master-card]")) pairing?.updateInstructions?.();
   }, { signal });
   root.addEventListener("click", (event) => {
     const button = event.target.closest("button");

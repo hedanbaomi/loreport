@@ -105,6 +105,28 @@ class AgentSetupTests(unittest.TestCase):
             time.sleep(0.3)
         self.fail("Timed out awaiting local bridge activity")
 
+    def test_invalid_master_does_not_spend_code_and_valid_card_loads_on_first_turn(
+        self,
+    ):
+        code = self.code()
+        card = self.home / "traveler.md"
+        failed = self.setup(code, "--master-card", str(card))
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("读取权限", failed.stderr)
+        self.assertNotIn(code, failed.stderr)
+        self.assertNotIn(str(card), failed.stderr)
+        card.write_text("only on the player's computer", encoding="utf-8")
+        ready = self.start(code, "--master-card", str(card))
+        self.assertTrue(ready["masterCard"]["loaded"])
+        self.assertFalse(ready["masterCard"]["documents"])
+        self.action("ai.wake", {"seat": self.seat})
+        job = self.json_cli(
+            "next-turn", "--wait", "10", "--exchange", ready["exchange"]
+        )
+        self.assertEqual(
+            job["context"]["master_card"]["text"], card.read_text(encoding="utf-8")
+        )
+
     def test_downloaded_launcher_detaches_and_serves_turns(self):
         code = self.code()
         ready = self.start(code)

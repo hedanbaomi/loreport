@@ -14,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import client, device, portable
+from . import client, device, persona, portable
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 STARTUP_TIMEOUT = 90
@@ -148,13 +148,13 @@ def attach_wake(report, config):
 
 
 def run_bridge(server, code, restore, persona_dir, ready, wake_config=None, *,
-               recovery="memory", host="other"):
+               recovery="memory", host="other", master_card=None):
     announce = ready
     def ready(report):
         announce(attach_wake(report, wake_config))
     if portable.CODE.fullmatch(code):
         return portable.run(server, code, restore, persona_dir, ready, mcp_command,
-                            recovery=recovery, host=host, wake_config=wake_config)
+                            recovery=recovery, host=host, wake_config=wake_config, master_card=master_card)
     if recovery != "memory":
         raise client.BridgeError("仅大厅 AI 支持设备恢复。旧席位请使用仅内存模式，或先从大厅认领。")
     identity = pairing_snapshot(server, code)
@@ -220,6 +220,9 @@ def run_bridge(server, code, restore, persona_dir, ready, wake_config=None, *,
         client.remember_paths(
             registry_root, key, memory, adapter, policy, restore_shared=True
         )
+        persona.register(exchange, server, identity)
+        if master_card is not None:
+            persona.preflight(master_card, exchange)
         credential = redeem_pairing(server, code, identity)
         del code
         client.connect_seat(server, credential, memory, identity)
@@ -227,6 +230,8 @@ def run_bridge(server, code, restore, persona_dir, ready, wake_config=None, *,
         stack.callback(client.report_offline, server)
         # Run the server status callback even if cleaning up the local exchange fails.
         stack.callback(adapter.disconnect)
+        if master_card is not None:
+            persona.configure(exchange, master_card)
         if pending is not None:
             client.remove_file(pending_path)
         report = {
@@ -236,6 +241,7 @@ def run_bridge(server, code, restore, persona_dir, ready, wake_config=None, *,
             "exchange": str(exchange),
             "pid": os.getpid(),
             "mcp": mcp_command(exchange),
+            "masterCard": persona.status(exchange),
         }
         return client.poll_bridge(
             server, memory, adapter, identity, policy, ready=lambda: ready(report)
@@ -306,13 +312,15 @@ def launch_worker(command, payload, timeout, subject):
 
 
 def launch(server, code, restore, persona_dir, wake_config=None, *,
-           recovery="memory", host="other"):
+           recovery="memory", host="other", master_card=None):
     command = [*installer_command(), "--server", server.base, "--worker",
                "--token-store", recovery, "--host", host]
     if restore:
         command.extend(("--memory", restore))
     if persona_dir:
         command.extend(("--persona-dir", persona_dir))
+    if master_card is not None:
+        command.extend(("--master-card", master_card))
     payload = code + "\n"
     if wake_config is not None:
         command.append("--wake-config-stdin")
@@ -577,7 +585,7 @@ def dsh_stage(server, config, args, doctor, argv):
     from . import dsh
     from .wake_transports import WakeTransportError
 
-    key = client.archive_hash([server.origin, config, args.memory, args.persona_dir, args.token_store])
+    key = client.archive_hash([server.origin, config, args.memory, args.persona_dir, args.token_store, args.master_card])
     stage = Path.home() / ".byoh-agents" / ("probe-" + key)
     if not doctor:
         if not (stage / portable.ROUTE).is_file():
@@ -631,6 +639,10 @@ def dsh_stage(server, config, args, doctor, argv):
         stack.enter_context(client.directory_lock(stage))
         fingerprint = client.archive_hash(dsh.settings(config))
         report = dsh.preflight(config)
+        if args.master_card is not None:
+            report["masterCard"] = persona.preflight(
+                args.master_card, blocked_roots=(args.memory, args.persona_dir)
+            )
         stack.enter_context(portable.listen(stage, receive, stack, sent=sent))
         stack.callback(client.remove_file, stage / portable.ROUTE)
         emit(
@@ -654,7 +666,7 @@ def dsh_stage(server, config, args, doctor, argv):
                 raise client.BridgeError("DSH 工作区或模型配置已变化，请重新预检。")
             return run_bridge(
                 server, code, args.memory, args.persona_dir, paired, config,
-                recovery=args.token_store, host=args.host
+                recovery=args.token_store, host=args.host, master_card=args.master_card
             )
         except (client.BridgeError, WakeTransportError, OSError, ValueError) as exc:
             outcome.put_nowait(
@@ -728,6 +740,10 @@ def main(argv=None):
         ready = True
 
     try:
+        if not doctor and argv and argv[0] == "_persona-docs":
+            return persona.serve_docs(argv[1:])
+        if not doctor and argv and argv[0] == "persona":
+            return persona.manage(argv[1:])
         if not doctor and argv and argv[0] in ("resume", "_resume", "stop", "forget", "login"):
             return lifecycle(argv[0], argv[1:])
         if argv and argv[0] in ("qq-install", "qq-link", "qq-status", "qq-unlink", "qq-session"):
@@ -753,6 +769,7 @@ def main(argv=None):
         parser.add_argument(
             "--persona-dir", metavar="PATH", help="restore the matching shared persona"
         )
+        parser.add_argument("--master-card", metavar="PATH", help="local master persona text file")
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument("--foreground", action="store_true", help="run until Ctrl+C")
         mode.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -767,8 +784,12 @@ def main(argv=None):
         server = client.Server(args.server)
         if server.origin[3]:
             raise client.BridgeError("Supply the server origin without a path.")
+        info = {}
+        if args.master_card is not None:
+            card_report = persona.preflight(args.master_card, blocked_roots=(args.memory, args.persona_dir))
+            info["masterCard"] = card_report
         if doctor and (args.wake_agent == "antigravity" or args.host == "antigravity"):
-            emit(device.antigravity_probe())
+            emit(dict(device.antigravity_probe(), **info))
             return 0
         config = get_wake_config(args)
         if args.host != "other" and (config or args.wake_config_stdin):
@@ -776,11 +797,11 @@ def main(argv=None):
         if config and config["agent"] == "dsh":
             if doctor and args.list_models:
                 from . import dsh
-                emit(dsh.catalog(config))
+                emit(dict(dsh.catalog(config), **info))
                 return 0
             return dsh_stage(server, config, args, doctor, argv)
         if doctor:
-            emit({"ok": True, "host": config["agent"] if config else args.host,
+            emit({**info, "ok": True, "host": config["agent"] if config else args.host,
                   "capability": "manual" if not config else "cold" if config["agent"] == "codex" else "session",
                   "verification": "detected" if config else "unknown", "coldVerified": False})
             return 0
@@ -795,16 +816,16 @@ def main(argv=None):
             signal.signal(signal.SIGTERM, stop_bridge)
             return run_bridge(
                 server, code, args.memory, args.persona_dir, announce, config,
-                recovery=args.token_store, host=args.host
+                recovery=args.token_store, host=args.host, master_card=args.master_card
             )
         announce(launch(server, code, args.memory, args.persona_dir, config,
-                        recovery=args.token_store, host=args.host))
+                        recovery=args.token_store, host=args.host, master_card=args.master_card))
         return 0
     except KeyboardInterrupt:
         return 0 if ready else 1
     except (client.BridgeError, WakeTransportError, OSError, ValueError) as exc:
         if doctor:
-            message = str(exc) if isinstance(exc, (client.BridgeError, WakeTransportError)) else "宿主预检失败，请检查配置和本机启动权限。"
+            message = str(exc) if isinstance(exc, (client.BridgeError, WakeTransportError, persona.CardError)) else "宿主预检失败，请检查配置和本机启动权限。"
             emit({"ok": False, "error": message, "capability": "manual", "verification": "failed"})
         elif worker and not ready:
             emit({"ok": False, "error": str(exc)})

@@ -118,11 +118,11 @@ class PortableBridgeTests(unittest.TestCase):
     def move(self, room):
         return self.owner.api(self.agent + "/room", {"room": room})["activeSeat"]
 
-    def start(self, agent):
+    def start(self, agent, *extra):
         self.agent = "/api/agents/" + agent["id"]
         self.request = 0
         code = self.owner.api(self.agent + "/pair", {"requestId": uid()})["code"]
-        worker = self.process([*self.command, "--server", self.origin, "--worker"])
+        worker = self.process([*self.command, "--server", self.origin, "--worker", *extra])
         worker.stdin.write(code + "\n")
         worker.stdin.close()
         report = self.read(worker)
@@ -377,6 +377,71 @@ class PortableBridgeTests(unittest.TestCase):
         self.owner.api(self.agent + "/disconnect", {})
         self.worker.wait(timeout=12)
         self.assertIn("offline", self.tool("status")["error"])
+
+    def test_master_card_follows_agent_without_repairing_or_uploading(self):
+        card = self.home / "主卡 one.md"
+        other = self.home / "主卡 two.txt"
+        card.write_text("initial-local-personality", encoding="utf-8")
+        other.write_text("replacement-local-personality", encoding="utf-8")
+        agent = self.owner.api("/api/agents", {"name": "Guest", "requestId": uid()})
+        report = self.start(agent, "--master-card", str(card))
+        self.assertTrue(report["masterCard"]["loaded"])
+        self.assertFalse(report["masterCard"]["documents"])
+        self.assertIn("warning", report["masterCard"])
+        self.assertNotIn(card.name, json.dumps(report, ensure_ascii=False))
+        self.assertNotIn("initial-local-personality", json.dumps(report))
+
+        def manage(*args):
+            out = subprocess.run(
+                [*self.command, "persona", "--exchange", str(self.exchange), *args],
+                cwd=self.root,
+                env=self.env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn(str(self.home), out.stdout)
+            return json.loads(out.stdout)["masterCard"]
+
+        def play(room, seat, expected):
+            self.owner.action(room, "ai.wake", {"seat": seat})
+            turn = self.next_turn(room)
+            if expected is None:
+                self.assertNotIn("master_card", turn["context"])
+            else:
+                self.assertEqual(turn["context"]["master_card"]["text"], expected)
+            spoken = "answer-" + uid()
+            self.assertEqual(
+                self.tool("reply", key=turn["key"], text=spoken), {"queued": True}
+            )
+            self.eventually(
+                lambda: any(
+                    e.get("text") == spoken
+                    for e in self.owner.api(f"/api/rooms/{room}")["events"]
+                )
+            )
+            view = json.dumps(self.owner.api(f"/api/rooms/{room}"), ensure_ascii=False)
+            self.assertNotIn("local-personality", view)
+            self.assertNotIn(card.name, view)
+
+        seat = self.move(self.a)
+        self.ready(self.a)
+        play(self.a, seat, "initial-local-personality")
+        card.write_text("updated-local-personality", encoding="utf-8")
+        play(self.a, seat, "updated-local-personality")
+        seat = self.move(self.b)
+        self.ready(self.b)
+        play(self.b, seat, "updated-local-personality")
+        self.assertTrue(manage("--master-card", str(other))["loaded"])
+        self.assertTrue(manage("--status")["loaded"])
+        play(self.b, seat, "replacement-local-personality")
+        self.assertFalse(manage("--clear")["bound"])
+        play(self.b, seat, None)
+        self.assertEqual(card.read_text(encoding="utf-8"), "updated-local-personality")
+        self.assertEqual(other.read_text(encoding="utf-8"), "replacement-local-personality")
+        self.assertIsNone(self.worker.poll())
 
     def test_changes_in_same_room_withdraw_cached_kp_context(self):
         agent = self.owner.api(

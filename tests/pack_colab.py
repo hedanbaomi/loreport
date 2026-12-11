@@ -25,6 +25,8 @@ FILES = (
     "bridge/wake.py",
     "bridge/wake_transports.py",
     "bridge/turn_context.py",
+    "bridge/persona.py",
+    "bridge/persona_files.py",
     "bridge/dsh.py",
     "bridge/login.py",
     "bridge/device.py",

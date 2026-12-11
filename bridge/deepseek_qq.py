@@ -203,8 +203,11 @@ def public_material(turn):
         or not wake_transports._safe_event({**event, "channel": channel}, channel, None)
     ):
         return None
-    # The Codex wake path already projects public game state and strips local seat memories.
-    return json.loads(wake_transports._prompt(turn))
+    from . import turn_context
+
+    material = json.loads(wake_transports._prompt(turn))
+    turn_context.external_card(material["context"], allow_host_read=False)
+    return material
 
 
 def table_reply(value):

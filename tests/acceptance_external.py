@@ -270,7 +270,7 @@ def keeper_messages(prompt):
     unit = next(
         unit["name"] for unit in game["initiative"] if unit["id"] == game["current"]
     )
-    # The same seat keeps legitimately acquired knowledge across channels.
+    # Each turn receives only the current channel's authorized context.
     context = {"轮次": game["round"], "当前行动者": unit}
     if job["channel"].startswith("dm/"):
         context["本线程前文"] = [
@@ -491,7 +491,8 @@ def keeper_acceptance(model_dir, report, checkpoint):
                         }
                     else:
                         user_prompt = keeper_messages(prompt)[-1]["content"]
-                        assert secret in user_prompt and roll_label in user_prompt
+                        assert secret not in user_prompt and roll_label not in user_prompt
+                        assert secret not in str(prompt) and roll_label not in str(prompt)
                         game = prompt["context"]["snapshot"]["game"]
                         checks = {
                             "public_round_and_current_actor": bool(
@@ -507,7 +508,7 @@ def keeper_acceptance(model_dir, report, checkpoint):
                             )
                             and not numbers,
                         }
-                        entry["authorized_private_context_present_at_generation"] = True
+                        entry["private_context_excluded_at_generation"] = True
                     entry["model_checks"] = checks
                     approve = all(checks.values())
                     human_kp.action(
@@ -746,7 +747,9 @@ def acceptance(model_dir, device, dtype="auto"):
             assert output_n > 0 and generated
             assert (
                 prompt["job"]["channel"] == channel
-                and prompt["context"]["campaign"]["facts"] == facts
+                and [item["text"] for item in prompt["context"]["campaign"]["facts"]]
+                == [item["text"] for item in facts]
+                and prompt["context"]["campaign"]["facts"][0]["source"]["event"] == event
             )
             assert unseen not in str(prompt) and separate not in str(prompt)
             try:
