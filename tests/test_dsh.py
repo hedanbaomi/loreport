@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from bridge import client, dsh, portable, wake
+from bridge import client, dsh, portable, wake, wake_transports
 from storage import uid
 from test_bridge import FakeServer
 
@@ -33,6 +33,190 @@ def options(model, *others):
             }
         ]
     }
+
+
+class TurnPromptTests(unittest.TestCase):
+    def prompt(self, turn, answer=None, *, omit_trigger=True):
+        material = wake_transports._prompt(turn, omit_trigger=omit_trigger)
+        peer = Mock()
+        peer.prompt.return_value = json.dumps(answer or {"text": "收到"})
+        reply = dsh._answer(peer, material)
+        header, body = peer.prompt.call_args.args[0].rsplit("\n", 1)
+        self.assertLess(len(header), 850)
+        self.assertIn("in character", header)
+        self.assertIn("no Markdown or extra text", header)
+        self.assertNotIn("QQ", header)
+        self.assertNotIn("Codex", header)
+        return header, json.loads(body), reply
+
+    def test_trigger_removed_from_history_and_public_memories_only(self):
+        events = [{"id": i, "channel": "ic", "text": f"发言 {i}"} for i in range(1, 18)]
+        events[-1].update(text="开门", name="团友", seat="player")
+        events[-2]["text"] = "开门"  # A different message with the same words.
+        turn = {
+            "job": {"channel": "ic", "text": "开门", "event": events[-1]},
+            "context": {
+                "snapshot": {"id": "r", "me": {"role": "pl"}, "events": events},
+                "shared_persona": {
+                    "public_memories": [
+                        {"source": {"room": "r", "event": i}} for i in (4, 17)
+                    ]
+                },
+            },
+        }
+        original = wake_transports._prompt(turn)
+        header, data, _ = self.prompt(turn)
+        self.assertIn('{"op":"game.roll","data":{"expression":"1d100"}}', header)
+        self.assertIn("action_receipts", header)
+        self.assertNotIn("room.archive", header)
+        self.assertNotIn("game.end_turn", header)
+        self.assertEqual(data["job"]["text"], "开门")
+        self.assertEqual(
+            data["job"]["event"], {"id": 17, "name": "团友", "seat": "player"}
+        )
+        context = data["context"]
+        # Pre-truncation omission preserves all 16 prior events instead of spending a slot on the trigger.
+        self.assertEqual(context["snapshot"]["events"], events[:-1])
+        self.assertEqual(context["public_memories"], [events[3]])
+        self.assertEqual(original, wake_transports._prompt(turn))
+        self.assertIn(events[-1], json.loads(original)["context"]["snapshot"]["events"])
+        # Direct callers passing material projected without omit_trigger still drop the duplicate.
+        _, fallback_data, _ = self.prompt(turn, omit_trigger=False)
+        self.assertEqual(fallback_data["context"]["snapshot"]["events"], events[1:-1])
+        self.assertEqual(fallback_data["context"]["public_memories"], [events[3]])
+
+    def test_long_trigger_does_not_starve_prior_history_budget(self):
+        long_text = "长剧情描述" * 1400  # ~21 KB UTF-8, fits inside 24 KB recent_bytes.
+        events = [
+            {"id": i, "channel": "ic", "text": f"前文事件 {i} " + ("内容" * 40)}
+            for i in range(1, 17)
+        ]
+        trigger = {"id": 17, "channel": "ic", "text": long_text, "name": "KP", "seat": "kp"}
+        turn = {
+            "job": {"channel": "ic", "text": long_text, "event": trigger},
+            "context": {
+                "snapshot": {
+                    "id": "r",
+                    "me": {"role": "pl"},
+                    "events": events + [trigger],
+                }
+            },
+        }
+        _, data, _ = self.prompt(turn, omit_trigger=True)
+        self.assertEqual(data["job"]["text"], long_text)
+        self.assertEqual(data["context"]["snapshot"]["events"], events)
+        # Default Codex/QQ projection behavior remains untouched.
+        default_events = json.loads(wake_transports._prompt(turn))["context"]["snapshot"]["events"]
+        self.assertIn(trigger, default_events)
+        self.assertLess(len(default_events), len(events) + 1)
+
+    def test_keep_history_when_trigger_is_missing_or_different(self):
+        event = {"channel": "ic", "id": 5, "text": "继续"}
+        for channel, source, text in (
+            ("ic", {}, "继续"),
+            ("ic", {"id": 5}, "其他任务"),
+            ("ooc", {"id": 5}, "继续"),
+        ):
+            with self.subTest(channel=channel, source=source, text=text):
+                header, data, _ = self.prompt(
+                    {
+                        "job": {"channel": channel, "event": source, "text": text},
+                        "context": {
+                            "snapshot": {"me": {"role": "kp"}, "events": [event]}
+                        },
+                    }
+                )
+                self.assertEqual(data["context"]["snapshot"]["events"], [event])
+                self.assertEqual("room.archive" in header, channel == "ic")
+                self.assertIn('{"op":"game.roll","data":{"expression":"1d100"}}', header)
+
+    def test_closed_rooms_and_combat_turns_receive_matching_action_instructions(self):
+        for snapshot_extra in ({"kind": "lounge"}, {"archived": True}):
+            with self.subTest(room=snapshot_extra):
+                header, _, _ = self.prompt(
+                    {
+                        "job": {"channel": "ooc", "event": {"id": 1}, "text": "闲聊"},
+                        "context": {
+                            "snapshot": {
+                                "me": {"role": "kp"},
+                                "events": [],
+                                **snapshot_extra,
+                            }
+                        },
+                    }
+                )
+                self.assertIn("thread.create", header)
+                self.assertNotIn("game.*", header)
+                self.assertNotIn("game.roll", header)
+                self.assertNotIn("scene.*", header)
+                self.assertNotIn("module.save", header)
+                self.assertNotIn("room.archive", header)
+
+        combat_turn = {
+            "job": {
+                "channel": "ic",
+                "seat": "s1",
+                "decision": "combat",
+                "event": {"id": 2},
+                "text": "轮到你行动",
+            },
+            "context": {"snapshot": {"me": {"id": "s1", "role": "pl"}, "events": []}},
+        }
+        combat_header, _, _ = self.prompt(combat_turn)
+        self.assertIn('{"op":"game.end_turn","data":{}}', combat_header)
+
+        reaction_turn = {
+            "job": dict(combat_turn["job"]),
+            "context": {
+                "snapshot": {
+                    "me": {"id": "s1", "role": "pl"},
+                    "events": [],
+                    "game": {"reaction": {"seat": "s1", "reason": "dodge"}},
+                }
+            },
+        }
+        reaction_header, _, _ = self.prompt(reaction_turn)
+        self.assertNotIn("game.end_turn", reaction_header)
+
+    def test_private_trigger_stays_citable_without_exposing_other_audiences(self):
+        current = {
+            "channel": "dm/thread",
+            "id": 8,
+            "text": "看纸条",
+            "knowers": ["a", "b"],
+        }
+        turn = {
+            "job": {"channel": "dm/thread", "event": current, "text": current["text"]},
+            "context": {
+                "snapshot": {
+                    "threads": [{"id": "thread", "members": ["a", "b"]}],
+                    "events": [
+                        dict(current, id=6, knowers=["a"], text="不可见"),
+                        dict(current, id=7, channel="dm/other", text="其他线程"),
+                        current,
+                    ],
+                }
+            },
+        }
+        memo = {"event": 8, "text": "纸条"}
+        header, data, reply = self.prompt(
+            turn,
+            {
+                "text": "看到了",
+                "intents": [{"op": "game.roll", "data": {"expression": "1d6"}}],
+                "continue": True,
+                "memory": {"campaign": [memo, {"event": 6, "text": "越权"}]},
+            },
+        )
+        self.assertNotIn("intents", header)
+        self.assertNotIn("game.roll", header)
+        self.assertNotIn("room.archive", header)
+        self.assertEqual(data["job"]["text"], current["text"])
+        self.assertNotIn("events", data["context"]["snapshot"])
+        self.assertEqual(reply, {"text": "看到了", "memory": {"campaign": [memo]}})
+        turn["context"]["snapshot"]["threads"][0]["members"].append("c")
+        with self.assertRaises(dsh.Error):
+            self.prompt(turn)
 
 
 class NativeProtocolTests(unittest.TestCase):
@@ -1227,9 +1411,20 @@ class DSHBridgeTests(unittest.TestCase):
             self.assertEqual(dsh.play(listener, turn), "published")
             self.assertEqual(order[-2:], ["published", "closed"])
             self.assertIn("continued", order)
-            self.assertIn("action_receipts", peer.prompt.call_args.args[0])
             self.assertEqual(cls.call_count, 1)
             self.assertEqual(peer.prompt.call_count, 2)
+            bodies = []
+            for call in peer.prompt.call_args_list:
+                body = json.loads(call.args[0].rsplit("\n", 1)[1])
+                bodies.append(body)
+                self.assertEqual(body["job"]["text"], turn["job"]["text"])
+                self.assertEqual(call.args[0].count(turn["job"]["text"]), 1)
+            self.assertEqual(bodies[0]["job"]["action_receipts"], [])
+            receipts = bodies[1]["job"]["action_receipts"]
+            self.assertEqual(len(receipts), 1)
+            self.assertEqual(receipts[0]["op"], "game.roll")
+            self.assertIs(receipts[0]["ok"], True)
+            self.assertEqual(receipts[0]["result"]["expression"], "1d6")
             with self.assertRaises(ValueError):
                 listener.exchange.reply(turn, {"text": "second"})
         view = self.site.owner.api("/api/rooms/" + self.site.a)
