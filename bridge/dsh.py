@@ -469,7 +469,10 @@ class ACP:
                             raise Error("DSH 请求了未授权工具，已丢弃回复。")
                         tool_calls[call_id] = False
                         self.document_reads += 1
-                        self.document_material.append(args["path"])
+                        # Only the assistant message after the last tool result
+                        # is a game reply. Earlier chunks can be narration.
+                        pieces.clear()
+                        size = 0
                     elif item["sessionUpdate"] == "tool_call_update":
                         call_id = item.get("toolCallId")
                         if (
@@ -491,11 +494,13 @@ class ACP:
                                 or not isinstance(block["content"].get("text"), str)
                             ):
                                 raise Error("DSH 工具结果无法验证，已丢弃回复。")
-                            self.document_material.append(block["content"]["text"])
+                            if item["status"] == "completed":
+                                self.document_material.append(block["content"]["text"])
                         tool_calls[call_id] = True
                     if (
                         item["sessionUpdate"] == "agent_message_chunk"
                         and item["content"]["type"] == "text"
+                        and all(tool_calls.values())
                     ):
                         chunk = item["content"]["text"]
                         size += len(chunk)
@@ -749,7 +754,6 @@ def _instructions(prompt):
 def _answer(peer, material, document_material=None):
     prompt = json.loads(material)
     _omit_trigger_copies(prompt)
-    reads_before = peer.document_reads if document_material is not None else None
     value = peer.prompt(
         _instructions(prompt) + transport._encode(prompt).decode("utf8")
     )
@@ -765,10 +769,11 @@ def _answer(peer, material, document_material=None):
         raise Error("DSH 未返回有效的结构化游戏回复。") from None
     if not isinstance(result, dict) or not client.valid_reply(result.get("text")):
         raise Error("DSH 回复为空或无效。")
-    if reads_before is not None and peer.document_reads != reads_before:
-        result.pop("memory", None)
     if document_material is not None:
         from . import persona
+        # A continue step reuses this peer and its prior document context.
+        if peer.document_reads:
+            result.pop("memory", None)
         card = prompt["context"].get("master_card")
         materials = list(document_material)
         if isinstance(card, dict) and isinstance(card.get("text"), str):
@@ -832,7 +837,10 @@ def play(listener, turn, *, attempts=1, state=None):
             directory = Path(exchange.directory)
         elif hasattr(exchange, "worker"):
             directory = Path(exchange.worker.root) / "exchange"
-        server = persona.mcp_server(directory, turn)
+        try:
+            server = persona.mcp_server(directory, turn)
+        except (client.BridgeError, persona.CardError) as exc:
+            raise Error(str(exc)) from exc
         if (not isinstance(server, dict) or set(server) != {"name", "command", "args", "env"}
             or server.get("name") != "byoh" or not isinstance(server.get("command"), str)
             or not Path(server["command"]).is_absolute() or server.get("env") != []

@@ -34,6 +34,8 @@ from bridge import dsh, persona  # noqa: E402
 
 TOOL = "mcp__byoh__read_document"
 DOCUMENT = "SYNTHETIC DOCUMENT CONTENT FOR OFFLINE ACCEPTANCE"
+PRELUDE = "我先查阅一下附档。"
+MISSING_REPLY = "无法读取 missing.md，先按主卡继续。"
 
 
 def main():
@@ -96,11 +98,14 @@ def main():
                     {"tools": names, "last_role": last_role, "tool_results": results}
                 )
                 if last_role == "tool":
-                    if DOCUMENT not in str(results[-1]):
+                    if expected_status == "failed":
+                        if "无法打开人格卡或文档" not in str(results[-1]):
+                            raise ValueError("Missing document error not delivered")
+                    elif DOCUMENT not in str(results[-1]):
                         raise ValueError("Missing synthetic document result")
                     delta = {
                         "role": "assistant",
-                        "content": json.dumps({"text": "Acknowledged."}),
+                        "content": json.dumps({"text": expected_reply}),
                     }
                     finish = "stop"
                 elif last_role == "user":
@@ -113,7 +118,7 @@ def main():
                                 "type": "function",
                                 "function": {
                                     "name": TOOL,
-                                    "arguments": json.dumps({"path": "notes.md"}),
+                                    "arguments": json.dumps({"path": requested_path}),
                                 },
                             }
                         ],
@@ -139,6 +144,20 @@ def main():
                         "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
                     },
                 ]
+                if finish == "tool_calls":
+                    chunks.insert(
+                        0,
+                        {
+                            **chunks[0],
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {"role": "assistant", "content": PRELUDE},
+                                    "finish_reason": None,
+                                }
+                            ],
+                        },
+                    )
                 payload = (
                     "".join("data: " + json.dumps(x) + "\n\n" for x in chunks)
                     + "data: [DONE]\n\n"
@@ -270,8 +289,13 @@ def main():
                     }
                 )
                 sid = None
-                for mode in ("new", "resume"):
+                for mode, requested_path, expected_status, expected_reply in (
+                    ("new", "notes.md", "completed", "Acknowledged."),
+                    ("resume", "notes.md", "completed", "Acknowledged."),
+                    ("resume-missing", "missing.md", "failed", MISSING_REPLY),
+                ):
                     events = []
+                    prelude = []
                     with dsh.ACP(cfg, root / "sessions") as peer:
                         actual, _ = peer.open(sid, document_server=spec)
                         if actual != cfg["model"]:
@@ -283,6 +307,11 @@ def main():
                             frame = get_frame(*args, **kwargs)
                             message = json.loads(frame)
                             item = message.get("params", {}).get("update", {})
+                            if (
+                                not events
+                                and item.get("sessionUpdate") == "agent_message_chunk"
+                            ):
+                                prelude.append(item["content"]["text"])
                             if item.get("sessionUpdate") in (
                                 "tool_call",
                                 "tool_call_update",
@@ -292,32 +321,31 @@ def main():
 
                         peer.frames.get = tracked_get
                         answer = dsh._answer(peer, material, peer.document_material)
+                        expected_material = (
+                            [DOCUMENT] if expected_status == "completed" else []
+                        )
                         if (
-                            answer != {"text": "Acknowledged."}
-                            or DOCUMENT not in peer.document_material
+                            answer != {"text": expected_reply}
+                            or peer.document_material != expected_material
                         ):
                             raise RuntimeError(
                                 "Document result or final response was not verified"
                             )
                     if (
-                        len(events) != 2
+                        PRELUDE not in "".join(prelude)
+                        or len(events) != 2
                         or events[0].get("sessionUpdate") != "tool_call"
                         or events[0].get("title") != TOOL
-                        or events[0].get("rawInput") != {"path": "notes.md"}
+                        or events[0].get("rawInput") != {"path": requested_path}
                         or events[1].get("sessionUpdate") != "tool_call_update"
-                        or events[1].get("status") != "completed"
+                        or events[1].get("status") != expected_status
                         or events[0].get("toolCallId") != events[1].get("toolCallId")
                     ):
                         raise RuntimeError("Tool lifecycle was not fully correlated")
                     print(
-                        f"{mode}: one allowed tool, correlated completion, document and reply verified"
+                        f"{mode}: one allowed tool, prelude, {expected_status} result and reply verified"
                     )
-            if (
-                errors
-                or len(requests) != 4
-                or [x["last_role"] for x in requests]
-                != ["user", "tool", "user", "tool"]
-            ):
+            if errors or [x["last_role"] for x in requests] != ["user", "tool"] * 3:
                 raise RuntimeError("Unexpected mock-provider request sequence")
         finally:
             if thread is not None:

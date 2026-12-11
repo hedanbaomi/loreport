@@ -83,7 +83,7 @@ class Protocol(unittest.TestCase):
     def test_only_correlated_document_calls_accepted(self):
         peer = self.peer()
         self.assertEqual(self.run_frames(peer, [start(), finish()]), '{"text":"ok"}')
-        self.assertEqual(peer.document_material, ["notes.md", "private document"])
+        self.assertEqual(peer.document_material, ["private document"])
         for items, enabled in [
             ([start()], False),
             ([start(title="bash")], True),
@@ -99,6 +99,29 @@ class Protocol(unittest.TestCase):
                 self.assertRaises(dsh.Error),
             ):
                 self.run_frames(self.peer(enabled), items)
+
+    def test_only_final_message_after_tools_counts_as_json_or_response_bytes(self):
+        peer = self.peer()
+        before = {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "我先查阅一下附档。"},
+        }
+        failure = dict(finish("two", "Error: 无法打开人格卡或文档。"), status="failed")
+        with patch.object(dsh.transport, "MAX_RESPONSE", 16):
+            value = self.run_frames(
+                peer,
+                [
+                    before,
+                    start(),
+                    finish(),
+                    before,
+                    start("two", args={"path": "missing.md"}),
+                    failure,
+                ],
+            )
+        self.assertEqual(json.loads(value), {"text": "ok"})
+        self.assertEqual(peer.document_material, ["private document"])
+        self.assertEqual(peer.document_reads, 2)
 
     def test_mount_on_new_and_resume_and_never_by_default(self):
         cfg = {"workspace": str(Path.cwd()), "model": None}
@@ -148,6 +171,46 @@ class Protocol(unittest.TestCase):
             self.assertRaises(dsh.Error),
         ):
             dsh._answer(peer, material, peer.document_material)
+
+    def test_continue_after_read_still_drops_memory_without_a_second_call(self):
+        peer = self.peer()
+        proposal = {"persona": [{"event": 1, "text": "idea"}]}
+        material = {
+            "job": {"channel": "ic", "event": {"id": 1}, "step": 0},
+            "context": {
+                "snapshot": {},
+                "master_card": {"text": "card", "documents": True},
+            },
+        }
+
+        def prompt(_):
+            if not peer.document_reads:
+                peer.document_reads += 1
+                peer.document_material.append("notes from a document")
+                return json.dumps(
+                    {
+                        "text": "roll",
+                        "memory": proposal,
+                        "continue": True,
+                        "intents": [
+                            {"op": "game.roll", "data": {"expression": "1d100+20"}}
+                        ],
+                    }
+                )
+            return json.dumps({"text": "done", "memory": proposal})
+
+        peer.prompt = prompt
+        first = dsh._answer(peer, json.dumps(material), peer.document_material)
+        self.assertTrue(first["continue"])
+        self.assertNotIn("memory", first)
+        material["job"]["step"] = 1
+        second = dsh._answer(peer, json.dumps(material), peer.document_material)
+        self.assertEqual(second, {"text": "done"})
+        fresh = self.peer()
+        fresh.prompt = Mock(return_value=json.dumps({"text": "ok", "memory": proposal}))
+        self.assertEqual(
+            dsh._answer(fresh, json.dumps(material), [])["memory"], proposal
+        )
 
     def test_revision_changes_session_scope(self):
         cfg = {"workspace": str(Path.cwd()), "session": None}

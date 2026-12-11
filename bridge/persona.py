@@ -18,6 +18,7 @@ from .persona_files import (
     MAX_DOCUMENT_READS,
     MAX_DOCUMENT_TOTAL_BYTES,
     CardError,
+    DocumentMissing,
     DocumentReader,
     load_card,
 )
@@ -39,23 +40,31 @@ def _location(exchange):
     return base, key
 
 
-def _binding(exchange):
+def _alias(exchange):
     base, name = _location(exchange)
-    alias = client.load_json(base / (name + ".binding"), {}, limit=4096)
+    alias = client.load_json(base / (name + ".binding"), {}, limit=65536)
     key = alias.get("identity", name) if isinstance(alias, dict) else None
     if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
         raise client.BridgeError("主人格卡绑定损坏，请重新连接本机 AI。")
-    return base / (key + ".json")
+    roots = alias.get("blockedRoots", [])
+    if not isinstance(roots, list) or not all(isinstance(p, str) and p for p in roots):
+        raise client.BridgeError("主人格卡目录配置损坏，请重新连接本机 AI。")
+    return base / (key + ".json"), roots
 
 
-def register(exchange, server, identity):
+def register(exchange, server, identity, *, blocked_roots=()):
     """Bind a local public exchange to the same origin/owner/persona across rooms."""
     base, name = _location(exchange)
     key = client.shared_persona_key(server, identity)
     alias = base / (name + ".binding")
+    # An unassigned portable AI has no registered seat yet. Keep its custom
+    # roots on this device's exchange, including for later status/rebinding.
+    record = {"identity": key}
+    if roots := [str(_root(p)) for p in blocked_roots if p]:
+        record["blockedRoots"] = roots
     with client.directory_lock(base, wait=5):
-        previous = client.load_json(alias, limit=4096)
-        if previous == {"identity": key}:
+        previous = client.load_json(alias, limit=65536)
+        if previous == record:
             return
         # A user may have configured an existing exchange before upgrading
         # the worker. Adopt only its unclaimed device-local file.
@@ -63,16 +72,24 @@ def register(exchange, server, identity):
         target = base / (key + ".json")
         if previous is None and standalone.is_file() and not target.exists():
             client.atomic_json(target, client.load_json(standalone, limit=65536))
-        client.atomic_json(alias, {"identity": key})
+        client.atomic_json(alias, record)
         if previous is None and standalone.is_file():
             client.remove_file(standalone)
+
+
+def _root(path):
+    try:
+        # load_card checks both this spelling and the resolved filesystem path.
+        return Path(os.path.abspath(Path(path).expanduser()))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise CardError("无法确认记忆目录，请检查本机目录设置。") from exc
 
 
 def _roots(exchange, extra=()):
     # Include custom restored seat, exchange and shared-memory locations.
     registry = Path.home() / ".byoh" / "registry.json"
     bindings = client.load_json(registry, {}).get("bindings", {})
-    return tuple(Path(p) for p in (exchange, *extra, *bindings) if p)
+    return tuple(dict.fromkeys(_root(p) for p in (exchange, *extra, *bindings) if p))
 
 
 def _master(path, roots):
@@ -92,8 +109,8 @@ def _master(path, roots):
         "persona-binding.json",
         "persona-owner.json",
     } and (
-        card.path.parent in roots
-        or any(part.startswith(".byoh") for part in card.path.parts)
+        card.in_blocked_root
+        or any(part.casefold().startswith(".byoh") for part in card.path.parts)
     ):
         raise CardError("请选择独立的主人格卡文件，不能绑定桥接管理的存档或配置。")
     return card
@@ -102,12 +119,13 @@ def _master(path, roots):
 def _load(exchange, *, blocked_roots=()):
     if exchange is None:
         return None
-    binding = client.load_json(_binding(exchange), limit=65536)
+    location, local = _alias(exchange)
+    binding = client.load_json(location, limit=65536)
     if binding is None:
         return None
     if not isinstance(binding, dict) or not isinstance(binding.get("path"), str):
         raise CardError("主人格卡绑定无效，请重新指定 --master-card。")
-    return _master(binding["path"], _roots(exchange, blocked_roots))
+    return _master(binding["path"], _roots(exchange, (*blocked_roots, *local)))
 
 
 def report(card):
@@ -122,7 +140,8 @@ def report(card):
 
 
 def preflight(path, exchange=None, *, blocked_roots=()):
-    return report(_master(path, _roots(exchange, blocked_roots)))
+    local = _alias(exchange)[1] if exchange else ()
+    return report(_master(path, _roots(exchange, (*blocked_roots, *local))))
 
 
 def manage(argv):
@@ -159,12 +178,13 @@ def status(exchange):
 
 def configure(exchange, path, *, blocked_roots=()):
     base, _ = _location(exchange)
-    card = _master(path, _roots(exchange, blocked_roots)) if path is not None else None
     with client.directory_lock(base, wait=5):
-        location = _binding(exchange)
-        if card is None:
+        location, local = _alias(exchange)
+        if path is None:
+            card = None
             client.remove_file(location)
         else:
+            card = _master(path, _roots(exchange, (*blocked_roots, *local)))
             client.atomic_json(location, {"path": str(card.path)})
     return report(card)
 
@@ -275,49 +295,68 @@ def mcp_server(exchange, turn):
     }
 
 
+_ABSOLUTE_FILE = re.compile(
+    r"(?<![a-zA-Z0-9])(?:[a-zA-Z]:[\\/]|\\\\[^\\/\s]+[\\/])"
+    r"""|(?:^|[\s"'“‘(（\[=：])/(?:[^/\s]+/)*[^/\s]+\.(?:md|txt|json|ya?ml)\b""",
+    re.IGNORECASE,
+)
+_EXCERPT = 20
+
+
+def _reply_strings(value, path=()):
+    """Check local requests everywhere, but compare only prose against files."""
+    if isinstance(value, dict):
+        if FETCH in value:
+            raise client.BridgeError("附带资料请求仅限桥接本地处理，不能作为回复发送。")
+        for key, item in value.items():
+            yield from _reply_strings(item, (*path, key))
+    elif isinstance(value, list):
+        for item in value:
+            yield from _reply_strings(item, path)
+    elif isinstance(value, str):
+        if FETCH in value:
+            raise client.BridgeError("附带资料请求仅限桥接本地处理，不能作为回复发送。")
+        if path in (("key",), ("intents", "op"), ("intents", "data", "expression")):
+            return
+        if len(path) == 3 and path[0] == "memory" and path[2] == "event":
+            return
+        yield value.strip()
+
+
 def check_reply(response, materials):
-    """Fail closed on direct file echoes, including in nested actions and memory."""
-
-    def values(value):
-        if isinstance(value, dict):
-            for item in value.values():
-                yield from values(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from values(item)
-        elif isinstance(value, str):
-            yield value
-
-    strings = list(values(response))
-    if FETCH in response or any(FETCH in value for value in strings):
-        raise client.BridgeError("附带资料请求仅限桥接本地处理，不能作为回复发送。")
-    for material in materials:
-        if not isinstance(material, str) or not material.strip():
-            continue
-        body = material.strip()
-        # Catch verbatim file echoes and copied passages without saving a
-        # second text corpus. Very short snippets require an exact match.
-        lines = {line.strip() for line in body.splitlines() if len(line.strip()) >= 6}
-        if any(
-            value.strip() == body
-            or (len(body) >= 6 and body in value)
-            or (len(value.strip()) >= 8 and value.strip() in body)
-            or value.strip() in lines
-            for value in strings
-        ):
-            raise client.BridgeError(
-                "回复含本机资料原文，已停止发送，请改用角色自己的表达。"
-            )
-        if len(body) >= 32:
-            excerpts = {body[i : i + 32] for i in range(0, len(body) - 31, 16)}
-            if any(
-                value[i : i + 32] in excerpts
-                for value in strings
-                for i in range(len(value) - 31)
-            ):
-                raise client.BridgeError(
-                    "回复含本机资料片段，已停止发送，请改用角色自己的表达。"
-                )
+    """Reject whole files and long verbatim passages, not short role dialogue."""
+    strings = list(_reply_strings(response))
+    bodies = [s.strip() for s in materials if isinstance(s, str) and s.strip()]
+    if not bodies:
+        return
+    if any(_ABSOLUTE_FILE.search(value) for value in strings):
+        raise client.BridgeError("回复含本机绝对路径，请仅说明缺少的相对文件名。")
+    if any(
+        value == body or (len(body) >= 6 and body in value)
+        for body in bodies
+        for value in strings
+    ):
+        raise client.BridgeError(
+            "回复含本机资料原文，已停止发送，请改用角色自己的表达。"
+        )
+    if not any(len(value) >= _EXCERPT for value in strings):
+        return
+    # Index the smaller side once, including passages at unaligned offsets.
+    if sum(map(len, strings)) < sum(map(len, bodies)):
+        bodies, strings = strings, bodies
+    excerpts = {
+        body[i : i + _EXCERPT]
+        for body in bodies
+        for i in range(len(body) - _EXCERPT + 1)
+    }
+    if any(
+        value[i : i + _EXCERPT] in excerpts
+        for value in strings
+        for i in range(len(value) - _EXCERPT + 1)
+    ):
+        raise client.BridgeError(
+            "回复含本机资料片段，已停止发送，请改用角色自己的表达。"
+        )
 
 
 def parse_request(text):
@@ -367,9 +406,13 @@ def local_rounds(turn, exchange, invoke):
         for path in paths:
             if not isinstance(path, str):
                 raise client.BridgeError("附带资料只接受相对路径字符串。")
-            text = reader.read(path)
+            try:
+                text = reader.read(path)
+            except DocumentMissing as exc:
+                documents.append({"path": path, "error": str(exc)})
+                continue
             documents.append({"path": path, "text": text})
-            materials.extend((path, text))
+            materials.append(text)
 
 
 def _request(message, reader):

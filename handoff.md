@@ -4,6 +4,22 @@
 
 ## 当前交接点 · 2026-12-11
 
+### [PR #6](https://github.com/hedanbaomi/loreport/pull/6) 复审修复
+
+沿用 `codex/harness-persona-memory`，复审基线为 `c3c0694`。本次修复 2 项 P1、4 项 P2 和两项提示或目录判定问题。没有改变房间 API、数据库或宿主工具权限。
+
+- **回复和缺档**　`bridge/persona.py` 在发言、旁白、动作数据和记忆正文里检查整份原文及连续 20 字符片段。协议键、操作名、骰式和记忆事件 ID 不参与正文比对。仍拒绝嵌套的 `read_documents` 请求。Codex 和本机 HTTP 遇到合法相对路径指向的文件不存在时，向本机模型返回该项的 `error`，不把文件名或错误当成正文。路径越界、受保护文件和预算违规仍拒绝。
+- **DSH**　`bridge/dsh.py` 校验工具调用后重置答复缓冲与长度，只将成功读取的正文纳入比对。读档后同一 ACP 回合的所有续步均删除 `memory`。任务发布后主卡变更或解绑，在启动 ACP 前按实际原因重试。提交后未确认的回执仍为 `unknown`，不会自动重发。
+- **设备目录与三端**　`bridge/agent_setup.py` 和 `bridge/portable.py` 在等待配对、未选房及恢复时保留自定义记忆目录限制。本机 exchange 的绑定记录保存这些受保护目录，状态查询和重新绑定也会核对。相对路径不能绑定桥接管理的 `persona.json`。专用项目中名为“文档”的子目录可按需读取。QQ 共享会话明确禁止读附档。三版大厅共用的 `web/agents.js` 为已连接 AI 仅生成本机管理指令，空路径不修改绑定。
+
+**本次复测**
+
+- Python 3.11.9、OpenSSL 3.5.5，设置 `PYTHONUTF8=1` 并运行 `python -B -W default -m unittest discover -s tests -v`，启用 `136ade4` 升级和隔离 QQ Bridge 夹具。474 项中 470 通过、4 项环境跳过（两项符号链接、POSIX FIFO、Linux bubblewrap），0 失败、0 ResourceWarning。`test_bridge_https.py` 在复审基线 `c3c0694` 与本次修复上分别单跑均为 2/2，两次均观察到测试代理的 `RemoteDisconnected` 日志。
+- 官方 `0.2.2-rc.5` 与离线缓存临时安装的官方 `0.2.2-rc.1` 分别运行 `python -B -W default tests/dsh_readonly_probe.py --entry DSH_ENTRY --scratch-root SCRATCH_DIR`。每版 3/3，通过新建读档、跨进程恢复读档、再次恢复后缺档。每次均核实工具前过渡语、唯一只读工具、调用 ID、完成或失败状态和最终 JSON。使用隔离 HOME 与回环 HTTPS 模拟模型，未使用玩家凭据或测试真实模型质量。
+- `node --test integrations/deepseek_qq/host.test.mjs` 20/20。Chrome 执行 `tests/persona_browser.py`、`tests/hosts_browser.py`、`tests/agent_onboarding_browser.py`、`tests/lobby_agents_browser.py`，4/4。经典版、V2 和 V3 均覆盖已连接管理的空路径、绑定、查看、解绑和路径不上传。
+- Ubuntu WSL 执行 `python3 -B -W default -m unittest discover -s tests -p test_persona_files.py`，14 项中 12 通过、2 项 Windows 专用检查跳过。另验证相对路径拒绝绑定管理文件，以及缺档说明和骰式可同时返回。
+- `server.agent_download()` 生成的站点包 20 项 CRC 通过，18 份源码逐字节一致。Docker 打包清单与三种 Colab 包的 33、34、35 个条目核对通过。`ruff check .`、13 个变动 Python 文件的 `py_compile`、`node --check web/agents.js`、`git diff --check` 和 `codegraph sync` 通过。
+
 ### [Issue #5](https://github.com/hedanbaomi/loreport/issues/5) 主人格卡、跨宿主记忆和只读资料
 
 从合并 PR #4 后的 `main`（`136ade4`）新建 `codex/harness-persona-memory`，关联 [Issue #1](https://github.com/hedanbaomi/loreport/issues/1)。本轮没有合并或部署。服务端只修改 `agent_download()` 的源码清单，HTTP API 和数据库不变。

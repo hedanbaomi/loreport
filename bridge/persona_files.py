@@ -71,6 +71,10 @@ class CardError(ValueError):
     """An actionable file error safe to return to a tool caller."""
 
 
+class DocumentMissing(CardError):
+    """A missing file can be reported to the model without relaxing access rules."""
+
+
 @dataclass(frozen=True)
 class Card:
     text: str = field(repr=False)
@@ -78,6 +82,11 @@ class Card:
     path: Path = field(repr=False)
     _root_identity: tuple[int, int] = field(repr=False)
     _blocked_roots: tuple[tuple[str, ...], ...] = field(repr=False)
+
+    @property
+    def in_blocked_root(self):
+        directory = _location_parts(self.path.parent)
+        return any(directory[: len(root)] == root for root in self._blocked_roots)
 
 
 def _validate_path(value, *, relative, directory=False):
@@ -149,20 +158,18 @@ def _protected_location(directory, blocked_roots, *, broad):
         return True
     if not broad:
         return False
-    return (
-        directory == directory.parent
-        or directory.name.casefold()
-        in {"desktop", "documents", "downloads", "桌面", "文档", "下载"}
-        or location in _broad_locations()
+    return directory == directory.parent or location in _broad_locations(
+        directory.anchor
     )
 
 
-def _broad_locations():
+def _broad_locations(anchor):
     home = Path.home()
+    common = ("Desktop", "Documents", "Downloads", "桌面", "文档", "下载")
     folders = [
         home.parent,
         home,
-        *(home / name for name in ("Desktop", "Documents", "Downloads")),
+        *(root / name for root in (home, Path(anchor)) for name in common),
     ]
     if os.name == "nt":
         import winreg
@@ -322,6 +329,8 @@ if os.name == "nt":
             None,
         )
         if handle == ctypes.c_void_p(-1).value:
+            if ctypes.get_last_error() in (2, 3):  # File/path not found
+                raise FileNotFoundError()
             raise CardError(_INACCESSIBLE)
         try:
             info = _WindowsFileInfo()
@@ -493,6 +502,8 @@ class DocumentReader:
                         raise CardError(_PRIVATE_ERROR)
                     _validate_filename(actual)
                     data = _read_bytes(fd, limit, size_error)
+            except FileNotFoundError:
+                raise DocumentMissing(_INACCESSIBLE) from None
             except (OSError, RuntimeError, UnicodeError):
                 raise CardError(_INACCESSIBLE) from None
             text = _decode(data)

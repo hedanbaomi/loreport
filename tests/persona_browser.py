@@ -58,6 +58,9 @@ def run(base, browser, route):
     expect(dialog.get_by_label("人格卡操作")).to_be_visible()
     assert len([r for r in requests if "/pair" in r[0]]) == before
     assert input_field.input_value() == ""
+    empty = field.input_value()
+    assert "请填写" in empty and "不修改" in empty
+    assert "首次配对" not in empty and "doctor" not in empty
     input_field.fill(path)
     text = field.input_value()
     assert (
@@ -65,6 +68,9 @@ def run(base, browser, route):
         and "persona --exchange EXCHANGE_PATH --master-card PATH" in text
     )
     assert "一次性配对码" not in text
+    assert "首次配对" not in text and "doctor" not in text
+    assert "--persona-dir" not in text and "--persona-card" not in text
+    assert text.count("--master-card PATH") == 1
     dialog.get_by_role("button", name="复制给 Agent").click()
     page.wait_for_function(
         "expected => navigator.clipboard.readText().then(text => text === expected)",
@@ -74,6 +80,8 @@ def run(base, browser, route):
         dialog.get_by_label("人格卡操作").select_option(action)
         text = field.input_value()
         assert flag in text and literal not in text and "一次性配对码" not in text
+        assert "首次配对" not in text and "doctor" not in text
+        assert "--persona-dir" not in text and "--persona-card" not in text
         dialog.get_by_role("button", name="复制给 Agent").click()
         page.wait_for_function(
             "expected => navigator.clipboard.readText().then(text => text === expected)",
@@ -81,7 +89,7 @@ def run(base, browser, route):
         )
     dialog.get_by_label("人格卡操作").select_option("bind")
     input_field.fill("")
-    assert literal not in field.input_value()
+    assert field.input_value() == empty
     page.set_viewport_size({"width": 320, "height": 700})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert dialog.evaluate("e => e.getBoundingClientRect().width <= innerWidth")

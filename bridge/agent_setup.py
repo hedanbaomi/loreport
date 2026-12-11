@@ -640,7 +640,9 @@ def dsh_stage(server, config, args, doctor, argv):
         fingerprint = client.archive_hash(dsh.settings(config))
         report = dsh.preflight(config)
         if args.master_card is not None:
-            report["masterCard"] = persona.preflight(args.master_card)
+            report["masterCard"] = persona.preflight(
+                args.master_card, blocked_roots=(args.memory, args.persona_dir)
+            )
         stack.enter_context(portable.listen(stage, receive, stack, sent=sent))
         stack.callback(client.remove_file, stage / portable.ROUTE)
         emit(

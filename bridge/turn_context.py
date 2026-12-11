@@ -344,13 +344,17 @@ def background(context, job, *, detail=False, include_notes=True):
     return compact
 
 
-def external_card(context):
+def external_card(context, *, allow_host_read=True):
     """External consumers have their own permissions, never a new file grant."""
     card = context.get("master_card")
     if card and card.get("documents"):
         card.update(
             documents=False,
-            warning="这里只提供主卡。附带资料需宿主已有只读权限和明确的目录，无法访问时请向玩家说明。",
+            warning=(
+                "这里只提供主卡。附带资料需宿主已有只读权限和明确的目录，无法访问时请向玩家说明。"
+                if allow_host_read
+                else "QQ 共享会话只提供主卡，不能读取附档或调用工具。缺少资料时请向玩家说明。"
+            ),
         )
 
 

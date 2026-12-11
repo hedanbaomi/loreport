@@ -1385,9 +1385,10 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
                             server, target, home, root, restore, persona_dir, policy
                         )
                     )
-                persona.register(exchange, server, identity)
+                blocked = (restore.root if restore else None, persona_dir)
+                persona.register(exchange, server, identity, blocked_roots=blocked)
                 if master_card is not None:
-                    persona.preflight(master_card, exchange)
+                    persona.preflight(master_card, exchange, blocked_roots=blocked)
                 worker.token = redeem(server, code, snapshot)
                 if recovery == "secure":
                     device.remember(worker)
@@ -1398,7 +1399,7 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
                     except (client.BridgeError, OSError):
                         worker.storage_warning = "旧设备授权已失效，本机凭据清理失败，请执行 forget。"
                 if master_card is not None:
-                    persona.configure(exchange, master_card)
+                    persona.configure(exchange, master_card, blocked_roots=blocked)
                 worker.reason = "Choose an active room for this Agent in the lobby."
                 del code
         except client.DirectoryBusy as exc:
@@ -1417,7 +1418,10 @@ def resume(exchange, ready, mcp_command):
         except client.DirectoryBusy:
             raise client.BridgeError("该大厅 AI 已运行，不能重复恢复。") from None
         server, token, profile = device.read_profile(root)
-        persona.register(exchange, server, profile["identity"])
+        persona.register(
+            exchange, server, profile["identity"],
+            blocked_roots=(profile.get("memory"), profile.get("personaDir")),
+        )
         config = profile["wake"]
         restore = client.Memory(profile["memory"]) if profile.get("memory") else None
         worker = Worker(server, profile["identity"], token, Path.home(), root, restore, profile.get("personaDir"))

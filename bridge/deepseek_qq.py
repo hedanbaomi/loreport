@@ -206,7 +206,7 @@ def public_material(turn):
     from . import turn_context
 
     material = json.loads(wake_transports._prompt(turn))
-    turn_context.external_card(material["context"])
+    turn_context.external_card(material["context"], allow_host_read=False)
     return material
 
 

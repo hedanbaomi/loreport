@@ -1,14 +1,27 @@
 """Actual zipapp document IPC and isolated local Codex/HTTP follow-up rounds."""
 
+import argparse
+import contextlib
 import json
 import os
+import queue
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from bridge import agent_setup, client, persona, turn_context, wake_transports as wake
+from bridge import (
+    agent_setup,
+    client,
+    dsh,
+    persona,
+    portable,
+    turn_context,
+    wake as listener,
+)
+from bridge import wake_transports as wake
 from integrations import mcp_stdio
 from server import agent_download
 
@@ -249,6 +262,181 @@ class LocalPersonaTests(unittest.TestCase):
                 {"intents": [{"data": {"text": "private document phrase"}}]},
                 [self.rule.read_bytes().decode("utf-8")],
             )
+
+    def test_short_dialogue_and_structured_fields_survive_mcp_and_files(self):
+        reply = {
+            "text": "这件事还是交给我吧。",
+            "aside": "我来试试看吧",
+            "intents": [
+                {"op": "game.roll", "data": {"expression": "1d100+20"}},
+                {"op": "game.end_turn", "data": {}},
+            ],
+            "memory": {"campaign": [{"event": 5, "text": "大家同意让我试试"}]},
+        }
+        self.card.write_text(
+            "口头禅是这件事还是交给我吧。\n我来试试看吧\n"
+            "game.roll 1d100+20 game.end_turn\n大家同意让我试试。",
+            encoding="utf-8",
+        )
+        adapter = client.FileAdapter(self.exchange)
+        adapter.sync_active([self.job])
+        adapter.respond(self.job, self.context)
+        turn = mcp_stdio.tool(self.exchange, "next_turn", {})
+        self.assertTrue(
+            mcp_stdio.tool(self.exchange, "reply", dict(reply, key=turn["key"]))[
+                "queued"
+            ]
+        )
+        self.assertEqual(adapter.respond(self.job, self.context), reply)
+        # Even a whole-file match on metadata has no bearing on prose.
+        event = "event-123456789"
+        persona.check_reply(
+            dict(
+                reply,
+                key=turn["key"],
+                memory={"persona": [{"event": event, "text": "ok"}]},
+            ),
+            [turn["key"], "game.roll", "game.end_turn", "1d100+20", event],
+        )
+
+    def test_body_excerpts_requests_and_absolute_paths_are_not_speech(self):
+        passage = "门后的石板记录了昨天夜里来访的每个陌生人的姓名和去向，只有守卫知道。"
+        body = "开头的另一句话。\n" + passage + "\n附录。"
+        for reply in (
+            {"text": "摘录如下 " + body},
+            {"aside": "说明 " + passage},
+            {"intents": [{"op": "game.roll", "data": {"reason": passage}}]},
+            {"memory": {"campaign": [{"text": passage, "event": 5}]}},
+            {"text": '{"read_documents":["relative.md"]}'},
+            {"intents": [{"data": {"read_documents": ["relative.md"]}}]},
+            {"text": "无法读取 " + str(self.card)},
+            {"text": r"无法读取 Z:\player\notes.md"},
+            {"text": "无法读取 /home/player/notes.md"},
+        ):
+            with (
+                self.subTest(field=next(iter(reply))),
+                self.assertRaises(client.BridgeError),
+            ):
+                persona.check_reply(reply, [body])
+
+    def test_local_rounds_can_describe_missing_or_relative_files(self):
+        persona.check_reply(
+            {"text": "缺少 ./规则/房规.md 和 notes.md，可先继续。"},
+            ["角色背景提到 notes.md。"],
+        )
+        answers = iter(
+            [
+                {"read_documents": [self.relative, "missing.md"]},
+                {"text": "无法读取 missing.md，先按主卡继续。", "aside": self.relative},
+            ]
+        )
+
+        def model(_, docs):
+            if docs:
+                self.assertEqual(docs[1]["path"], "missing.md")
+                self.assertIn("error", docs[1])
+                self.assertNotIn("text", docs[1])
+            return next(answers)
+
+        result = persona.local_rounds(self.turn, self.exchange, model)
+        self.assertIn("missing.md", result["text"])
+        self.assertEqual(result["aside"], self.relative)
+
+    def test_changed_or_unbound_card_retries_before_acp_or_submission(self):
+        self.turn["target"] = {"room": "room", "seat": "s", "generation": 1}
+        self.job.update(step=0, expires=time.time() + 60)
+        self.card.write_text("changed", encoding="utf-8")
+        for mode in ("changed", "cleared"):
+            if mode == "cleared":
+                persona.configure(self.exchange, None)
+            directory = self.root / mode
+            directory.mkdir()
+            exchange = Mock(directory=self.exchange)
+            exchange.poll.side_effect = [self.turn, listener.BridgeStopped("done")]
+            worker = listener.Listener(exchange, {"agent": "dsh"}, directory)
+            with patch.object(dsh, "ACP") as acp:
+                dsh.listen(worker)
+            acp.assert_not_called()
+            exchange.reply.assert_not_called()
+            self.assertEqual(worker.records[self.turn["key"]]["status"], "retrying")
+            self.assertIn("主人格卡已变更", worker.published["reason"])
+            self.assertNotIn(str(self.card), worker.published["reason"])
+
+    def test_relative_roots_and_dsh_staged_doctor(self):
+        managed = self.folder / "persona.json"
+        managed.write_text('{"notes":"managed"}', encoding="utf-8")
+        with contextlib.chdir(self.home):
+            relative = self.folder.relative_to(self.home)
+            with self.assertRaisesRegex(persona.CardError, "桥接管理"):
+                persona.preflight(relative / managed.name, blocked_roots=(relative,))
+            for option in ("memory", "persona_dir"):
+                args = argparse.Namespace(
+                    master_card=str(relative / self.card.name),
+                    memory=None,
+                    persona_dir=None,
+                    token_store="memory",
+                    foreground=True,
+                )
+                setattr(args, option, str(relative))
+                with (
+                    patch.object(agent_setup.signal, "signal"),
+                    patch.object(dsh, "settings", return_value={}),
+                    patch.object(dsh, "preflight", return_value={}),
+                    patch.object(
+                        portable, "listen", return_value=contextlib.nullcontext()
+                    ),
+                    patch.object(agent_setup, "emit") as emit,
+                    patch.object(queue.Queue, "get", side_effect=queue.Empty),
+                ):
+                    agent_setup.dsh_stage(Mock(origin="site"), {}, args, "doctor", [])
+                report = emit.call_args.args[0]["masterCard"]
+                self.assertTrue(report["loaded"])
+                self.assertFalse(report["documents"])
+                self.assertIn("仅可读取主卡", report["warning"])
+
+    def test_portable_unassigned_roots_survive_status_and_later_rebinding(self):
+        server = client.Server("https://example.org")
+        self.addCleanup(server.close)
+        restore = self.home / "restore"
+        restore.mkdir()
+        client.Memory(restore).initialize(
+            {"room": "room", "seat": "s", "owner": "a", "persona": "p"}
+        )
+        snapshot = {
+            "agentId": "synthetic",
+            "owner": "a",
+            "persona": "p",
+            "target": None,
+        }
+        with (
+            patch.object(portable, "pairing_snapshot", return_value=snapshot),
+            patch.object(portable, "listen", return_value=contextlib.nullcontext()),
+            patch.object(portable, "redeem") as redeem,
+            patch.object(
+                portable,
+                "serve",
+                side_effect=lambda worker, *_: worker.root / "exchange",
+            ),
+        ):
+            with self.assertRaisesRegex(persona.CardError, "桥接管理"):
+                portable.run(
+                    server,
+                    "",
+                    restore,
+                    self.folder,
+                    None,
+                    None,
+                    master_card=restore / "persona.json",
+                )
+            redeem.assert_not_called()
+            exchange = portable.run(
+                server, "", restore, self.folder, None, None, master_card=self.card
+            )
+            redeem.assert_called_once()
+        self.assertFalse(persona.status(exchange)["documents"])
+        self.assertFalse(persona.enrich({}, exchange)["master_card"]["documents"])
+        with self.assertRaisesRegex(persona.CardError, "桥接管理"):
+            persona.configure(exchange, restore / "persona.json")
 
     def test_rebind_and_edit_invalidate_reader_but_not_published_view(self):
         before = self.turn["context"]["master_card"]["text"]

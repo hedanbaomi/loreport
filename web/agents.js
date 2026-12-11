@@ -68,14 +68,16 @@ export function agentStatusDetails(agent) {
   ].join("\n");
 }
 
-function personaInstructions(path, operation = "bind") {
+function personaInstructions(path, operation = "pair") {
   const safety = "主人格卡仅在 Agent 所在设备使用，不要上传路径和文件内容。若下方提供 JSON 字符串，请将它解析为单个文件路径参数，不要拼成 shell 命令。";
   const behavior = "主卡是单个文件。--persona-dir 指共享记忆目录，QQ 的 --persona-card 是单独的补充设定。外部 Agent 只能按已有权限读取附档，幕间内置读档仅限主卡所在独立目录内的文本。不要递归预加载资料。";
-  if (operation === "clear") return [safety, behavior, "在原设备使用已校验安装包和该 AI 原有 exchange 执行：python BUNDLE persona --exchange EXCHANGE_PATH --clear。然后用 --status 核对。"].join("\n");
-  if (operation === "status") return [safety, behavior, "在原设备使用已校验安装包和该 AI 原有 exchange 执行：python BUNDLE persona --exchange EXCHANGE_PATH --status。"].join("\n");
-  if (!path) return "可选：填写 Agent 设备上的人格卡文件路径，用于首次配对及 doctor；留空则不绑定。";
-  return [safety, `人格卡路径（JSON 字符串）：${JSON.stringify(path)}`, behavior,
-    "将解析后的路径作为 --master-card 的单个参数；首次配对和 doctor 都使用 --master-card PATH，PATH 为上述值。"].join("\n");
+  if (operation === "clear") return "使用该 AI 原有的 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --clear。然后用 --status 核对。保留原文件和记忆存档。";
+  if (operation === "status") return "使用该 AI 原有的 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --status。只报告绑定、加载和附档状态，不回显本机路径或正文。";
+  if (operation === "bind" && !path.trim()) return "请填写原设备上的主人格卡文件路径，再复制给 Agent。留空不修改现有绑定。";
+  return [safety, `人格卡路径（JSON 字符串）：${JSON.stringify(path)}`,
+    operation === "bind"
+      ? "使用该 AI 原有的 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --master-card PATH。PATH 是上面的 JSON 字符串解析值。完成后用 --status 核对。"
+      : `${behavior}\n首次配对和 doctor 都使用 --master-card PATH。PATH 是上面的 JSON 字符串解析值，作为单个参数传入。`].join("\n");
 }
 
 export function agentInstructions(code, introduction, host = "other", secure = false, masterCard = "") {
@@ -365,8 +367,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify }) {
         const path = find("[data-master-card]").value;
         find("[data-master-card]").disabled = operation !== "bind";
         field.value = [`请在此 AI 已连接的原设备上操作，保留现有连接。按 ${agentAddress().origin}/agent/setup.md 下载并校验新版安装包。`,
-          personaInstructions(path, operation),
-          ...(operation === "bind" && path ? ["在原设备使用已校验安装包和该 AI 原有 exchange 执行 python BUNDLE persona --exchange EXCHANGE_PATH --master-card PATH，其中 PATH 是上面的 JSON 字符串解析值；完成后使用 --status 核对。"] : [])].join("\n");
+          personaInstructions(path, operation)].join("\n");
       };
       state.updateInstructions();
       find("button", receipt).onclick = () => copyAgentInstructions(field, notify, () => dialog.open && pairing === state && field.isConnected);

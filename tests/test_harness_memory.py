@@ -19,7 +19,7 @@ from server import agent_download
 
 class HarnessMemoryTests(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
+        scratch = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1])
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         env = patch.dict("os.environ", HOME=str(self.root), USERPROFILE=str(self.root))
@@ -27,11 +27,13 @@ class HarnessMemoryTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.exchange = self.root / "exchange"
         self.adapter = client.FileAdapter(self.exchange)
-        self.card_a = self.root / "card-a.txt"
-        self.card_b = self.root / "card-b.txt"
+        cards = self.root / "cards"
+        cards.mkdir()
+        self.card_a = cards / "card-a.txt"
+        self.card_b = cards / "card-b.txt"
         self.card_a.write_text("CARD_A owner instruction", encoding="utf-8")
         self.card_b.write_text("CARD_B replacement", encoding="utf-8")
-        (self.root / "attachment.txt").write_text("ATTACHMENT_SECRET", encoding="utf-8")
+        (cards / "attachment.txt").write_text("ATTACHMENT_SECRET", encoding="utf-8")
         (self.root / "AGENTS.md").write_text("HOST_CHAT_SECRET", encoding="utf-8")
         persona.configure(self.exchange, self.card_a)
         self.shared = client.SharedPersona(self.root / "shared", "owner-persona")
@@ -223,7 +225,14 @@ class HarnessMemoryTests(unittest.TestCase):
         ):
             wake._codex({}, turn, None)
         self.check_material(captured["prompt"])
-        self.check_material(deepseek_qq.public_material(turn))
+        qq = deepseek_qq.public_material(turn)
+        self.check_material(qq)
+        qq_card = qq["context"]["master_card"]
+        self.assertFalse(qq_card["documents"])
+        self.assertIn("QQ", qq_card["warning"])
+        self.assertIn("不能读取附档", qq_card["warning"])
+        self.assertNotIn("已有只读权限", qq_card["warning"])
+        self.assertIn("已有只读权限", request["context"]["master_card"]["warning"])
 
         bundle = self.root / "agent.pyz"
         bundle.write_bytes(agent_download()[0])

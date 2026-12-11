@@ -66,6 +66,7 @@ class PersonaFilesTests(unittest.TestCase):
             self.home / "Desktop",
             self.home / "Documents",
             self.home / "Downloads",
+            self.home / "文档",
             self.home / ".dsh",
             self.home / ".byoh" / "room",
             self.home / ".byoh-agents" / "room",
@@ -89,6 +90,16 @@ class PersonaFilesTests(unittest.TestCase):
             "仅可读取主卡", files.load_card(self.master, blocked_roots=(root,)).warning
         )
         self.assertEqual(files.load_card(self.master).warning, "")
+
+    def test_dedicated_subdirectory_can_be_named_documents(self):
+        for name in ("文档", "Documents"):
+            nested = self.directory / name
+            card = files.load_card(self.put(nested / "master.md", b"master"))
+            self.put(nested / "notes.md", b"attached")
+            self.assertFalse(card.warning)
+            self.assertEqual(files.DocumentReader(card).read("notes.md"), "attached")
+        shallow = Path(self.base.anchor) / "Downloads"
+        self.assertTrue(files._protected_location(shallow, (), broad=True))
 
     def test_document_paths_cannot_enter_restricted_subtrees(self):
         blocked = self.directory / "runtime"
