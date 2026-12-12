@@ -4,7 +4,7 @@
  */
 
 import { hasPerm, isRoomWritable, isSeatThinking } from "./contract.js";
-import { clear, el, formatTime, openModal, toast, uid } from "./dom.js";
+import { appendChildren, clear, el, formatTime, openModal, toast, uid } from "./dom.js";
 
 const NEAR_BOTTOM_THRESHOLD = 96;
 const JUMP_SHOW_THRESHOLD = 110;
@@ -432,11 +432,11 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
 
     if (isTerminal) {
       const titleText = ev.operation ? `⌘ ${ev.operation}` : (ev.actor || ev.name || "终端");
-      speakerWrap.append(
+      appendChildren(speakerWrap, [
         el("span", { class: "msg-identity" }, titleText),
         ev.status ? el("span", { class: "badge" }, ev.status) : null,
         ev.path ? el("span", { class: "msg-seat-sub font-mono" }, ev.path) : null
-      );
+      ]);
       metaWrap.append(el("span", { class: "msg-time" }, ev.at ? formatTime(ev.at) : ""));
       const parts = [];
       if (ev.text) parts.push(ev.text);
@@ -449,7 +449,8 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
       return;
     }
 
-    const identity = ev.identity || ev.name || (chType === "system" ? "系统" : "未知席位");
+    const hostLabel = ev.portrayal === "host" && ev.identity === "主持 · " + ev.name;
+    const identity = presentation.shortHostName && hostLabel ? ev.name : ev.identity || ev.name || (chType === "system" ? "系统" : "未知席位");
     speakerWrap.append(el("span", { class: "msg-identity" }, identity));
 
     if (ev.name && ev.name !== identity) {
@@ -459,7 +460,8 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
       speakerWrap.append(el("span", { class: "badge badge-accent" }, "AI"));
     }
     if (ev.portrayal && ev.portrayal !== "persona" && PORTRAYAL_LABELS[ev.portrayal]) {
-      speakerWrap.append(el("span", { class: "badge" }, PORTRAYAL_LABELS[ev.portrayal]));
+      const player = ev.portrayal === "character" && currentView?.ruleset !== "coc";
+      speakerWrap.append(el("span", { class: "badge" }, player ? "角色" : PORTRAYAL_LABELS[ev.portrayal]));
     }
     if (ev.knowers && Array.isArray(ev.knowers) && ev.knowers.length) {
       speakerWrap.append(el("span", { class: "badge badge-dm" }, "限定知情"));
@@ -678,7 +680,14 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
         writable = false;
         reason = "你当前正以监听权限旁听此私聊（只读）。";
       }
+    } else if (activeChannel.startsWith("terminal/")) {
+      const seat = view.seats.find(s => activeChannel === "terminal/" + s.id);
+      if (!seat || seat.admin !== view.me.owner || seat.status === "standby") {
+        writable = false;
+        reason = "此 AI 暂未连接本桌，只能查阅终端记录。";
+      }
     }
+    terminalReqBtn.hidden = !writable || !activeChannel.startsWith("terminal/");
 
     composerTextarea.disabled = !writable;
     sendBtn.disabled = !writable || sending;
@@ -704,7 +713,6 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
   }
 
   function updateStageHeader(view) {
-    terminalReqBtn.hidden = !activeChannel.startsWith("terminal/");
     if (activeChannel === "ic") {
       channelDot.className = "channel-dot ic";
       channelTitleEl.textContent = "剧场主频 · IC";
@@ -872,6 +880,11 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
     setChannel,
     addMention,
     scrollToBottom,
+    resize() {
+      if (!currentView) return;
+      if (isNearBottom) scrollToBottom();
+      else updateJumpButtonVisibility();
+    },
     update(view) {
       const isFirstLoad = currentView === null;
       currentView = view;
@@ -880,12 +893,15 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
       if (isFirstLoad && view.kind === "lounge" && activeChannel === "ic") {
         activeChannel = "ooc";
       }
-      const allowedDMs = new Set((view.threads || []).map(thread => "dm/" + thread.id));
-      if (activeChannel.startsWith("dm/") && !allowedDMs.has(activeChannel)) {
+      const allowed = new Set(["ic", "ooc", ...(view.threads || []).map(thread => "dm/" + thread.id)]);
+      for (const seat of view.seats || []) {
+        if (seat.kind === "ai" && seat.admin === view.me?.owner) allowed.add("terminal/" + seat.id);
+      }
+      if (!allowed.has(activeChannel)) {
         setChannel(view.kind === "lounge" ? "ooc" : "ic");
       }
       for (const channel of new Set([...draftByChannel.keys(), ...pendingByChannel.keys()])) {
-        if (!channel.startsWith("dm/") || allowedDMs.has(channel)) continue;
+        if (allowed.has(channel)) continue;
         draftByChannel.delete(channel);
         pendingByChannel.delete(channel);
       }

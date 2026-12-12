@@ -211,9 +211,9 @@ function roomForm(mode, current) {
     "select",
     { name: "ruleset" },
     [
-      ["custom", "自定义"],
       ["coc", "CoC"],
       ["dnd", "D&D"],
+      ["custom", "自定义"],
     ].map(([value, label]) => el("option", { value }, label)),
   );
   const rule = el("input", {
@@ -243,7 +243,8 @@ function roomForm(mode, current) {
     { class: "desk-form" },
     el("h2", null, create ? "创建战役" : "凭邀请入席"),
     field(create ? "战役名称" : "邀请码", input),
-    create ? [field("规则系统", ruleset), ruleHint, field("规则名称", rule)] : null,
+    create ? [field("规则系统", ruleset), ruleHint, field("规则名称", rule),
+      el("small", null, "新战役从空桌开始。入席后可邀请团友、带上自己的 AI，也可在团务中录入剧本。")] : null,
     message,
     el("div", { class: "form-actions" }, submit, cancel),
   );
@@ -408,6 +409,12 @@ async function route() {
     el("p", { class: "loading", role: "status" }, "正在打开跑团桌…"),
   );
   const roomId = parseRoomIdFromLocation();
+  const url = new URL(location.href);
+  if (url.searchParams.has("room")) {
+    url.searchParams.delete("room");
+    if (roomId) url.hash = "room/" + encodeURIComponent(roomId);
+    history.replaceState(null, "", url);
+  }
   if (classicLink) classicLink.href = buildUiUrl("classic", roomId);
   if (studioLink) studioLink.href = buildUiUrl("v2", roomId);
   if (v3Link) v3Link.href = buildUiUrl("v3", roomId);
@@ -426,7 +433,7 @@ async function route() {
         if (!current()) return;
         history.replaceState(null, "", location.pathname);
         void route().then(() => toast(err.message, "error"));
-      });
+      }, session.rooms);
     } else {
       dispose = showLobby(session, location.hash === "#agents", current);
     }

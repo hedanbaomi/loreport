@@ -3,10 +3,13 @@ import {
   ROLE_LABELS,
   getRulesetMeta,
   getTabsForRuleset,
+  hasPerm,
+  isRoomWritable,
   isSeatOnline,
   isSeatThinking,
 } from "/v2/js/contract.js";
 import { icon } from "./icons.js";
+import { inviteAgent } from "./dispatch.js";
 import { el, openModal, closeModal, copyText, toast, uid } from "/v2/js/dom.js";
 import { createStageTimeline } from "/v2/js/timeline.js";
 import { createDicePanel } from "/v2/js/dice-panel.js";
@@ -24,7 +27,7 @@ const chapters = {
   studio: ["团务", "团务", "studio"],
 };
 
-export function openRoom(root, roomId, user, current, onFatal) {
+export function openRoom(root, roomId, user, current, onFatal, rooms) {
   let view = null;
   let active = "record";
   let pendingDM = null;
@@ -43,8 +46,19 @@ export function openRoom(root, roomId, user, current, onFatal) {
   const table = el("article", { class: "session-desk" });
   const roster = el("ul", { class: "seat-register" });
   const cover = el("div", { class: "room-cover" });
+  function bringAI() {
+    if (!current() || !view || view.archived || view.siteArchived || view.me.role === "observer") return;
+    inviteAgent({ target: view, rooms, current, afterMove: () => poller.poke() });
+  }
+  const bring = el("button", { type: "button", class: "outline-button", onClick: bringAI },
+    icon("star", 16), "带 AI 入席");
+  const write = el("button", { type: "button", class: "text-button", onClick: () => {
+    panels.studio.update(view);
+    panels.studio.newModule();
+  } }, icon("book", 17), "录入剧本");
+  const people = el("div", { class: "companions" }, roster, el("div", { class: "seat-tools" }, bring, write));
   const overview = el("aside", { class: "overview" }, cover,
-    el("h2", null, icon("people"), "本桌席位"), roster);
+    el("h2", null, icon("people"), "本桌席位"), people);
   const narrow = matchMedia("(max-width: 880px)");
   const channel = el("select", {
     "aria-label": "当前频道",
@@ -81,8 +95,8 @@ export function openRoom(root, roomId, user, current, onFatal) {
   const members = el("button", { type: "button", class: "text-button", onClick: () => {
     if (view) openModal({
       title: "本桌席位",
-      buildBody: b => b.append(roster),
-      onClose: () => overview.append(roster),
+      buildBody: b => b.append(people),
+      onClose: () => overview.append(people),
     });
   } }, icon("people", 17), "席位");
   const tools = el("div", { class: "record-tools" }, channel, chooseDM);
@@ -97,6 +111,8 @@ export function openRoom(root, roomId, user, current, onFatal) {
   // Keep stable seats in place while new chat events arrive.
   const seatRows = new Map();
   function showSeats() {
+    bring.hidden = view.archived || view.siteArchived || view.me.role === "observer";
+    write.hidden = !isRoomWritable(view) || !hasPerm(view, "modules");
     const ids = new Set(view.seats.map(s => s.id));
     for (const [id, row] of seatRows) {
       if (!ids.has(id)) {
@@ -111,13 +127,30 @@ export function openRoom(root, roomId, user, current, onFatal) {
         seatRows.set(seat.id, row);
         roster.append(row);
       }
-      const status = seat.kind !== "ai" ? "" : isSeatThinking(seat) ? "AI 思考中"
+      const status = seat.kind !== "ai" ? "" : seat.status === "standby" ? "AI 待命" : isSeatThinking(seat) ? "AI 思考中"
         : isSeatOnline(seat) ? "AI 在线" : "AI 离线";
       const info = [ROLE_LABELS[seat.role], status, seat.id === view.me.id ? "我" : ""].filter(Boolean).join(" · ");
-      if (row.lastChild?.textContent !== info || row.querySelector("strong")?.textContent !== seat.name) {
+      if (row.querySelector("small")?.textContent !== info || row.querySelector("strong")?.textContent !== seat.name) {
         row.replaceChildren(el("span", { class: "initial", "aria-hidden": "true" }, Array.from(seat.name)[0]),
           el("strong", null, seat.name), el("small", null, info));
+        if (seat.id !== view.me.id) {
+          const ping = el("button", {
+            type: "button", class: "text-button mention-person", "aria-label": "点名 " + seat.name,
+            title: "点名 " + seat.name, onClick: () => {
+              if (stage.getChannel().startsWith("terminal/") || stage.el.querySelector(".composer-textarea").disabled) {
+                toast("请切换到可发言的聊天频道。", "warn");
+                return;
+              }
+              closeModal();
+              select("record");
+              requestAnimationFrame(() => { if (current()) stage.addMention(seat.id); });
+            },
+          }, "@");
+          row.append(ping);
+        }
       }
+      const ping = row.querySelector("button");
+      if (ping) ping.hidden = Boolean(view.siteArchived);
     }
     const ruleset = getRulesetMeta(view);
     const art = view.kind === "lounge" ? "lounge" : ruleset.id;
@@ -143,6 +176,7 @@ export function openRoom(root, roomId, user, current, onFatal) {
   const stage = createStageTimeline({
     act,
     presentation: {
+      shortHostName: true,
       channelTools: tools,
       quickDice: quick,
       searchIcon: icon("search", 18),
@@ -166,7 +200,7 @@ export function openRoom(root, roomId, user, current, onFatal) {
     }),
     combat: createCombatPanel({ act }),
     scenes: createScenesPanel({ roomId, act }),
-    studio: createStudioPanel({ roomId, user, act }),
+    studio: createStudioPanel({ roomId, user, act, onBringAgent: bringAI, manageAgentHref: "#agents" }),
   };
   function select(id) {
     if (
@@ -396,9 +430,12 @@ export function openRoom(root, roomId, user, current, onFatal) {
     },
   });
   const resize = () => select(active);
+  const timelineSize = new ResizeObserver(() => stage.resize());
+  timelineSize.observe(stage.el.querySelector(".stage-timeline"));
   narrow.addEventListener("change", resize);
   poller.start();
   return () => {
+    timelineSize.disconnect();
     narrow.removeEventListener("change", resize);
     poller.stop();
     music.pause();

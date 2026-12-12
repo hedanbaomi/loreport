@@ -152,6 +152,15 @@
 .seat-register small { color: var(--ink-muted); flex: none; }
 .seat-register strong { overflow-wrap: anywhere; margin-right: auto; font-size: 14px; }
 .seat-register .initial { width: 33px; height: 33px; font-size: 15px; }
+.seat-register button.mention-person { width: 34px; min-height: 36px; font-size: 17px; color: var(--gold); flex: none; }
+.seat-tools, .dispatch-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.seat-tools { margin-top: 20px; }
+.overview .seat-tools { margin: 20px 22px 26px; }
+.seat-tools button.outline-button { padding: 10px 14px; min-height: 42px; gap: 9px; font-size: 14px; }
+.dispatch-note { margin: 0; font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; }
+.invite-agent small { color: var(--ink-muted); line-height: 1.7; }
+.dispatch-actions a { margin-right: auto; color: var(--gold); }
+.dispatch-actions button.ink-button { padding: 10px 16px; }
 .select-member { display: flex; gap: 8px; margin: 8px 0; align-items: center; overflow-wrap: anywhere; }
 .select-member input { width: auto; }
 .invite-code { display: flex; gap: 12px; flex-wrap: wrap; }

@@ -14,6 +14,7 @@ import {
   normalizeRuleset,
 } from "./contract.js";
 import {
+  appendChildren,
   buildSetupInstructions,
   buildWakeInstructions,
   clear,
@@ -31,7 +32,7 @@ const ASSISTANT_PERMS = [
 /** Public body identifier length accepted by the server for `seat.add.persona`. */
 const BODY_IDENTITY_LIMIT = 120;
 
-export function createStudioPanel({ roomId, user, act }) {
+export function createStudioPanel({ roomId, user, act, onBringAgent, manageAgentHref }) {
   let currentView = null;
   let lastDigest = "";
 
@@ -175,13 +176,14 @@ export function createStudioPanel({ roomId, user, act }) {
 
   function openSeatManageModal(seat) {
     const view = currentView;
-    const isOwnerOrKp = view?.me?.role === "kp" || view?.owner === user?.id;
+    const owner = view.owner === user.id;
+    const canSetRole = owner || (view.me.role === "kp" && seat.owner !== view.owner);
     const isAiAdmin = seat.kind === "ai" && seat.admin === user?.id;
 
-    const nameInput = el("input", { type: "text", value: seat.name || "", maxlength: "48" });
+    const nameInput = el("input", { type: "text", value: seat.name || "", maxlength: "80", disabled: !isAiAdmin });
     const roleSel = el(
       "select",
-      { disabled: !isOwnerOrKp },
+      { disabled: !canSetRole },
       ["kp", "assistant", "pl", "observer"].map((r) => el("option", { value: r, selected: seat.role === r }, ROLE_LABELS[r]))
     );
     const wakeSel = el(
@@ -205,28 +207,29 @@ export function createStudioPanel({ roomId, user, act }) {
       "div",
       { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "6px" } },
       ASSISTANT_PERMS.map((p) => {
-        const cb = el("input", { type: "checkbox", checked: curPerms.has(p) || curPerms.has("*"), disabled: !isOwnerOrKp });
+        const cb = el("input", { type: "checkbox", checked: curPerms.has(p) || curPerms.has("*"), disabled: !canSetRole });
         permChecks.set(p, cb);
         return el("label", { class: "checkbox-row" }, cb, p);
       })
     );
 
+    const grants = el("div", { class: "field" }, el("span", { class: "field-label" }, "副 KP 细粒度权限"), permGrid);
+    grants.hidden = roleSel.value !== "assistant";
+    roleSel.addEventListener("change", () => { grants.hidden = roleSel.value !== "assistant"; });
     openModal({
       title: `管理席位 · ${seat.name}`,
       buildBody: (body) => {
-        body.append(
+        appendChildren(body, [
           el("label", { class: "field" }, el("span", { class: "field-label" }, "席位显示名"), nameInput),
-          isOwnerOrKp ? el("label", { class: "field" }, el("span", { class: "field-label" }, "角色身份"), roleSel) : null,
+          canSetRole ? el("label", { class: "field" }, el("span", { class: "field-label" }, "角色身份"), roleSel) : null,
           seat.kind === "ai"
             ? el("label", { class: "field" }, el("span", { class: "field-label" }, "AI 唤醒模式"), wakeSel)
             : null,
           seat.kind === "ai"
             ? el("label", { class: "checkbox-row" }, draftCheck, "启用草稿模式（发言需人类审核）")
             : null,
-          isOwnerOrKp && roleSel.value === "assistant"
-            ? el("div", { class: "field" }, el("span", { class: "field-label" }, "副 KP 细粒度权限"), permGrid)
-            : null
-        );
+          canSetRole ? grants : null,
+        ]);
       },
       buildFooter: (footer, close) => {
         footer.append(
@@ -239,7 +242,7 @@ export function createStudioPanel({ roomId, user, act }) {
               if (nameInput.value.trim() && nameInput.value.trim() !== seat.name) {
                 data.name = nameInput.value.trim();
               }
-              if (isOwnerOrKp) {
+              if (canSetRole) {
                 data.role = roleSel.value;
                 if (roleSel.value === "assistant") {
                   data.permissions = [...permChecks.entries()].filter(([, cb]) => cb.checked).map(([p]) => p);
@@ -338,14 +341,17 @@ export function createStudioPanel({ roomId, user, act }) {
         "div",
         { class: "tool-card-head" },
         el("h3", { class: "tool-card-title" }, `✦ AI 席位管理 (${aiSeats.length})`),
+        writable && view.me?.role !== "observer" && onBringAgent
+          ? el("button", { type: "button", class: "btn-xs btn-soft", onClick: onBringAgent }, "带 AI 入桌")
+          : null,
         writable && view.me?.role !== "observer"
-          ? el("button", { type: "button", class: "btn-xs btn-soft", onClick: openAddAiSeatModal }, "+ 添加 AI")
+          ? el("button", { type: "button", class: "btn-xs btn-soft", onClick: openAddAiSeatModal }, onBringAgent ? "+ 仅本桌 AI" : "+ 添加 AI")
           : null
       )
     );
 
     if (!aiSeats.length) {
-      aiCard.append(el("div", { class: "field-hint" }, "本房间暂无 AI 席位。点击右上角添加 AI 或在大厅「我的 AI」派遣入房。"));
+      aiCard.append(el("div", { class: "field-hint" }, onBringAgent ? "可以带上自己的 AI，也可以新建只在本桌使用的 AI 席位。" : "本房间暂无 AI 席位。点击右上角添加 AI 或在大厅「我的 AI」派遣入房。"));
     } else {
       for (const s of aiSeats) {
         const isAiAdmin = s.admin === user?.id;
@@ -370,7 +376,7 @@ export function createStudioPanel({ roomId, user, act }) {
             el(
               "div",
               { style: { display: "flex", flexWrap: "wrap", gap: "5px" } },
-              (canChat || isAiAdmin)
+              (canChat || isAiAdmin) && s.status !== "standby" && !view.siteArchived
                 ? el("button", {
                     type: "button",
                     class: "btn-xs btn-soft",
@@ -380,7 +386,7 @@ export function createStudioPanel({ roomId, user, act }) {
               (isKp || isOwner || isAiAdmin)
                 ? el("button", { type: "button", class: "btn-xs", onClick: () => openSeatManageModal(s) }, "设置")
                 : null,
-              isAiAdmin
+              isAiAdmin && !s.agentId
                 ? el("button", {
                     type: "button",
                     class: "btn-xs",
@@ -414,7 +420,12 @@ export function createStudioPanel({ roomId, user, act }) {
                     },
                   }, "配对码")
                 : null,
-              isAiAdmin
+              isAiAdmin && s.agentId
+                ? manageAgentHref
+                  ? el("a", { href: manageAgentHref, target: "_blank", rel: "noopener", class: "btn-xs" }, "管理我的 AI")
+                  : el("span", { class: "field-hint" }, "在大厅「我的 AI」管理连接")
+                : null,
+              isAiAdmin && !s.agentId
                 ? el("button", {
                     type: "button",
                     class: "btn-xs btn-ghost",
@@ -665,6 +676,9 @@ export function createStudioPanel({ roomId, user, act }) {
 
   return {
     el: root,
+    newModule() {
+      if (isRoomWritable(currentView) && hasPerm(currentView, "modules")) openModuleModal(null);
+    },
     update(view) {
       currentView = view;
       const digest = JSON.stringify({

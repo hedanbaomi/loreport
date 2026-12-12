@@ -3,6 +3,7 @@
 import argparse
 import re
 from pathlib import Path
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -37,6 +38,7 @@ def acceptance(base, browser, screenshots=None):
     def create(tab, name, ruleset):
         tab.get_by_role("button", name="创建战役", exact=True).click()
         dialog = tab.get_by_role("dialog")
+        expect(dialog.get_by_label("规则系统")).to_have_value("coc")
         dialog.get_by_label("战役名称").fill(name)
         dialog.get_by_label("规则系统").select_option(ruleset)
         dialog.get_by_role("button", name="创建并入席").click()
@@ -53,6 +55,7 @@ def acceptance(base, browser, screenshots=None):
         for tab in (page, mobile):
             tab.goto(base + "v3/")
             expect(tab.get_by_role("button", name="登录入席")).to_be_visible()
+            expect(tab.locator(".opening-rules")).to_contain_text("CoC")
             expect(tab.locator(".masthead").get_by_test_id("ui-switcher")).to_be_visible()
             expect(tab.get_by_test_id("ui-switch-v3")).to_have_attribute("aria-current", "page")
             expect(tab.get_by_test_id("ui-switch-classic")).to_be_visible()
@@ -133,6 +136,16 @@ def acceptance(base, browser, screenshots=None):
         screenshot(page, "agents")
         page.get_by_role("link", name="战役目录").click()
         create(page, "潮汐档案", "coc")
+        room_url = base + "api/rooms/" + page.url.rsplit("/", 1)[1]
+        initial = ctx.request.get(room_url).json()
+        assert not initial["events"] and not initial["modules"] and len(initial["seats"]) == 1
+        page.get_by_role("button", name="录入剧本").click()
+        script = page.get_by_role("dialog", name="新建模组 / 模板")
+        script.get_by_label("名称", exact=True).fill("夜航")
+        script.get_by_label("正文内容").fill("灯塔下有一间暗室")
+        script.get_by_role("button", name="保存").click()
+        expect(script).to_have_count(0)
+        assert ctx.request.get(room_url).json()["modules"][0]["name"] == "夜航"
         expect(page.get_by_role("button", name="战斗", exact=True)).to_have_count(0)
         page.get_by_role("button", name="邀请码", exact=True).click()
         invitation = page.get_by_role("dialog", name="房间邀请码")
@@ -165,6 +178,29 @@ def acceptance(base, browser, screenshots=None):
         assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
         screenshot(page, "room")
         screenshot(mobile, "room-mobile")
+        assert not guest.request.get(room_url).json()["modules"]
+        response = ctx.request.post(
+            base + "api/agents", data={"name": "星罗", "requestId": str(uuid4())}
+        )
+        assert response.ok
+        page.get_by_role("button", name="带 AI 入席").click()
+        assignment = page.get_by_role("dialog", name="带 AI 入席")
+        expect(assignment).to_contain_text("星罗")
+        expect(assignment).to_contain_text("团友闲聊")
+        assignment.get_by_label("新席位职能").select_option("pl")
+        assignment.get_by_role("button", name="确认入席").click()
+        expect(page.locator(".seat-register li")).to_have_count(3)
+        [ai] = [s for s in ctx.request.get(room_url).json()["seats"] if s["kind"] == "ai"]
+        assert ai["role"] == "pl" and ai["name"] == "星罗"
+        expect(page.get_by_label("当前频道")).to_contain_text("终端 · 星罗")
+        expect(mobile.get_by_label("当前频道")).not_to_contain_text("终端 · 星罗")
+        page.get_by_role("button", name="点名 星罗").click()
+        expect(page.locator(".mention-chip")).to_contain_text("@星罗")
+        page.get_by_test_id("composer-input").fill("你认得这张星图吗？")
+        with page.expect_response(lambda res: res.url == room_url + "/action") as sent:
+            page.get_by_test_id("composer-send").click()
+        assert sent.value.ok and sent.value.request.post_data_json["data"]["mentions"] == [ai["id"]]
+        expect(mobile.get_by_test_id("main-timeline")).to_contain_text("这张星图")
 
         # A compact tool must not reset the active channel or discard its draft.
         input_box.fill("仍在整理场内线索")

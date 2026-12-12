@@ -10,12 +10,14 @@
 
 - `web/v3/` 移除旧海岛页和配套资源。访客在 `opening.js` 选择三个场景中的一个试玩。六个行动均在页面内检定，不写入战役。首屏按需加载站内 WebP，配乐须手动开启。字体子集和许可在 `web/v3/fonts/`。
 - `main.js` 管理账号、目录搜索与状态筛选，继续最近更新的未封存战役。进房后才加载 `room.js`。桌面端保留聊天，地图占满工作区。窄屏切换工具时保留时间线尺寸，返回「记录」后能接着读，草稿按频道保留。
-- `web/v2/js/timeline.js` 为共享时间线增加可选展示参数，V2 沿用原控件。`combat-panel.js` 修正空先攻表显示 `null`。未改变服务端、数据库和 HTTP 合约。README 链接的四张截图来自本机 Chrome、独立临时库和虚构玩家。
+- 首页明示 CoC、D&D 和自定义规则，建团默认选 CoC。新团没有预置模组。`room.js`、`dispatch.js` 从席位栏提供写入剧本、带本人 AI 入席和点名。手机上从「席位」进入。复用现有的个人 AI 列表、换房和房内操作接口。
+- `web/v2/js/timeline.js` 为共享时间线增加可选展示参数，V2 沿用原控件。终端在 AI 离桌时只读。`studio-panel.js` 区分个人 AI 与单桌席位。`dice-panel.js` 的理智、幸运检定只读所选卡片，未填属性时询问本次目标值。`combat-panel.js` 修正空先攻表显示 `null`。未改变服务端、数据库和 HTTP 合约。README 链接的四张截图来自本机 Chrome、独立临时库和虚构玩家。
 
 **本地验证**
 
 - Python 3.11 执行 `py -3.11 -B -W default tests/<脚本>.py`。共 9 套浏览器脚本，9 通过、0 跳过。分别为 `v3_browser_acceptance`、`v2_browser_acceptance`、`browser_acceptance`、`frontend_render_acceptance`、`rules_review_acceptance`、`hosts_browser`、`persona_browser`、`agent_onboarding_browser` 和 `lobby_agents_browser`。V2 测试回收子进程时改用 `communicate()`，复跑不再出现两条管道未关闭警告。
-- `py -3.11 -B -W default -m unittest discover -s tests -p test_async_server.py -v` 共 10 项，10 通过、0 跳过。两份改动的浏览器脚本通过 Ruff，6 份 JS 通过 `node --check`。已运行 `git diff --check` 与 `codegraph sync`。
+- `py -3.11 -B -W default -m unittest discover -s tests -p test_async_server.py -v` 共 10 项，10 通过、0 跳过。两份改动的浏览器脚本通过 Ruff，9 份 JS 通过 `node --check`。已运行 `git diff --check` 与 `codegraph sync`。
+- 补改后复跑上述 9 套浏览器脚本和 10 项服务测试，均通过。V3 新增空桌、主持资料隔离、本人离线 AI 派入、点名请求和终端归属检查。用 `py -3.11 -B data/v3-review/check_viewports.py revised-layout guest rooms` 额外检查 28 种窗口尺寸下的主要界面。标题星轨伸出文字框，页面本身无横向溢出，按钮无相互遮挡。脚本和记录仅在本地，不涉及真实模型。
 - 首页从 320×568 到 1440×900 的 7 组版面检查均通过。两种尺寸的本地 Chrome 冷加载均未发现坏请求，布局偏移为 0。设计检查按实际中文文案、原生 CSS 入场和交互剧情人工复核 3 个模板检查项。手机仍使用完整首图（约 386 KiB）。未用实体手机验收，未跑全量后端套件。
 
 ## 2026-12-11
