@@ -3,8 +3,11 @@ import {
   ROLE_LABELS,
   getRulesetMeta,
   getTabsForRuleset,
+  isSeatOnline,
+  isSeatThinking,
 } from "/v2/js/contract.js";
-import { el, openModal, closeModal, toast, uid } from "/v2/js/dom.js";
+import { icon } from "./icons.js";
+import { el, openModal, closeModal, copyText, toast, uid } from "/v2/js/dom.js";
 import { createStageTimeline } from "/v2/js/timeline.js";
 import { createDicePanel } from "/v2/js/dice-panel.js";
 import { createSheetPanel } from "/v2/js/sheet-panel.js";
@@ -13,12 +16,12 @@ import { createScenesPanel } from "/v2/js/scenes-panel.js";
 import { createStudioPanel } from "/v2/js/studio-panel.js";
 
 const chapters = {
-  record: "桌面记录",
-  dice: "骰盘",
-  sheet: "角色卡册",
-  combat: "战斗",
-  scenes: "地图与线索",
-  studio: "团务",
+  record: ["桌面记录", "记录", "book"],
+  dice: ["骰盘", "骰盘", "dice"],
+  sheet: ["角色卡册", "角色", "sheet"],
+  combat: ["战斗", "战斗", "combat"],
+  scenes: ["地图与线索", "场景", "map"],
+  studio: ["团务", "团务", "studio"],
 };
 
 export function openRoom(root, roomId, user, current, onFatal) {
@@ -35,7 +38,14 @@ export function openRoom(root, roomId, user, current, onFatal) {
     "连接中断，正在重连",
   );
   const bar = el("nav", { class: "chapter-tabs", "aria-label": "房间工具" });
-  const content = el("section", { class: "chapter-page" });
+  const content = el("section", { class: "chapter-page", "aria-label": "战役工具" });
+  const journal = el("section", { class: "journal", "aria-label": "频道记录" });
+  const table = el("article", { class: "session-desk" });
+  const roster = el("ul", { class: "seat-register" });
+  const cover = el("div", { class: "room-cover" });
+  const overview = el("aside", { class: "overview" }, cover,
+    el("h2", null, icon("people"), "本桌席位"), roster);
+  const narrow = matchMedia("(max-width: 880px)");
   const channel = el("select", {
     "aria-label": "当前频道",
     onChange: () => stage.setChannel(channel.value),
@@ -55,75 +65,67 @@ export function openRoom(root, roomId, user, current, onFatal) {
         if (view?.invite)
           openModal({
             title: "房间邀请码",
-            buildBody: (b) => b.append(el("code", null, view.invite)),
+            buildBody: (b) => {
+              const code = view.invite;
+              const copy = el("button", { type: "button", class: "outline-button", onClick: async () => {
+                const success = await copyText(code);
+                if (current()) toast(success ? "邀请码已复制" : "请选中邀请码手动复制", success ? "ok" : "warn");
+              } }, icon("copy", 16), "复制");
+              b.append(el("div", { class: "invite-code" }, el("code", null, code), copy));
+            },
           });
       },
     },
     "邀请码",
   );
-  const members = el(
-    "button",
-    {
-      type: "button",
-      class: "text-button",
-      onClick: () => {
-        if (!view) return;
-        openModal({
-          title: "本桌席位",
-          buildBody: (b) =>
-            b.append(
-              el(
-                "ul",
-                { class: "seat-register" },
-                view.seats.map((s) =>
-                  el(
-                    "li",
-                    null,
-                    el("strong", null, s.name),
-                    el(
-                      "span",
-                      null,
-                      [ROLE_LABELS[s.role], s.kind === "ai" ? "AI" : "人类"]
-                        .filter(Boolean)
-                        .join(" · "),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        });
-      },
-    },
-    "席位",
-  );
-  const tools = el(
-    "div",
-    { class: "record-tools" },
-    channel,
-    chooseDM,
-    members,
-    invite,
-  );
-  root.replaceChildren(
-    el(
-      "article",
-      { class: "session-desk" },
-      el(
-        "header",
-        { class: "chapter-title" },
-        el(
-          "div",
-          null,
-          el("a", { class: "back-link", href: "#" }, "← 战役目录"),
-          title,
-        ),
-        el("div", null, metadata, offline),
-      ),
-      bar,
-      tools,
-      content,
-    ),
-  );
+  const members = el("button", { type: "button", class: "text-button", onClick: () => {
+    if (view) openModal({
+      title: "本桌席位",
+      buildBody: b => b.append(roster),
+      onClose: () => overview.append(roster),
+    });
+  } }, icon("people", 17), "席位");
+  const tools = el("div", { class: "record-tools" }, channel, chooseDM);
+  const back = el("a", { class: "back-link", href: "#", "aria-label": "← 战役目录", title: "战役目录" }, icon("left", 19));
+  const toolbar = el("header", { class: "room-toolbar" },
+    el("div", { class: "chapter-title" }, back,
+      el("div", { class: "room-heading" }, title, metadata), offline, members, invite),
+    bar);
+  table.append(toolbar, journal, content);
+  root.replaceChildren(table);
+
+  // Keep stable seats in place while new chat events arrive.
+  const seatRows = new Map();
+  function showSeats() {
+    const ids = new Set(view.seats.map(s => s.id));
+    for (const [id, row] of seatRows) {
+      if (!ids.has(id)) {
+        row.remove();
+        seatRows.delete(id);
+      }
+    }
+    for (const seat of view.seats) {
+      let row = seatRows.get(seat.id);
+      if (!row) {
+        row = el("li");
+        seatRows.set(seat.id, row);
+        roster.append(row);
+      }
+      const status = seat.kind !== "ai" ? "" : isSeatThinking(seat) ? "AI 思考中"
+        : isSeatOnline(seat) ? "AI 在线" : "AI 离线";
+      const info = [ROLE_LABELS[seat.role], status, seat.id === view.me.id ? "我" : ""].filter(Boolean).join(" · ");
+      if (row.lastChild?.textContent !== info || row.querySelector("strong")?.textContent !== seat.name) {
+        row.replaceChildren(el("span", { class: "initial", "aria-hidden": "true" }, Array.from(seat.name)[0]),
+          el("strong", null, seat.name), el("small", null, info));
+      }
+    }
+    const ruleset = getRulesetMeta(view);
+    const art = view.kind === "lounge" ? "lounge" : ruleset.id;
+    if (cover.dataset.art !== art) {
+      cover.dataset.art = art;
+      cover.textContent = view.kind === "lounge" ? "团友闲聊" : ruleset.label;
+    }
+  }
 
   async function act(op, data, actionId = uid("act")) {
     if (!current() || !view || view.siteArchived)
@@ -133,16 +135,27 @@ export function openRoom(root, roomId, user, current, onFatal) {
     poller.poke();
     return result;
   }
+  const quick = el("button", {
+    class: "btn-ghost btn-sm",
+    type: "button",
+    onClick: () => select("dice"),
+  }, icon("dice", 18), "检定");
   const stage = createStageTimeline({
     act,
-    onOpenQuickDice: () => select("dice"),
+    presentation: {
+      channelTools: tools,
+      quickDice: quick,
+      searchIcon: icon("search", 18),
+      icPlaceholder: "输入场内叙事或台词…",
+    },
     onChannelChange: (id) => {
       channel.value = id;
     },
   });
+  journal.append(stage.el);
   const dice = createDicePanel({ act });
   const panels = {
-    record: stage,
+    record: { el: overview, update: showSeats },
     dice,
     sheet: createSheetPanel({
       act,
@@ -161,14 +174,25 @@ export function openRoom(root, roomId, user, current, onFatal) {
       !Array.from(bar.children).some((b) => b.dataset.chapter === id)
     )
       return;
+    const leavingJournal = journal.contains(document.activeElement);
     active = id;
     for (const btn of bar.children)
       btn.setAttribute("aria-pressed", String(btn.dataset.chapter === id));
-    tools.hidden = id !== "record";
+    // Retain measured scroll bounds while a tool covers the journal. A hidden
+    // scroller reports zero height and would discard the reader's unread position.
+    journal.inert = id === "scenes" || (narrow.matches && id !== "record");
+    content.hidden = narrow.matches && id === "record";
+    table.dataset.chapter = id;
     content.dataset.chapter = id;
     const panel = panels[id];
-    if (content.firstChild !== panel.el) content.replaceChildren(panel.el);
+    if (content.firstChild !== panel.el) {
+      content.replaceChildren(panel.el);
+      content.scrollTop = 0;
+    }
     panel.update(view);
+    if (leavingJournal && journal.inert) {
+      bar.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+    }
   }
 
   function newDM() {
@@ -299,6 +323,7 @@ export function openRoom(root, roomId, user, current, onFatal) {
     if (view && next.accessRevision !== view.accessRevision) closeModal();
     view = next;
     title.textContent = view.name;
+    title.title = view.name;
     metadata.textContent = [
       view.kind === "lounge" ? "公共闲聊" : getRulesetMeta(view).shortLabel,
       ROLE_LABELS[view.me.role],
@@ -333,20 +358,28 @@ export function openRoom(root, roomId, user, current, onFatal) {
     if (ids.join() !== tabSignature) {
       tabSignature = ids.join();
       bar.replaceChildren(
-        ...ids.map((id) =>
-          el(
+        ...ids.map((id) => {
+          const [label, compact, glyph] = chapters[id];
+          return el(
             "button",
             {
               type: "button",
+              "aria-label": label,
               dataset: { chapter: id },
               onClick: () => select(id),
             },
-            chapters[id],
-          ),
-        ),
+            icon(glyph, 17),
+            el("span", { class: "chapter-name" }, label),
+            el("span", { class: "chapter-short" }, compact),
+          );
+        }),
       );
     }
-    if (active !== "record") stage.update(view);
+    if (!options.some(([id]) => id === stage.getChannel()))
+      stage.setChannel(options[0][0]);
+    stage.update(view);
+    if (active !== "record") showSeats();
+    quick.hidden = !ids.includes("dice");
     select(ids.includes(active) ? active : "record");
     if (pendingDM && options.some(([id]) => id === pendingDM)) {
       stage.setChannel(pendingDM);
@@ -362,8 +395,11 @@ export function openRoom(root, roomId, user, current, onFatal) {
       offline.hidden = ok;
     },
   });
+  const resize = () => select(active);
+  narrow.addEventListener("change", resize);
   poller.start();
   return () => {
+    narrow.removeEventListener("change", resize);
     poller.stop();
     music.pause();
     sound.pause();

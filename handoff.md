@@ -2,7 +2,23 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-11
+## 当前交接点 · 2026-12-12
+
+### V3 跑团桌候选方案 A
+
+分支 `codex/v3-redesign`，基线 `main@1d760e2`。本轮以草稿 PR 交审，保留经典版为默认入口。最终替换方案待选，未合并或部署。
+
+- `web/v3/` 移除旧海岛页和配套资源。访客在 `opening.js` 选择三个场景中的一个试玩。六个行动均在页面内检定，不写入战役。首屏按需加载站内 WebP，配乐须手动开启。字体子集和许可在 `web/v3/fonts/`。
+- `main.js` 管理账号、目录搜索与状态筛选，继续最近更新的未封存战役。进房后才加载 `room.js`。桌面端保留聊天，地图占满工作区。窄屏切换工具时保留时间线尺寸，返回「记录」后能接着读，草稿按频道保留。
+- `web/v2/js/timeline.js` 为共享时间线增加可选展示参数，V2 沿用原控件。`combat-panel.js` 修正空先攻表显示 `null`。未改变服务端、数据库和 HTTP 合约。README 链接的四张截图来自本机 Chrome、独立临时库和虚构玩家。
+
+**本地验证**
+
+- Python 3.11 执行 `py -3.11 -B -W default tests/<脚本>.py`。共 9 套浏览器脚本，9 通过、0 跳过。分别为 `v3_browser_acceptance`、`v2_browser_acceptance`、`browser_acceptance`、`frontend_render_acceptance`、`rules_review_acceptance`、`hosts_browser`、`persona_browser`、`agent_onboarding_browser` 和 `lobby_agents_browser`。V2 测试回收子进程时改用 `communicate()`，复跑不再出现两条管道未关闭警告。
+- `py -3.11 -B -W default -m unittest discover -s tests -p test_async_server.py -v` 共 10 项，10 通过、0 跳过。两份改动的浏览器脚本通过 Ruff，6 份 JS 通过 `node --check`。已运行 `git diff --check` 与 `codegraph sync`。
+- 首页从 320×568 到 1440×900 的 7 组版面检查均通过。两种尺寸的本地 Chrome 冷加载均未发现坏请求，布局偏移为 0。设计检查按实际中文文案、原生 CSS 入场和交互剧情人工复核 3 个模板检查项。手机仍使用完整首图（约 386 KiB）。未用实体手机验收，未跑全量后端套件。
+
+## 2026-12-11
 
 ### [PR #6](https://github.com/hedanbaomi/loreport/pull/6) 复审修复
 

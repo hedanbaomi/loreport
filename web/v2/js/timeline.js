@@ -17,7 +17,7 @@ const PORTRAYAL_LABELS = {
   system: "系统",
 };
 
-export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
+export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, presentation = {} }) {
   let currentView = null;
   let activeChannel = "ic"; // "ic" | "ooc" | "dm/<id>" | "terminal/<seatId>"
   let searchFilter = "";
@@ -55,6 +55,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
 
   const searchInput = el("input", {
     type: "search",
+    "aria-label": "筛选频道消息",
     placeholder: "筛选当前频道消息…",
     style: { width: "180px", padding: "4px 9px", fontSize: "12px" },
     hidden: true,
@@ -68,6 +69,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
     type: "button",
     class: "btn-ghost btn-sm",
     title: "搜索消息",
+    "aria-label": "搜索消息",
     onClick: () => {
       searchOpen = !searchOpen;
       searchInput.hidden = !searchOpen;
@@ -79,7 +81,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
         applySearchFilter();
       }
     },
-  }, "⌕");
+  }, presentation.searchIcon ?? "⌕");
 
   const terminalReqBtn = el("button", {
     type: "button",
@@ -91,7 +93,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
   const stageHeader = el(
     "div",
     { class: "stage-header" },
-    el("div", { class: "stage-channel-info" }, channelDot, channelTitleEl, channelDescEl),
+    el("div", { class: "stage-channel-info" }, presentation.channelTools ?? [channelDot, channelTitleEl], channelDescEl),
     el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, thinkingStrip, terminalReqBtn, searchInput, searchToggleBtn)
   );
 
@@ -198,7 +200,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
 
   const mentionChipsWrap = el("div", { class: "mention-chips" });
 
-  const quickDiceBtn = el("button", {
+  const quickDiceBtn = presentation.quickDice ?? el("button", {
     type: "button",
     class: "btn-ghost btn-sm",
     onClick: () => {
@@ -208,6 +210,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
 
   const composerTextarea = el("textarea", {
     class: "composer-textarea",
+    "aria-label": "输入消息",
     rows: "2",
     placeholder: "输入场内描写或对话…（Enter 发送，Shift+Enter 换行）",
     "data-testid": "composer-input",
@@ -248,7 +251,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
     el(
       "div",
       { class: "composer-toolbar" },
-      el("div", { class: "composer-toolbar-left" }, channelSeg, npcAliasSelect, mentionSelect),
+      el("div", { class: "composer-toolbar-left" }, presentation.channelTools ? null : channelSeg, npcAliasSelect, mentionSelect),
       el("div", { class: "composer-toolbar-right" }, quickDiceBtn)
     ),
     mentionChipsWrap,
@@ -682,7 +685,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
     if (!writable) {
       composerTextarea.placeholder = reason;
     } else if (activeChannel === "ic") {
-      composerTextarea.placeholder = "输入场内叙事或台词…（Enter 发送，Shift+Enter 换行）";
+      composerTextarea.placeholder = presentation.icPlaceholder ?? "输入场内叙事或台词…（Enter 发送，Shift+Enter 换行）";
     } else if (activeChannel === "ooc") {
       composerTextarea.placeholder = "输入场外讨论 (OOC)…";
     } else if (activeChannel.startsWith("dm/")) {

@@ -1,5 +1,5 @@
 import { api, requestJson } from "/v2/js/api.js";
-import { el, uid, toast, closeModal } from "/v2/js/dom.js";
+import { el, uid, toast, closeModal, formatRelativeTime } from "/v2/js/dom.js";
 import {
   ROLE_LABELS,
   buildUiUrl,
@@ -10,12 +10,35 @@ import {
   switchToUI,
 } from "/v2/js/contract.js";
 import { mountLobbyAgents } from "/agents.js";
-import { openRoom } from "./room.js";
-
-import { islandDesk } from "./island.js";
-import { mountAll, unmountAll } from "./assets/moments/moments.js";
+import { opening } from "./opening.js";
+import { icon } from "./icons.js";
 
 const root = document.querySelector("#desk");
+const header = document.querySelector(".masthead");
+const modalLayer = document.querySelector("#modal-layer");
+let returnFocus;
+
+// The shared room panels use a single modal layer outside the main content.
+// Match the focus and background behavior of the native entry dialogs.
+new MutationObserver(() => {
+  const dialog = modalLayer.querySelector('[role="dialog"]');
+  if (dialog) {
+    returnFocus ??= document.activeElement;
+    const title = dialog.querySelector(".modal-title");
+    title.id = "room-dialog-title";
+    dialog.setAttribute("aria-labelledby", title.id);
+    root.inert = header.inert = true;
+    if (!dialog.contains(document.activeElement)) {
+      const field = dialog.querySelector('input:not([type="hidden"], :disabled), textarea:enabled');
+      (field ?? dialog.querySelector("button")).focus({ preventScroll: true });
+    }
+  } else if (returnFocus) {
+    root.inert = header.inert = false;
+    if (returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
+    returnFocus = null;
+  }
+}).observe(modalLayer, { childList: true });
+
 document.querySelector(".skip-link").addEventListener("click", (event) => {
   event.preventDefault();
   root.focus();
@@ -152,37 +175,21 @@ function showAuth(settings, current) {
     tabs.append(tab);
   }
   choose("login");
+  const close = button(icon("close"), () => login.close(), "text-button");
+  close.setAttribute("aria-label", "关闭");
   const login = el("dialog", { class: "entry-dialog", "aria-label": "账号入口" },
-    el("div", { class: "dialog-top" }, title, button("关闭", () => login.close(), "text-button")), tabs, form);
-  const enter = button("登录入席  ↗", () => {
+    el("div", { class: "dialog-top" }, title, close), tabs, form);
+  const leave = opening(root, () => {
     login.showModal();
     form.querySelector("input")?.focus();
   });
-  const statement = el("p", { class: "lead mo-wh__text", "data-moment": "word-highlight" },
-    "与团友和自己的 AI ", el("strong", null, "同桌叙事、掷骰、探图。"));
-  const landing = el("section", { class: "landing hero", "data-enter": true },
-    el("div", { class: "wrap" },
-      el("div", { class: "landing-head hero-text" },
-        el("h1", null, "幕间", el("span", null, "跑团桌")),
-        el("div", { class: "landing-action" }, statement,
-          el("div", { class: "landing-links" }, el("a", { href: "/agent/setup.md" }, "Agent 接入指南 ↗"), enter))),
-      islandDesk()));
-  root.replaceChildren(landing, login);
-  void mountAll(landing).then(() => { if (!current()) unmountAll(landing); });
-  document.documentElement.classList.add("m-enter");
-  const enterTimer = setTimeout(() => {
-    document.documentElement.classList.add("m-enter-done");
-  }, 700);
-  void import("./assets/motion/motion.js")
-    .then(({ refresh }) => {
-      if (current()) refresh();
-    })
-    .catch(() => {
-      document.documentElement.classList.add("m-enter-done");
-    });
+  root.append(login);
+  login.addEventListener("close", () => {
+    form.reset();
+    message.textContent = "";
+  });
   return () => {
-    clearTimeout(enterTimer);
-    unmountAll(landing);
+    leave();
     if (login.open) login.close();
   };
 }
@@ -195,6 +202,8 @@ function roomForm(mode, current) {
   });
   const input = el("input", {
     name: create ? "name" : "invite",
+    type: "text",
+    autocomplete: "off",
     required: true,
     maxlength: 80,
   });
@@ -209,9 +218,19 @@ function roomForm(mode, current) {
   );
   const rule = el("input", {
     name: "rule",
+    type: "text",
     maxlength: 48,
     placeholder: "选填",
   });
+  const ruleHint = el("small", { id: "ruleset-hint" });
+  ruleset.setAttribute("aria-describedby", ruleHint.id);
+  const describeRules = () => {
+    const meta = getRulesetMeta(ruleset.value);
+    ruleHint.textContent = meta.description;
+    rule.placeholder = "选填，如 " + meta.defaultRuleName;
+  };
+  describeRules();
+  ruleset.addEventListener("change", describeRules);
   const message = el("p", { class: "form-message", role: "alert" });
   const submit = el(
     "button",
@@ -224,7 +243,7 @@ function roomForm(mode, current) {
     { class: "desk-form" },
     el("h2", null, create ? "创建战役" : "凭邀请入席"),
     field(create ? "战役名称" : "邀请码", input),
-    create ? [field("规则系统", ruleset), field("规则名称", rule)] : null,
+    create ? [field("规则系统", ruleset), ruleHint, field("规则名称", rule)] : null,
     message,
     el("div", { class: "form-actions" }, submit, cancel),
   );
@@ -239,7 +258,7 @@ function roomForm(mode, current) {
             ruleset: ruleset.value,
             rule: rule.value.trim(),
           })
-        : await api.joinRoom(input.value);
+        : await api.joinRoom(input.value.trim());
       if (current() && dialog.open) {
         dialog.close();
         location.hash = "room/" + encodeURIComponent(result.id);
@@ -259,16 +278,9 @@ function roomForm(mode, current) {
 
 function showLobby(session, agents, current) {
   const { user, rooms } = session;
-  const nav = el(
-    "nav",
-    { class: "index-tabs", "aria-label": "个人目录" },
-    el("a", { href: "#", "aria-current": agents ? null : "page" }, "战役目录"),
-    el(
-      "a",
-      { href: "#agents", "aria-current": agents ? "page" : null },
-      "我的 AI",
-    ),
-  );
+  const nav = el("nav", { class: "index-tabs", "aria-label": "个人目录" },
+    el("a", { href: "#", "aria-current": agents ? null : "page" }, icon("book"), "战役目录"),
+    el("a", { href: "#agents", "aria-current": agents ? "page" : null }, icon("star"), "我的 AI"));
   const logout = button(
     "退出",
     async () => {
@@ -289,13 +301,25 @@ function showLobby(session, agents, current) {
     "text-button",
   );
   const shelf = el("section", { class: "directory-content" });
+  const lounge = button([icon("chat"), "团友闲聊"], async () => {
+    lounge.disabled = true;
+    try {
+      const result = await api.enterLounge();
+      if (current()) location.hash = "room/" + encodeURIComponent(result.id);
+    } catch (err) {
+      if (current()) toast(err.message, "error");
+    } finally { lounge.disabled = false; }
+  }, "text-button");
+  nav.append(lounge);
   root.replaceChildren(
     el("div", { class: "directory" },
       el("header", { class: "directory-head" },
-        el("div", null, el("p", { class: "overline", lang: "en" }, "CAMPAIGN DESK"), el("h1", null, "跑团大厅")),
-        el("div", { class: "account-tools" }, el("strong", null, user.name),
-          user.isAdmin ? el("a", { href: "/admin" }, "站点管理 ↗") : null, logout)),
-      nav, shelf));
+        el("div", { class: "account-tools" },
+          el("span", { class: "initial", "aria-hidden": "true" }, Array.from(user.name)[0]),
+          el("strong", null, user.name),
+          user.isAdmin ? el("a", { href: "/admin" }, "站点管理 ↗") : null, logout),
+        nav),
+      shelf));
   if (agents) {
     const entity = {
       "&": "&amp;",
@@ -318,82 +342,58 @@ function showLobby(session, agents, current) {
         }),
     });
   }
-  const campaigns = rooms.filter((r) => r.type !== "lounge");
-  const lounge = button(
-    "团友闲聊",
-    async () => {
-      lounge.disabled = true;
-      try {
-        const result = await api.enterLounge();
-        if (current()) location.hash = "room/" + result.id;
-      } catch (err) {
-        toast(err.message, "error");
-      } finally {
-        lounge.disabled = false;
-      }
-    },
-    "text-button",
-  );
-  shelf.append(
-    el(
-      "div",
-      { class: "register-head" },
-      el("h2", null, "我的战役"),
-      el("span", null, campaigns.length + " 场"),
-    ),
-    el(
-      "div",
-      { class: "directory-actions" },
-      button("创建战役", () => roomForm("create", current)),
-      button("凭邀请入席", () => roomForm("join", current), "outline-button"),
-      lounge,
-    ),
-  );
+  renderDirectory(shelf, rooms.filter((r) => r.type !== "lounge"), current);
+}
+
+function renderDirectory(shelf, campaigns, current) {
+  const archived = room => room.archived || room.siteArchived;
+  // Room summaries arrive in last-updated order. Only offer to resume an active campaign.
+  const recent = campaigns.find(room => !archived(room));
+  const roomLink = room => "#room/" + encodeURIComponent(room.id);
+  const art = { dnd: "citadel", coc: "grove", custom: "meridian" };
   const filter = el("select", { "aria-label": "筛选战役状态" },
-    [["all", "全部状态"], ["active", "进行中"], ["archived", "已封存"]].map(([value, label]) => el("option", { value }, label)));
+    [["all", "全部状态"], ["active", "进行中"], ["archived", "已封存"]]
+      .map(([value, label]) => el("option", { value }, label)));
+  const search = el("input", { type: "search", "aria-label": "搜索战役", placeholder: "搜索战役" });
   const list = el("div", { class: "campaign-list" });
-  shelf.append(el("div", { class: "list-tools" }, el("label", null, "战役状态 ", filter)), list);
+  const counter = el("span", { class: "campaign-count", role: "status" });
+  shelf.append(
+    el("section", { class: "lobby-banner", dataset: { art: recent ? getRulesetMeta(recent).id : "dnd" } },
+      recent ? el("p", { class: "recent-label" }, icon("book", 17), "最近更新", " · ", formatRelativeTime(recent.updated)) : null,
+      el("h1", null, recent ? recent.name : "跑团大厅"),
+      el("div", { class: "directory-actions" },
+        recent ? el("a", { class: "resume", href: roomLink(recent) }, "继续战役", icon("arrow", 18)) : null,
+        button([icon("plus", 18), "创建战役"], () => roomForm("create", current), recent ? "outline-button" : "ink-button"),
+        button([icon("join", 18), "凭邀请入席"], () => roomForm("join", current), "outline-button"))),
+    el("div", { class: "register-head" },
+      el("h2", null, "我的战役", counter),
+      campaigns.length ? el("div", { class: "list-tools" }, el("label", { class: "search" }, icon("search", 17), search), filter) : null),
+    list);
   function renderCampaigns() {
-    const visible = campaigns.filter((room) => filter.value === "all" || Boolean(room.archived) === (filter.value === "archived"));
+    const query = search.value.toLocaleLowerCase().trim();
+    const visible = campaigns.filter(room =>
+      (filter.value === "all" || Boolean(archived(room)) === (filter.value === "archived")) &&
+      room.name.toLocaleLowerCase().includes(query));
+    counter.textContent = String(visible.length);
     list.replaceChildren();
-    if (!visible.length)
-      list.append(
-        el(
-          "p",
-          { class: "empty-copy" },
-          campaigns.length ? "此筛选下没有战役。" : "还没有战役。创建一桌，或输入团友给你的邀请码。",
-        ),
-      );
+    if (!visible.length) {
+      list.append(el("div", { class: "empty-copy" }, icon("book", 34),
+        el("p", null, !campaigns.length ? "还没有战役。创建一桌，或输入团友给你的邀请码。"
+          : query ? "没找到符合条件的战役。" : "此筛选下没有战役。")));
+    }
     for (const room of visible) {
-      list.append(
-        el(
-          "a",
-          { class: "catalog-row", href: "#room/" + encodeURIComponent(room.id) },
-          el(
-            "div",
-            null,
-            el("h3", null, room.name),
-            el(
-              "p",
-              null,
-              [
-                getRulesetMeta(room).shortLabel,
-                ROLE_LABELS[room.role] || room.role,
-                room.seats + " 席",
-              ].join(" · "),
-            ),
-          ),
-          el(
-            "span",
-            { class: "room-state" },
-            room.archived ? "已封存" : "进行中",
-          ),
-          el("span", { "aria-hidden": "true" }, "↗"),
-        ),
-      );
+      const rules = getRulesetMeta(room);
+      list.append(el("a", { class: "catalog-row", href: roomLink(room) },
+        el("img", { src: "./art/" + art[rules.id] + ".webp", loading: "lazy", width: 165, height: 91, alt: "" }),
+        el("div", { class: "catalog-info" }, el("h3", null, room.name),
+          el("p", null, [rules.shortLabel, ROLE_LABELS[room.role] || room.role, room.seats + " 席"].join(" · "))),
+        el("span", { class: archived(room) ? "room-state archived" : "room-state" },
+          room.siteArchived ? "站点封存" : room.archived ? "已封存" : "进行中"),
+        icon("right", 18)));
     }
   }
   filter.addEventListener("change", renderCampaigns);
+  search.addEventListener("input", renderCampaigns);
   renderCampaigns();
 }
 
@@ -414,11 +414,14 @@ async function route() {
   try {
     const session = await api.getMe();
     if (!current()) return;
+    document.documentElement.dataset.screen = !session.user ? "opening" : roomId ? "room" : "lobby";
     if (!session.user) {
       dispose = showAuth(session.settings || {}, current);
       return;
     }
     if (roomId) {
+      const { openRoom } = await import("./room.js");
+      if (!current()) return;
       dispose = openRoom(root, roomId, session.user, current, (err) => {
         if (!current()) return;
         history.replaceState(null, "", location.pathname);
@@ -429,10 +432,10 @@ async function route() {
     }
   } catch (err) {
     if (current())
-      root.replaceChildren(
+      root.replaceChildren(el("div", { class: "connection-error" },
         el("p", { role: "alert" }, err.message),
         button("重新连接", route),
-      );
+      ));
   }
 }
 

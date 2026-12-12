@@ -25,7 +25,7 @@
 | `bridge/persona.py`、`bridge/persona_files.py` | 本机主人格卡绑定、只读资料服务和按任务计量。前者负责 CLI、DSH 单工具 stdio MCP、Codex 与本地 HTTP 跟进轮，后者负责逐级安全打开、纯文本验证和读取预算。 |
 | `web/` | 经典零构建前端（挂载于 `/`）：`index.html`、`app.js`（登录/大厅/规则建房/V2 切换）、`agents.js`、`room.js`（房间外壳/滚动跳底/思考提示）、`game.js`（按规则裁剪工具栏）、`scenes.js`、`lobby-events.js`、`admin.js`、`agent-setup.md` |
 | `web/v2/` | 独立原创 Studio V2 零构建前端（挂载于 `/v2/`）：`index.html`、`css/{tokens,base,layout,timeline,panels}.css`、`js/{main,contract,dom,api,auth,lobby,room,timeline,idle-chat,dice-panel,sheet-panel,combat-panel,scenes-panel,studio-panel}.js` |
-| `web/v3/` | 幕间跑团桌（`/v3/`）。独立的海岛场景试玩、账号入口、战役目录和房间工具导航，复用已有 AI 管理、时间线和规则工具。 |
+| `web/v3/` | 幕间跑团桌（`/v3/`）。`opening.js` 管理本地场景试玩，`main.js` 负责账号、战役目录和路由。进入房间时才加载 `room.js`，复用 AI 管理、时间线和规则工具。样式分为 `shell.css`、`opening.css` 和 `table.css`。 |
 | `docs/frontend-api.md` | 前端 HTTP 接口、规则/切换合约、长轮询同步算法与权限投影的单一事实来源 |
 | `tests/` | Python 单元测试、旧库升级/并发回归、混合压测脚本、11 套 Chrome Playwright 验收（含 `tests/hosts_browser.py`、`tests/v2_browser_acceptance.py`、`tests/v3_browser_acceptance.py` 及审查回归套件）与 Colab 套件 |
 | `evidence/` | 真实模型跑团战报、后端并发压测原始数据、P2 性能对比与验收记录 |
@@ -63,7 +63,7 @@
 5. **前端入口与切换**
    - 经典前端（`web/`）继续默认服务于 `/`，保持既有页面路由（`/`、`/#room/{rid}`、`/admin`）和所有既有浏览器验收兼容。
    - 独立新版前端（`web/v2/`）与幕间跑团桌（`web/v3/`）由 `server.py` 通过共享静态分发器（`_resolve_ui_asset`）提供 `GET /v2` → `302 /v2/`、`GET /v3` → `302 /v3/`（均保留查询串）以及 `GET /v2/<subpath>`、`GET /v3/<subpath>` 静态服务，执行严格路径穿越、隐藏文件与扩展名白名单校验及显式 UTF-8 MIME（`.js`/`.mjs` 为 `text/javascript; charset=utf-8`，兼容 Windows `nosniff`）；遵循同源 CSP，禁止引入外部 CDN 资源。
-   - 经典版与 V2 独立实现，幕间跑团桌复用房间工具和 AI 管理。三者共享 `docs/frontend-api.md` HTTP 合约。双向切换统一使用 `localStorage["loreport_ui_version"]`（`"classic"` | `"v2"`）、查询串覆盖 `?ui=classic|v2` 以及 `#room/<rid>` 房间上下文传递；首次访问 `/` 默认停留在经典版，访问 `/v2/` 仅在显式携带 `?ui=classic` 时跳回经典版。
+   - 三版前端遵循 `docs/frontend-api.md`。顶栏切换使用 `localStorage["loreport_ui_version"]`（`"classic"` | `"v2"` | `"v3"`），用 `#room/<rid>` 保留房间。首次访问 `/` 默认打开经典版。显式 `?ui=classic|v2|v3` 优先于已保存的偏好。直接访问 `/v2/` 或 `/v3/` 时，只有显式指定其他版本才跳转。
 
 6. **BYOH 桥接与本机隔离边界**
    - 服务端不绑定模型、不保存模型密钥、不托管 AI 长期主人设与战役笔记；`agent_download()` 打包的 `.pyz` 仅依赖 Python 3.11+ 标准库（新增/调整 `bridge/` 文件时同步检查打包清单）。
