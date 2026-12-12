@@ -4,7 +4,7 @@
  */
 
 import { hasPerm, isRoomWritable } from "./contract.js";
-import { appendChildren, clear, el, openModal, toast } from "./dom.js";
+import { clear, el, openModal, toast } from "./dom.js";
 
 export function createCombatPanel({ act }) {
   let currentView = null;
@@ -250,11 +250,13 @@ export function createCombatPanel({ act }) {
     // 2. Initiative Roster Card
     const initHeaderActions = el("div", { style: { display: "flex", gap: "4px", flexWrap: "wrap" } });
     if (isCombatAdmin) {
-      appendChildren(initHeaderActions, [
+      initHeaderActions.append(
         el("button", { type: "button", class: "btn-xs btn-soft", onClick: openAddUnitModal }, "+ 单位"),
-        el("button", { type: "button", class: "btn-xs", onClick: openBatchUnitsModal }, "批量"),
-        units.length
-          ? el("button", {
+        el("button", { type: "button", class: "btn-xs", onClick: openBatchUnitsModal }, "批量")
+      );
+      if (units.length) {
+        initHeaderActions.append(
+          el("button", {
               type: "button",
               class: "btn-xs",
               onClick: async () => {
@@ -266,8 +268,8 @@ export function createCombatPanel({ act }) {
                 }
               },
             }, "自动 1d20")
-          : null,
-      ]);
+        );
+      }
     }
 
     const initList = el("div", { class: "init-list" });

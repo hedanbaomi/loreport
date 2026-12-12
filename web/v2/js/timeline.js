@@ -17,7 +17,7 @@ const PORTRAYAL_LABELS = {
   system: "系统",
 };
 
-export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, presentation = {} }) {
+export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, emptyState, compactComposer = false }) {
   let currentView = null;
   let activeChannel = "ic"; // "ic" | "ooc" | "dm/<id>" | "terminal/<seatId>"
   let searchFilter = "";
@@ -55,7 +55,6 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
 
   const searchInput = el("input", {
     type: "search",
-    "aria-label": "筛选频道消息",
     placeholder: "筛选当前频道消息…",
     style: { width: "180px", padding: "4px 9px", fontSize: "12px" },
     hidden: true,
@@ -69,7 +68,6 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
     type: "button",
     class: "btn-ghost btn-sm",
     title: "搜索消息",
-    "aria-label": "搜索消息",
     onClick: () => {
       searchOpen = !searchOpen;
       searchInput.hidden = !searchOpen;
@@ -81,7 +79,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
         applySearchFilter();
       }
     },
-  }, presentation.searchIcon ?? "⌕");
+  }, "⌕");
 
   const terminalReqBtn = el("button", {
     type: "button",
@@ -93,7 +91,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
   const stageHeader = el(
     "div",
     { class: "stage-header" },
-    el("div", { class: "stage-channel-info" }, presentation.channelTools ?? [channelDot, channelTitleEl], channelDescEl),
+    el("div", { class: "stage-channel-info" }, channelDot, channelTitleEl, channelDescEl),
     el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, thinkingStrip, terminalReqBtn, searchInput, searchToggleBtn)
   );
 
@@ -105,7 +103,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
     "data-testid": "main-timeline",
   });
 
-  const emptyPlaceholder = el("div", { class: "empty-state", style: { margin: "auto", maxWidth: "420px" } }, "幕布已拉开，发出第一句台词开始故事吧。");
+  const emptyPlaceholder = emptyState || el("div", { class: "empty-state", style: { margin: "auto", maxWidth: "420px" } }, "幕布已拉开，发出第一句台词开始故事吧。");
   timelineList.appendChild(emptyPlaceholder);
 
   const jumpUnreadBadge = el("span", { class: "jump-unread-badge", hidden: true, "data-testid": "jump-unread-badge" }, "0");
@@ -200,7 +198,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
 
   const mentionChipsWrap = el("div", { class: "mention-chips" });
 
-  const quickDiceBtn = presentation.quickDice ?? el("button", {
+  const quickDiceBtn = el("button", {
     type: "button",
     class: "btn-ghost btn-sm",
     onClick: () => {
@@ -210,8 +208,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
 
   const composerTextarea = el("textarea", {
     class: "composer-textarea",
-    "aria-label": "输入消息",
-    rows: "2",
+    rows: compactComposer ? "1" : "2",
     placeholder: "输入场内描写或对话…（Enter 发送，Shift+Enter 换行）",
     "data-testid": "composer-input",
   });
@@ -251,7 +248,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
     el(
       "div",
       { class: "composer-toolbar" },
-      el("div", { class: "composer-toolbar-left" }, presentation.channelTools ? null : channelSeg, npcAliasSelect, mentionSelect),
+      el("div", { class: "composer-toolbar-left" }, channelSeg, npcAliasSelect, mentionSelect),
       el("div", { class: "composer-toolbar-right" }, quickDiceBtn)
     ),
     mentionChipsWrap,
@@ -450,7 +447,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
     }
 
     const hostLabel = ev.portrayal === "host" && ev.identity === "主持 · " + ev.name;
-    const identity = presentation.shortHostName && hostLabel ? ev.name : ev.identity || ev.name || (chType === "system" ? "系统" : "未知席位");
+    const identity = compactComposer && hostLabel ? ev.name : ev.identity || ev.name || (chType === "system" ? "系统" : "未知席位");
     speakerWrap.append(el("span", { class: "msg-identity" }, identity));
 
     if (ev.name && ev.name !== identity) {
@@ -616,7 +613,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
   function updateComposerChrome(view) {
     if (!view) return;
     const isMainStage = activeChannel === "ic" || activeChannel === "ooc";
-    channelSeg.hidden = !isMainStage || view.kind === "lounge";
+    channelSeg.hidden = compactComposer || !isMainStage || view.kind === "lounge";
     modeIcBtn.classList.toggle("active", activeChannel === "ic");
     modeOocBtn.classList.toggle("active", activeChannel === "ooc");
 
@@ -694,7 +691,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
     if (!writable) {
       composerTextarea.placeholder = reason;
     } else if (activeChannel === "ic") {
-      composerTextarea.placeholder = presentation.icPlaceholder ?? "输入场内叙事或台词…（Enter 发送，Shift+Enter 换行）";
+      composerTextarea.placeholder = compactComposer ? "写下行动或台词…" : "输入场内叙事或台词…（Enter 发送，Shift+Enter 换行）";
     } else if (activeChannel === "ooc") {
       composerTextarea.placeholder = "输入场外讨论 (OOC)…";
     } else if (activeChannel.startsWith("dm/")) {
@@ -708,7 +705,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, pre
           ? "⏸ 当前房间 AI 响应已冻结（KP 可在团务设置解除）"
           : activeChannel === "ooc"
             ? "场外闲聊不会打断主舞台 AI 思考；@点名 思考中的 AI 将在其当前回复完成后排队响应"
-            : "Enter 发送 · Shift+Enter 换行 · 支持中文输入法")
+            : compactComposer ? "" : "Enter 发送 · Shift+Enter 换行 · 支持中文输入法")
       : reason;
   }
 
