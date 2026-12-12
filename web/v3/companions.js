@@ -1,0 +1,125 @@
+import { api, requestJson } from "/v2/js/api.js";
+import { ROLE_LABELS } from "/v2/js/contract.js";
+import { mountLobbyAgents } from "/agents.js";
+import { el, field, sheet, handleForm, glyph, toast, uid, action } from "./ui.js";
+
+export function manageAgents(region, rooms) {
+  return mountLobbyAgents(region, {
+    rooms,
+    actionId: () => uid("ai"),
+    notify: (message, kind) => toast(message, kind === "error" ? "error" : "info"),
+    api: (url, options = {}) =>
+      requestJson(url, {
+        ...options,
+        body: options.body === undefined ? undefined : JSON.parse(options.body),
+      }),
+  });
+}
+
+function roomName(rooms, id) {
+  if (!id) return "暂未入桌";
+  if (id === "0".repeat(24)) return "团友闲聊";
+  return rooms.find((r) => r.id === id)?.name || "其他战役";
+}
+
+// This panel moves only the signed-in player's registered companions. Re-pairing
+// and device changes stay in the shared My AI page.
+export function bringAgent({ current, rooms, target, onMove }) {
+  const { dialog, area } = sheet("带 AI 入桌", "dispatch");
+  let lookup = 0;
+  const refill = action("刷新列表", read, "quiet", "restart");
+  const manage = el(
+    "a",
+    { href: "#agents", target: "_blank", rel: "noopener", class: "text-link" },
+    "管理我的 AI",
+    glyph("go", 16),
+  );
+  const list = el("div", { class: "guest-list" });
+  const footer = el("div", { class: "dispatch-foot" }, manage, refill);
+  area.append(el("p", { class: "target-room" }, glyph("enter"), target.name), list, footer);
+  dialog.showModal();
+  read();
+
+  async function read() {
+    const id = ++lookup;
+    refill.disabled = true;
+    list.replaceChildren(el("p", { role: "status" }, "读取已登记的 AI…"));
+    try {
+      const result = await api.listAgents();
+      if (!current() || !dialog.open || id !== lookup) return;
+      list.replaceChildren();
+      if (!result.agents.length) {
+        list.append(
+          el("p", null, "还没有登记 AI。打开「我的 AI」添加并连接，回来刷新列表，当前战役会保持打开。"),
+        );
+      }
+      for (const agent of result.agents) {
+        const here = agent.activeRoom === target.id;
+        const where = here
+          ? "已在本桌 · " + (ROLE_LABELS[agent.role] || agent.role)
+          : roomName(rooms, agent.activeRoom);
+        const move = action("选入", () => choose(agent), "outline", "plus");
+        list.append(
+          el(
+            "div",
+            { class: "guest-row" },
+            el("span", { class: "agent-symbol" }, glyph("agent", 22)),
+            el(
+              "div",
+              null,
+              el("strong", null, agent.name),
+              el("small", null, [agent.online ? "在线" : agent.paired ? "离线" : "未连接", where].join(" · ")),
+            ),
+            here ? glyph("tick") : move,
+          ),
+        );
+      }
+    } catch (err) {
+      if (dialog.open && current()) list.replaceChildren(el("p", { role: "alert" }, err.message));
+    } finally {
+      if (id === lookup) refill.disabled = false;
+    }
+  }
+
+  function choose(agent) {
+    const control = el("select", { name: "role" });
+    const allowed = ["pl", "observer"];
+    if (target.isOwner || target.role === "kp") allowed.splice(1, 0, "kp", "assistant");
+    for (const id of allowed) control.append(el("option", { value: id }, ROLE_LABELS[id]));
+    const lounge = target.type === "lounge";
+    const form = el(
+      "form",
+      { class: "vertical" },
+      el("strong", null, agent.name),
+      el(
+        "p",
+        null,
+        agent.activeRoom
+          ? "确认后会离开「" + roomName(rooms, agent.activeRoom) + "」，转到本桌。"
+          : "确认后将加入「" + target.name + "」。",
+      ),
+      lounge ? null : field("新席位职能", control),
+      lounge ? null : el("small", null, "如果曾在本桌入席，将恢复原来的席位和职能。"),
+      agent.online ? null : el("small", null, "这位 AI 目前不在线。入席后仍需连接设备才能回复。"),
+    );
+    handleForm(form, "确认派入", async (data) => {
+      if (!current() || !dialog.open) return;
+      const back = footer.querySelector("button");
+      back.disabled = true;
+      try {
+        const moved = await api.moveAgentRoom(
+          agent.id,
+          lounge ? "lounge" : target.id,
+          lounge ? undefined : data.get("role"),
+        );
+        if (!current()) return;
+        if (dialog.open) dialog.close();
+        toast(moved.name + " 已入桌", "ok");
+        onMove?.();
+      } finally {
+        back.disabled = false;
+      }
+    });
+    list.replaceChildren(form);
+  }
+}

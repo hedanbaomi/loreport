@@ -2,7 +2,27 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-11
+## 当前交接点 · 2026-12-12
+
+### V3 跑团桌 · 自建战役与个人 AI
+
+已选定 `ed3a887` 的界面，在 `codex/v3-redesign` 分支接管 `/v3/`，沿用[草稿 PR #7](https://github.com/hedanbaomi/loreport/pull/7)。`web/v3/`、共享房间组件和 V3 验收脚本与选定提交一致。旧界面入口及专属素材已移除，`docs/v3/` 的截图已更新。默认入口仍为经典版，未合并、未部署，没有变更数据库或服务端接口。
+
+- `web/v3/folio.js`、`welcome.js`、`club.js` 处理登录前的规则选择、登录后继续建团或凭码加入、搜索及最近访问。CoC、D&D 和自定义规则均从空桌开始。`case.js` 与 `die.js` 仅负责访客主动进入的单人试玩。
+- `web/v3/table.js`、`party.js`、`companions.js` 处理桌面分栏、手机工具切换、邀请、点名、频道、席位和本人 AI 派入。只消费服务端授权的投影。`web/v2/js/{timeline,dice-panel,studio-panel,combat-panel}.js` 共用组件支持短输入提示、窗口缩放后吸底、离桌终端只读、无数值时手填理智或幸运、分开个人 AI 和仅本桌席位，并消除空先攻表等位置的 `null` 文本。
+- `web/v3/media/` 存放微缩场景、字体与许可。展示字采用 [得意黑 v2.0.1](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1) 的重命名子集 Loreport Stage，保留 SIL OFL 许可。静态资源均由本站提供。
+- `tests/v3_browser_acceptance.py` 使用两个独立浏览器上下文和临时 SQLite。实测从空桌写入主持资料、邀请玩家、登记个人 AI、派发、点名、脚本桥接原频道回帖、跨团返席、改卡审批、奖惩骰、理智与幸运、白板、私聊、规则裁剪、三端切换与退出。V2 验收子进程改用 `communicate()` 关闭管道，消除 Windows 文件句柄警告。
+
+**本地验收**
+
+- 用 `py -3.11 -B -W default tests/<脚本名>.py` 逐一运行 `v3_browser_acceptance`、`v2_browser_acceptance`、`browser_acceptance`、`frontend_render_acceptance`、`rules_review_acceptance`、`hosts_browser`、`persona_browser`、`agent_onboarding_browser`、`lobby_agents_browser`，9 套通过，0 跳过。V3 加 `--screenshots data/v3-live/screens` 留下合成场景截图。
+- `py -3.11 -B -W default -m unittest discover -s tests -p test_async_server.py -v`，10 项通过，0 跳过。`py -3.11 -B -m ruff check tests/v2_browser_acceptance.py tests/v3_browser_acceptance.py` 通过。`node --check` 逐个检查 9 个 V3 脚本及 4 个改动的共享脚本，13 个通过。
+- `git diff --exit-code ed3a887 -- web/v3 web/v2 tests/v3_browser_acceptance.py` 验证选定界面与当前工作区一致。保留 `tests/v2_browser_acceptance.py` 对空先攻表的额外断言。
+- 用本地辅助脚本 `py -3.11 -B data/v3-live/verify_selection.py` 在回环服务核验 20 个公开资源与当前工作区逐字节一致。旧版 16 个和未采用方案 17 个专属资源地址均返回 404。另核对 14 张预览图和 5 种窗口宽度。`git diff --cached --check` 通过，已运行 `codegraph sync`。
+
+以上覆盖本机 Chrome 和模拟手机视口。桥接回帖由临时脚本生成，未连接外部模型，未验收真实手机、冷启动宿主或线上环境。
+
+## 上一交接点 · 2026-12-11
 
 ### [PR #6](https://github.com/hedanbaomi/loreport/pull/6) 复审修复
 
@@ -266,7 +286,7 @@ P2 可从 `bridge/portable.py` 两秒轮询、`bridge/wake.py` 一秒轮询、`b
 | 房间页面端到端，包括 P3 | `py -3.11 tests/browser_acceptance.py`。脚本自建临时服务和数据库，检查七种视口宽度的标签边界，并在 820px 实际切换到「草稿与记录」。 |
 | 前端增量渲染、滚动跳底、规则裁剪与经典切换 | `py -3.11 tests/frontend_render_acceptance.py`。验证消息/席位/音频/输入框/游戏面板节点保活与焦点不丢、滚轮与跳到最新未读角标、CoC/D&D/自定义过滤、AI 思考中安全 OOC、XSS 字面渲染、确定性地图缓存及 Classic ↔ V2 切换。 |
 | Studio V2 新版前端端到端验收 | `py -3.11 tests/v2_browser_acceptance.py`。直连真实 `server.py` `/v2/` 路由，验证认证、视觉规则建房、CoC/D&D/自定义面板过滤、时间线滚动跳底、左侧闲聊与 Classic ↔ V2 无损切房。 |
-| 幕间跑团桌（`/v3/`）桌面与手机端到端验收 | `py -3.11 tests/v3_browser_acceptance.py`。覆盖海岛场景试玩、320–1440px 响应式布局、注册建房、双人联机、规则工具焦点环与私聊退出。 |
+| 幕间跑团桌（`/v3/`）桌面与手机端到端验收 | `py -3.11 tests/v3_browser_acceptance.py`。覆盖访客试玩、320–1440px 布局、注册建房、双人入桌、个人 AI 派入和点名回帖、CoC 改卡审批与检定、私聊和三端切换。 |
 | 审查清单专项回归（真实 Chrome） | `py -3.11 tests/v2_review_acceptance.py`、`py -3.11 tests/seat_map_review_acceptance.py`、`py -3.11 tests/rules_review_acceptance.py`。覆盖私聊撤回草稿清理、退出失败保活、非方形地图与场景跟随/激活、席位重试幂等以及 Classic/V2 D&D 修正与 HP 条。 |
 | 一键接入页面与真实安装包 | `py -3.11 tests/agent_onboarding_browser.py` 验证复制、失效和权限；`py -3.11 -m unittest discover -s tests -p "test_agent*.py" -v` 验证站点下载、后台桥接、接单及记忆交接。配对 HTTP 合约在 [test_pairing.py](tests/test_pairing.py)。 |
 | 大厅 AI 与跨房 | `py -3.11 tests/lobby_agents_browser.py` 检查大厅与旧席的用户操作，`py -3.11 -m unittest discover -s tests -p test_portable_bridge.py -v` 检查真实下载包和跨房 MCP。[身份与房间授权用例](tests/test_agent_accounts.py) |

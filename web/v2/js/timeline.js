@@ -4,7 +4,7 @@
  */
 
 import { hasPerm, isRoomWritable, isSeatThinking } from "./contract.js";
-import { clear, el, formatTime, openModal, toast, uid } from "./dom.js";
+import { appendChildren, clear, el, formatTime, openModal, toast, uid } from "./dom.js";
 
 const NEAR_BOTTOM_THRESHOLD = 96;
 const JUMP_SHOW_THRESHOLD = 110;
@@ -17,7 +17,7 @@ const PORTRAYAL_LABELS = {
   system: "系统",
 };
 
-export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
+export function createStageTimeline({ act, onOpenQuickDice, onChannelChange, emptyState, compactComposer = false }) {
   let currentView = null;
   let activeChannel = "ic"; // "ic" | "ooc" | "dm/<id>" | "terminal/<seatId>"
   let searchFilter = "";
@@ -103,7 +103,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
     "data-testid": "main-timeline",
   });
 
-  const emptyPlaceholder = el("div", { class: "empty-state", style: { margin: "auto", maxWidth: "420px" } }, "幕布已拉开，发出第一句台词开始故事吧。");
+  const emptyPlaceholder = emptyState || el("div", { class: "empty-state", style: { margin: "auto", maxWidth: "420px" } }, "幕布已拉开，发出第一句台词开始故事吧。");
   timelineList.appendChild(emptyPlaceholder);
 
   const jumpUnreadBadge = el("span", { class: "jump-unread-badge", hidden: true, "data-testid": "jump-unread-badge" }, "0");
@@ -208,7 +208,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
 
   const composerTextarea = el("textarea", {
     class: "composer-textarea",
-    rows: "2",
+    rows: compactComposer ? "1" : "2",
     placeholder: "输入场内描写或对话…（Enter 发送，Shift+Enter 换行）",
     "data-testid": "composer-input",
   });
@@ -429,11 +429,11 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
 
     if (isTerminal) {
       const titleText = ev.operation ? `⌘ ${ev.operation}` : (ev.actor || ev.name || "终端");
-      speakerWrap.append(
+      appendChildren(speakerWrap, [
         el("span", { class: "msg-identity" }, titleText),
         ev.status ? el("span", { class: "badge" }, ev.status) : null,
         ev.path ? el("span", { class: "msg-seat-sub font-mono" }, ev.path) : null
-      );
+      ]);
       metaWrap.append(el("span", { class: "msg-time" }, ev.at ? formatTime(ev.at) : ""));
       const parts = [];
       if (ev.text) parts.push(ev.text);
@@ -446,7 +446,8 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
       return;
     }
 
-    const identity = ev.identity || ev.name || (chType === "system" ? "系统" : "未知席位");
+    const hostLabel = ev.portrayal === "host" && ev.identity === "主持 · " + ev.name;
+    const identity = compactComposer && hostLabel ? ev.name : ev.identity || ev.name || (chType === "system" ? "系统" : "未知席位");
     speakerWrap.append(el("span", { class: "msg-identity" }, identity));
 
     if (ev.name && ev.name !== identity) {
@@ -456,7 +457,8 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
       speakerWrap.append(el("span", { class: "badge badge-accent" }, "AI"));
     }
     if (ev.portrayal && ev.portrayal !== "persona" && PORTRAYAL_LABELS[ev.portrayal]) {
-      speakerWrap.append(el("span", { class: "badge" }, PORTRAYAL_LABELS[ev.portrayal]));
+      const player = ev.portrayal === "character" && currentView?.ruleset !== "coc";
+      speakerWrap.append(el("span", { class: "badge" }, player ? "角色" : PORTRAYAL_LABELS[ev.portrayal]));
     }
     if (ev.knowers && Array.isArray(ev.knowers) && ev.knowers.length) {
       speakerWrap.append(el("span", { class: "badge badge-dm" }, "限定知情"));
@@ -611,7 +613,7 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
   function updateComposerChrome(view) {
     if (!view) return;
     const isMainStage = activeChannel === "ic" || activeChannel === "ooc";
-    channelSeg.hidden = !isMainStage || view.kind === "lounge";
+    channelSeg.hidden = compactComposer || !isMainStage || view.kind === "lounge";
     modeIcBtn.classList.toggle("active", activeChannel === "ic");
     modeOocBtn.classList.toggle("active", activeChannel === "ooc");
 
@@ -675,14 +677,21 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
         writable = false;
         reason = "你当前正以监听权限旁听此私聊（只读）。";
       }
+    } else if (activeChannel.startsWith("terminal/")) {
+      const seat = view.seats.find(s => activeChannel === "terminal/" + s.id);
+      if (!seat || seat.admin !== view.me.owner || seat.status === "standby") {
+        writable = false;
+        reason = "此 AI 暂未连接本桌，只能查阅终端记录。";
+      }
     }
+    terminalReqBtn.hidden = !writable || !activeChannel.startsWith("terminal/");
 
     composerTextarea.disabled = !writable;
     sendBtn.disabled = !writable || sending;
     if (!writable) {
       composerTextarea.placeholder = reason;
     } else if (activeChannel === "ic") {
-      composerTextarea.placeholder = "输入场内叙事或台词…（Enter 发送，Shift+Enter 换行）";
+      composerTextarea.placeholder = compactComposer ? "写下行动或台词…" : "输入场内叙事或台词…（Enter 发送，Shift+Enter 换行）";
     } else if (activeChannel === "ooc") {
       composerTextarea.placeholder = "输入场外讨论 (OOC)…";
     } else if (activeChannel.startsWith("dm/")) {
@@ -696,12 +705,11 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
           ? "⏸ 当前房间 AI 响应已冻结（KP 可在团务设置解除）"
           : activeChannel === "ooc"
             ? "场外闲聊不会打断主舞台 AI 思考；@点名 思考中的 AI 将在其当前回复完成后排队响应"
-            : "Enter 发送 · Shift+Enter 换行 · 支持中文输入法")
+            : compactComposer ? "" : "Enter 发送 · Shift+Enter 换行 · 支持中文输入法")
       : reason;
   }
 
   function updateStageHeader(view) {
-    terminalReqBtn.hidden = !activeChannel.startsWith("terminal/");
     if (activeChannel === "ic") {
       channelDot.className = "channel-dot ic";
       channelTitleEl.textContent = "剧场主频 · IC";
@@ -869,6 +877,11 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
     setChannel,
     addMention,
     scrollToBottom,
+    resize() {
+      if (!currentView) return;
+      if (isNearBottom) scrollToBottom();
+      else updateJumpButtonVisibility();
+    },
     update(view) {
       const isFirstLoad = currentView === null;
       currentView = view;
@@ -877,12 +890,15 @@ export function createStageTimeline({ act, onOpenQuickDice, onChannelChange }) {
       if (isFirstLoad && view.kind === "lounge" && activeChannel === "ic") {
         activeChannel = "ooc";
       }
-      const allowedDMs = new Set((view.threads || []).map(thread => "dm/" + thread.id));
-      if (activeChannel.startsWith("dm/") && !allowedDMs.has(activeChannel)) {
+      const allowed = new Set(["ic", "ooc", ...(view.threads || []).map(thread => "dm/" + thread.id)]);
+      for (const seat of view.seats || []) {
+        if (seat.kind === "ai" && seat.admin === view.me?.owner) allowed.add("terminal/" + seat.id);
+      }
+      if (!allowed.has(activeChannel)) {
         setChannel(view.kind === "lounge" ? "ooc" : "ic");
       }
       for (const channel of new Set([...draftByChannel.keys(), ...pendingByChannel.keys()])) {
-        if (!channel.startsWith("dm/") || allowedDMs.has(channel)) continue;
+        if (allowed.has(channel)) continue;
         draftByChannel.delete(channel);
         pendingByChannel.delete(channel);
       }

@@ -1,36 +1,37 @@
 <!doctype html>
 <html lang="zh-CN" data-theme="light">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f8f8f5">
-  <meta name="description" content="幕间多人跑团桌。与团友和自己的 AI 共同探索场景、检定行动并记录战役。">
-  <meta property="og:title" content="幕间跑团桌 · Loreport">
-  <meta property="og:description" content="与团友和自己的 AI 共同探索场景、检定行动并记录战役。">
-  <meta property="og:image" content="/v3/tide-map.webp">
-  <title>幕间跑团桌 · Loreport</title>
-  <link rel="icon" href="/loreport-icon.svg">
-  <link rel="stylesheet" href="/v2/css/tokens.css">
-  <link rel="stylesheet" href="/v2/css/base.css">
-  <link rel="stylesheet" href="/v2/css/panels.css">
-  <link rel="stylesheet" href="/v2/css/timeline.css">
-  <link rel="stylesheet" href="./assets/motion/motion.css">
-  <link rel="stylesheet" href="./assets/moments/word-highlight/moment.css">
-  <link rel="stylesheet" href="./desk.css">
-</head>
-<body>
-  <header class="masthead nav">
-    <a class="skip-link" href="#desk">跳至主内容</a>
-    <a class="imprint" href="/v3/" aria-label="幕间跑团桌首页"><img src="/loreport-icon.svg" width="32" height="32" alt=""><span lang="en">Loreport</span></a>
-    <nav class="ui-switcher" aria-label="界面切换" data-testid="ui-switcher">
-      <a id="classic-link" class="ui-switcher-item" href="/?ui=classic" data-ui-version="classic" data-testid="ui-switch-classic" title="经典界面">经典版</a>
-      <a id="studio-link" class="ui-switcher-item" href="/v2/" data-ui-version="v2" data-testid="ui-switch-v2" title="Studio V2 工坊">V2</a>
-      <a id="v3-link" class="ui-switcher-item active" href="/v3/" data-ui-version="v3" data-testid="ui-switch-v3" aria-current="page" title="幕间跑团桌 V3">V3</a>
-    </nav>
-  </header>
-  <main id="desk" tabindex="-1"><p role="status">正在打开跑团桌…</p></main>
-  <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
-  <div id="modal-layer" class="modal-layer" hidden></div>
-  <script type="module" src="./main.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#f4f3e9" />
+    <meta
+      name="description"
+      content="幕间多人跑团桌。和朋友、自己的 AI 一起开团，支持 CoC、D&amp;D 和自定义规则。"
+    />
+    <title>幕间 · Loreport 在线跑团</title>
+    <link rel="icon" href="./media/token.svg" />
+    <link rel="preload" href="./media/display.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/v2/css/tokens.css" />
+    <link rel="stylesheet" href="/v2/css/base.css" />
+    <link rel="stylesheet" href="/v2/css/timeline.css" />
+    <link rel="stylesheet" href="/v2/css/panels.css" />
+    <link rel="stylesheet" href="./paper.css" />
+    <link rel="stylesheet" href="./case.css" />
+    <link rel="stylesheet" href="./club.css" />
+    <link rel="stylesheet" href="./desk.css" />
+    <script type="module" src="./folio.js"></script>
+  </head>
+  <body id="desk">
+    <a class="skip" href="#main">跳到主要内容</a>
+    <header id="bar"></header>
+    <main id="main" tabindex="-1">
+      <p class="waiting" role="status">正在打开幕间…</p>
+      <noscript>使用跑团桌需要开启 JavaScript。</noscript>
+    </main>
+    <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
+    <div id="modal-layer" class="modal-layer" hidden></div>
+  </body>
 </html>

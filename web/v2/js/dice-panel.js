@@ -6,7 +6,7 @@
  */
 
 import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
-import { clear, el, toast } from "./dom.js";
+import { clear, el, openModal, toast } from "./dom.js";
 
 const COC_SUCCESS_BADGES = {
   "大成功": "badge-accent",
@@ -46,7 +46,7 @@ export function createDicePanel({ act }) {
     el("option", { value: "score" }, "属性值自动换算调整值"),
     el("option", { value: "modifier" }, "直接按加值使用")
   );
-  const labelInput = el("input", { type: "text", maxlength: "120", placeholder: "检定说明（如 侦查 / 感知豁免）" });
+  const labelInput = el("input", { type: "text", maxlength: "120", placeholder: "例如，侦查" });
   const visibilitySelect = el(
     "select",
     { "aria-label": "骰点可见性" },
@@ -271,7 +271,7 @@ export function createDicePanel({ act }) {
 
   function findCardResourceKey(resourceName, aliases) {
     const cards = getWritableCards(currentView);
-    const card = cards.find((c) => c.id === selectedCardId) || cards[0];
+    const card = cards.find((c) => c.id === selectedCardId);
     if (!card || !card.core) return { card: null, key: null };
     const mapped = card.resources?.[resourceName];
     if (mapped && card.core[mapped] !== undefined) return { card, key: mapped };
@@ -280,6 +280,40 @@ export function createDicePanel({ act }) {
       if (hit) return { card, key: hit };
     }
     return { card, key: null };
+  }
+
+  function quickCocCheck(resource, aliases, label) {
+    const { card, key } = findCardResourceKey(resource, aliases);
+    const roll = { system: "coc", bonus: 0, label };
+    if (key) return fireRoll({ ...roll, card: card.id, attribute: key });
+    // An empty or pending card has no target. Don't roll against someone else's card.
+    const input = el("input", { type: "number", required: true, step: "1", min: "0", inputmode: "numeric" });
+    const resourceLabel = resource === "san" ? "理智" : "幸运";
+    openModal({
+      title: label,
+      buildBody(body) {
+        const reason = card ? "这张角色卡还没有可用的" + resourceLabel + "值。" : "未选择角色卡。";
+        body.append(
+          el("p", {class:"field-hint"}, reason + "手动输入本次检定的目标值，或等主持人通过改卡申请后再检定。"),
+          el("label", {class:"field"}, el("span", {class:"field-label"}, "当前" + resourceLabel + "值"), input)
+        );
+      },
+      buildFooter(footer, close) {
+        const submit = () => {
+          if (!input.reportValidity()) return;
+          close();
+          fireRoll({ ...roll, target: input.valueAsNumber });
+        };
+        input.addEventListener("keydown", event => {
+          if (event.key === "Enter" && !event.isComposing) submit();
+        });
+        footer.append(
+          el("button", {type:"button", class:"btn-ghost", onClick:close}, "取消"),
+          el("button", {type:"button", class:"btn-primary", onClick:submit}, "执行检定")
+        );
+      },
+    });
+    input.focus();
   }
 
   function rebuildRollerStructure(view) {
@@ -350,27 +384,13 @@ export function createDicePanel({ act }) {
           type: "button",
           class: "quick-chip",
           "data-testid": "coc-quick-san",
-          onClick: () => {
-            const { card, key: sanKey } = findCardResourceKey("san", ["SAN", "理智", "理智值"]);
-            if (card && sanKey) {
-              fireRoll({ system: "coc", card: card.id, attribute: sanKey, bonus: 0, label: "理智检定 (SAN)" });
-            } else {
-              fireRoll({ system: "coc", bonus: 0, label: "理智检定 (SAN)" });
-            }
-          },
+          onClick: () => quickCocCheck("san", ["SAN", "理智", "理智值"], "理智检定 (SAN)"),
         }, "理智检定 SAN"),
         el("button", {
           type: "button",
           class: "quick-chip",
           "data-testid": "coc-quick-luck",
-          onClick: () => {
-            const { card, key: luckKey } = findCardResourceKey("luck", ["幸运", "LUCK", "运气"]);
-            if (card && luckKey) {
-              fireRoll({ system: "coc", card: card.id, attribute: luckKey, bonus: 0, label: "幸运检定" });
-            } else {
-              fireRoll({ system: "coc", bonus: 0, label: "幸运检定" });
-            }
-          },
+          onClick: () => quickCocCheck("luck", ["幸运", "LUCK", "运气"], "幸运检定"),
         }, "幸运检定"),
         ["1d3", "1d6", "1d10"].map((expr) =>
           el("button", {
@@ -428,7 +448,8 @@ export function createDicePanel({ act }) {
 
     // System-Specific Core Controls
     if (sys === "coc") {
-      targetInput.placeholder = "技能值 (1-99，选卡属性时自动读取)";
+      targetInput.placeholder = "技能值 1–99";
+      targetInput.title = "选择角色卡属性后自动读取该值";
       const bonusBtns = [-2, -1, 0, 1, 2].map((b) => {
         const text = b < 0 ? `${b} 惩` : b > 0 ? `+${b} 奖` : "常规";
         const btn = el("button", {

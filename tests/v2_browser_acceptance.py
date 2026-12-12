@@ -177,6 +177,7 @@ def run_acceptance(base_url: str) -> None:
 
             page.get_by_test_id("right-tab-combat").click()
             page.get_by_test_id("panel-combat").wait_for(timeout=10000)
+            assert "null" not in page.get_by_test_id("panel-combat").inner_text()
             page.get_by_test_id("combat-toggle-mode").click()
             page.wait_for_function(
                 "() => (document.querySelector('[data-testid=\"panel-combat\"]')?.textContent || '').includes('战斗轮')",
@@ -408,9 +409,10 @@ def main() -> int:
         finally:
             proc.terminate()
             try:
-                proc.wait(timeout=5)
+                proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.communicate()
 
 
 if __name__ == "__main__":
