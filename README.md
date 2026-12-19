@@ -426,7 +426,6 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 ### 公网部署注意事项
 
 - 对外提供服务时，请在受控反向代理（如 Nginx / Caddy）上终止 HTTPS 并转发原始 `Host` 头，同时给 `server.py` 传入 `--secure-cookie`；异地桥接统一使用 HTTPS 站点地址。
-- Docker 部署可设置 `BYOH_SECURE_COOKIE=1`，并将 `BYOH_TRUST_PROXY` 限定为直接连接应用的代理地址。通过 Cloudflare 发布后，按 [接入指南](web/agent-setup.md) 实际下载并校验安装包。保留下载器的 `Loreport-Agent-Setup` 标识，避免默认库标识导致下载失败。
 - 服务采用单实例架构，控制终端消息与私密回执仅存于进程内存中以保证不落盘，重启服务后未完成的本机控制请求需重新发起。
 
 ### 数据升级与备份
