@@ -318,6 +318,14 @@ def acceptance(browser, base, screenshots, version):
     if version == "v3":
         admin.get_by_test_id("ui-switch-v3").click()
         admin.get_by_role("button", name="我的账号").click()
+    # Another tab may have changed the saved version since this lobby opened.
+    other = admin.context.new_page()
+    opposite = "classic" if version == "v3" else "v3"
+    other.goto(base + "?ui=" + opposite)
+    expect(other.get_by_test_id("ui-switch-" + opposite)).to_have_attribute("aria-current", "page")
+    assert admin.evaluate("localStorage.getItem('loreport_ui_version')") == opposite
+    other.close()
+    admin.bring_to_front()
     before_entering = paths["admin"][:]
     assert not any(path in ("/admin.js", "/admin.css", "/admin-v3.css") for path in before_entering)
     admin.get_by_role("link", name="站点管理").click()
@@ -326,8 +334,9 @@ def acceptance(browser, base, screenshots, version):
 
     assert ("/admin-v3.css" in paths["admin"]) == (version == "v3")
     assert admin.url == base + "admin"
+    assert admin.evaluate("localStorage.getItem('loreport_ui_version')") == version
+    expect(admin.locator(".admin-v3")).to_have_count(int(version == "v3"))
     if version == "v3":
-        assert admin.evaluate("localStorage.getItem('loreport_ui_version')") == "v3"
         expect(admin.locator(".admin-rail nav svg")).to_have_count(5)
     admin.goto(base + "admin/")
     expect(admin.get_by_text("运行正常")).to_be_visible()

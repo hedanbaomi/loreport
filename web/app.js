@@ -385,7 +385,7 @@ function renderLobby() {
   const name = escapeHTML(session.settings.siteName);
   const adminLink =
     session.user.isAdmin === true
-      ? '<a class="lobby-admin-link" href="/admin">站点管理 <span aria-hidden="true">↗</span></a>'
+      ? '<a class="lobby-admin-link" href="/admin?ui=classic">站点管理 <span aria-hidden="true">↗</span></a>'
       : "";
   app.innerHTML = `<div class="lobby-shell"><header class="lobby-header"><a class="lobby-wordmark" href="#" aria-label="站点首页">${brandMark}<span class="lobby-site-name">${name} <small>BYOH</small></span></a><div class="header-account"><button type="button" id="account-avatar-btn" class="account-name account-avatar-trigger" data-testid="lobby-my-avatar" title="点击修改我的头像"><span data-header-avatar-slot></span><span class="account-name-text">${escapeHTML(session.user.name)}</span></button>${renderUiSwitcherHtml()}${adminLink}<button id="logout" class="text-button">退出登录</button></div></header>
     <main class="lobby-main"><section class="lobby-intro"><div><p class="section-note">你的故事，从这里继续</p><h1>欢迎回来，${escapeHTML(session.user.name)}。</h1><p>召集同伴，打开一张桌子。接下来的故事，由你们来写。</p><div class="lobby-intro-actions"><button id="lounge" class="lounge-entry" type="button">去团友闲聊 <span aria-hidden="true">↗</span></button><a id="cards-entry" class="lounge-entry vault-entry" href="#cards" data-testid="lobby-cards-entry">我的角色卡 <span aria-hidden="true">↓</span></a><button id="edit-avatar-btn" class="lounge-entry avatar-entry" type="button" data-testid="lobby-edit-avatar"><span data-intro-avatar-slot></span><span>更换头像</span></button></div></div><div class="intro-stamp" aria-hidden="true"><div class="intro-stamp-mark">✳</div><span>${name}</span><small>STORIES BEGIN HERE<br>HUMAN + AI TABLETOP</small></div></section>
