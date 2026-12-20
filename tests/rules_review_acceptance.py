@@ -2,6 +2,7 @@
 
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -9,6 +10,84 @@ from browser_acceptance import launch_browser, local_server, register
 
 
 class RulesReview(unittest.TestCase):
+    def test_players_roll_signed_card_values_in_both_layouts(self):
+        with local_server() as base, sync_playwright() as playwright:
+            browser = launch_browser(playwright)
+            try:
+                host, player = browser.new_page(), browser.new_page(viewport={"width": 1440, "height": 950})
+                player.set_default_timeout(7000)
+                register(host, base, "测试主持")
+                register(player, base, "测试玩家")
+                rid = host.request.post(base + "api/rooms", data={"name": "技能桌", "ruleset": "dnd"}).json()["id"]
+                url = base + "api/rooms/" + rid
+                invite = host.request.get(url).json()["invite"]
+                self.assertTrue(player.request.post(base + "api/join", data={"invite": invite}).ok)
+                me = player.request.get(url).json()["me"]
+                self.assertEqual(me["role"], "pl")
+
+                def act(op, *, actor=player, **data):
+                    res = actor.request.post(url + "/action", data={"id": uuid4().hex, "op": op, "data": data})
+                    self.assertTrue(res.ok, res.text())
+
+                def roll(button, die, modifier, mode):
+                    with patch("game.secrets.randbelow", return_value=die - 1):
+                        with player.expect_response(url + "/action") as reply:
+                            button.click()
+                    data = reply.value.request.post_data_json["data"]
+                    self.assertEqual(data["attributeMode"], mode)
+                    self.assertEqual(reply.value.json()["total"], die + modifier)
+                    result = player.request.get(url).json()["game"]["rolls"][-1]
+                    self.assertEqual(result["detail"][0]["modifier"], modifier)
+                    self.assertEqual(result["result"], "成功" if die + modifier >= 10 else "失败")
+
+                act("game.card_create", name="巡林人")
+                act("game.st", text=".st WIS12 察觉5 洞悉0")
+                act("game.change", change={"kind": "core", "key": "隐匿", "value": -2})
+                act("game.review", actor=host, all=True, approve=True)
+                player.goto(base + "v3/#room/" + rid)
+                skill = player.get_by_label("选择属性或技能")
+                skill.select_option("察觉")
+                expect(player.get_by_text("察觉 +5，本次 d20+5")).to_be_visible()
+                submit = player.get_by_test_id("dice-roll-submit")
+                roll(submit, 5, 5, "modifier")
+                act("game.change", change={"kind": "core", "key": "察觉", "value": 3})
+                # A pending edit must not change the authoritative modifier.
+                roll(submit, 4, 5, "modifier")
+                act("game.review", actor=host, all=True, approve=True)
+                expect(player.get_by_text("察觉 +3，本次 d20+3")).to_be_visible()
+                roll(player.get_by_test_id("dnd-quick-checks").get_by_text("1d20", exact=True), 7, 3, "modifier")
+                skill.select_option("WIS")
+                roll(submit, 9, 1, "score")
+                player.get_by_label("额外调整值（可与属性叠加）").fill("2")
+                roll(submit, 7, 3, "score")
+                player.get_by_label("D&D 属性计算方式").select_option("score")
+                player.get_by_role("navigation", name="桌上工具").get_by_role("button", name="角色", exact=True).click()
+                player.locator(".stat-cell").filter(has_text="隐匿").click()
+                expect(player.get_by_text("隐匿 -2，本次 d20-2")).to_be_visible()
+                roll(submit, 12, -2, "modifier")
+                skill.select_option("洞悉")
+                note = player.get_by_label("检定标注", exact=True)
+                expect(note).to_have_value("洞悉 检定")
+                roll(submit, 8, 0, "modifier")
+                note.fill("玩家自填说明")
+                skill.select_option("察觉")
+                expect(note).to_have_value("玩家自填说明")
+                roll(submit, 2, 3, "modifier")
+
+                player.goto(base + "?ui=classic#room/" + rid)
+                panel = player.locator("[data-game]")
+                panel.get_by_label("检定角色", exact=True).select_option(me["id"])
+                attr = panel.get_by_label("角色属性名", exact=False)
+                attr.fill("察觉")
+                expect(panel.get_by_text("察觉 +3，本次 d20+3")).to_be_visible()
+                roll(panel.get_by_role("button", name="掷骰", exact=True), 7, 3, "modifier")
+                attr.fill("WIS")
+                roll(panel.get_by_role("button", name="1d20 检定", exact=True), 9, 1, "score")
+                attr.fill("隐匿")
+                roll(panel.get_by_role("button", name="1d20 检定", exact=True), 12, -2, "modifier")
+            finally:
+                browser.close()
+
     def test_dnd_manual_rolls_and_hp_gauge(self):
         with local_server() as base, sync_playwright() as playwright:
             browser = launch_browser(playwright)

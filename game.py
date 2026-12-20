@@ -695,6 +695,15 @@ _IMPORT_ATTRIBUTES = frozenset(
 
 
 _ABILITIES = dict(zip("力量 敏捷 体质 智力 感知 魅力".split(), "STR DEX CON INT WIS CHA".split()))
+# Only ability scores need conversion. Skills, saves and initiative already
+# contain signed modifiers, even when their values look like ability scores.
+_DND_ABILITY_SCORES = frozenset(
+    name.casefold()
+    for name in (
+        *_ABILITIES, *_ABILITIES.values(),
+        "Strength", "Dexterity", "Constitution", "Intelligence", "Wisdom", "Charisma",
+    )
+)
 _CARD_STATS = {
     **{k.replace(" ", ""): v for k, v in _IMPORT_RESOURCES.items()},
     "生命值上限": "HP_MAX", "hp上限": "HP_MAX",
@@ -1594,7 +1603,8 @@ def apply(room, seat, op, data, emit):
                 if attribute_value is None:
                     modifier = (expr_d20_mod or 0) + extra_mod
                 else:
-                    mode = data.get("attributeMode", "score")
+                    default_mode = "score" if key.casefold() in _DND_ABILITY_SCORES else "modifier"
+                    mode = data.get("attributeMode", default_mode)
                     if mode not in ("score", "modifier"):
                         raise ValueError("角色数值类型无效")
                     attr_mod = (
