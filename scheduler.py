@@ -98,16 +98,32 @@ def check_chat(room, seat, channel, text):
         raise PermissionError("请等主持人点名或轮到你行动")
 
 
+def _referee(work):
+    return work.get("referee") or work.get("combatKind") == "referee"
+
+
+def _handling_combat(work):
+    return bool(work.get("combatRound") or _referee(work)
+                or work.get("handoff", {}).get("kind") == "referee")
+
+
 def check_intent(room, seat, op, data):
     if _campaign_closed(room) and _campaign_intent(op):
         raise PermissionError("当前只开放场外交流和档案查阅")
     game = combat_state(room)
     if seat.get("kind") == "ai" and seat.get("role") == "kp" and game.get("mode") == "combat":
         state = _state(room)
-        ruling = any(
-            work["seat"] == seat["id"] and work.get("combatRound") and not work.get("referee")
-            for lane in ("jobs", "drafts") for work in state[lane].values()
-        )
+        ruling = False
+        for lane in ("jobs", "drafts"):
+            for work in state[lane].values():
+                if work["seat"] != seat["id"]:
+                    # Other hosts may already have taken their batch out of the queue.
+                    if work.get("combatRound") and "advancedTo" not in work:
+                        ruling = True
+                elif "advancedTo" in work:
+                    raise PermissionError("本次交接已经推进，只能提交收尾回复")
+                elif work.get("combatRound") and not _referee(work):
+                    ruling = True
         # A host may adjudicate and roll saves without spending a player's turn.
         # Apply this to live commands, draft creation and approval alike.
         unit = game.get("currentUnit") or {}
@@ -183,16 +199,17 @@ def _valid(room, work, seat):
         or not _access(room, seat, work["channel"], work.get("event"))
     ):
         return False
+    if _referee(work):
+        if "advancedTo" in work:
+            if work["advancedTo"] != _combat_round(room):
+                return False
+        elif work.get("turn") != _turn(room) or not combat_state(room).get("ended"):
+            return False
     if "hostBatch" in work:
         if not auto_host(room, seat, retain_offline=True):
             return False
-        if work.get("combatRound") != _combat_round(room):
-            # Preserve the reply that actually started combat or advanced an
-            # explicitly ended turn. Ordinary rulings expire on a turn change.
-            if work.get("combatRound"):
-                if not work.get("advancing"):
-                    return False
-            elif not work.get("hasActions") and not work.get("intents"):
+        if work.get("combatRound") != _combat_round(room) and "advancedTo" not in work:
+            if work.get("combatRound") or not (work.get("hasActions") or work.get("intents")):
                 return False
     if _campaign_closed(room) and (
         "finishTurn" in work
@@ -272,7 +289,8 @@ def _release_hosts(room, state, now):
             *previous, trigger = group["events"]
             state["jobs"][group["id"]] = {
                 "id": group["id"], "seat": sid, "channel": "ic", "event": trigger,
-                "text": "", "hostBatch": previous, "epoch": group["epoch"], "turn": None,
+                "text": "", "hostBatch": previous, "epoch": group["epoch"],
+                "turn": _turn(room) if group.get("referee") else None,
                 "combatRound": group.get("combatRound"), "referee": group.get("referee", False),
                 "wakeReason": "mention" if group["mention"] else "free", "wakeBy": "human",
                 "expires": now + JOB_TTL, "process": _PROCESS, "deadline": time.monotonic() + JOB_TTL,
@@ -455,6 +473,11 @@ def maintain(room):
 def combat_changed(room):
     state = _state(room)
     state["turn"] = state.get("turn", 0) + 1
+    state.pop("refereeSource", None)
+    for work in state["jobs"].values():
+        if work.pop("advancing", False):
+            # Only this job may finish speaking after its own successful game.next.
+            work["advancedTo"] = _combat_round(room)
     _clean(room)
 
 
@@ -491,10 +514,12 @@ def timeline_changed(room, event):
     )
     if story_changed:
         room["storyRevision"] = event.get("revision", room.get("revision", 0) + 1)
+    lost_referee = False
     # A moderated trigger must not survive as a stale reference in a batch.
     for sid, queue in list(state.get("hosting", {}).items()):
         for group in queue:
             group["events"] = [ref for ref in group["events"] if ref["id"] != event_id]
+        lost_referee |= any(not group["events"] and group.get("referee") for group in queue)
         queue[:] = [group for group in queue if group["events"]]
         if not queue:
             del state["hosting"][sid]
@@ -519,6 +544,7 @@ def timeline_changed(room, event):
                 )
             ):
                 del works[work_id]
+                lost_referee |= bool(_referee(work) and "advancedTo" not in work)
                 if (host and not is_hidden and lane == "jobs" and "hostBatch" not in work
                         and (work.get("event") or {}).get("id") != event_id
                         and not work.get("hasActions") and not _pending_intent_count(work)):
@@ -534,11 +560,23 @@ def timeline_changed(room, event):
     for seat_id in cleared_seats:
         _reset_thinking(room, seat_id)
     _release_handoffs(room, handoffs)
+    source = state.get("refereeSource")
+    if lost_referee and source and not any(
+        _referee(work) for lane in ("jobs", "drafts") for work in state[lane].values()
+    ):
+        # Reuse any remaining queued input; otherwise restore only the end
+        # signal, never the withdrawn text, dice or already executed actions.
+        event = source["event"]
+        actor = room["seats"].get(event["seat"])
+        if actor:
+            wake_referee(room, actor, source["seat"], dict(event, id=uuid.uuid4().hex))
 
 
 def cancel(room, seat_id):
     state = _state(room)
     state.get("mentions", {}).pop(seat_id, None)
+    if state.get("refereeSource", {}).get("seat") == seat_id:
+        state.pop("refereeSource")
     state.get("hosting", {}).pop(seat_id, None)
     for lane in ("jobs", "drafts"):
         for work_id, work in list(state[lane].items()):
@@ -894,6 +932,9 @@ def wake_referee(room, actor, seat_id, event):
         or event.get("seat") != actor["id"]
     ):
         return None
+    # Keep the actual End action separate from retractable player inputs.
+    state = _state(room)
+    state["refereeSource"] = {"seat": seat_id, "event": copy.deepcopy(event)}
     # If the player clicks End during the quiet window, the last pending
     # batch owns the handoff. Do not race it with a second referee task.
     queue = _state(room).get("hosting", {}).get(seat_id)
@@ -914,15 +955,19 @@ def _mention_budget(room, state, channel):
     return max(1, limit - chain["count"])
 
 
-def combat_host(room, candidates):
-    """Keep follow-ups, rolls and End Turn with the host processing this turn."""
+def combat_host(room, candidates, *, mentions=()):
+    """Keep one input stream. Explicit corrections precede a bare advance."""
     state = _state(room)
     candidates = list(candidates)
+    pending = [work for lane in ("jobs", "drafts") for work in state[lane].values()
+               if "advancedTo" not in work and _handling_combat(work)]
     for sid in candidates:
         if state.get("hosting", {}).get(sid) or any(
-            work["seat"] == sid and work.get("combatRound")
-            for lane in ("jobs", "drafts") for work in state[lane].values()
+            work["seat"] == sid and work.get("combatRound") for work in pending
         ):
+            return sid
+    for sid in candidates:
+        if sid in mentions or any(work["seat"] == sid for work in pending):
             return sid
     return next(iter(candidates), None)
 
@@ -977,7 +1022,7 @@ def on_event(room, event, targets, *, connecting=()):
     if combat_input:
         chosen_host = combat_host(room, (
             sid for sid in ordered if sid not in connecting and auto_host(room, room["seats"].get(sid))
-        ))
+        ), mentions={sid for sid in ordered if choices[sid] == "mention"})
     for seat_id in ordered:
         reason = choices[seat_id]
         mention = from_human and reason == "mention"
@@ -1139,7 +1184,7 @@ def refresh_library_jobs(room):
 def preserve_job(room, seat, job_id, op=None):
     _, job = _job(room, seat, job_id)
     job["hasActions"] = True
-    if job.get("referee") and op == "game.next":
+    if _referee(job) and op == "game.next":
         job["advancing"] = True
 
 
@@ -1161,6 +1206,8 @@ def stage(room, seat, job_id, op, data):
         for work in state[lane].values()
     )
     intents = job.setdefault("intents", [])
+    if op == "game.next" and _referee(job) and any(i["op"] == op for i in intents):
+        raise PermissionError("交接草稿中已有回合推进操作")
     if _pending_intent_count(job) >= MAX_INTENTS or staged + size > MAX_STAGED_BYTES:
         raise ValueError("草稿操作超过上限")
     intents.append({"op": op, "data": copy.deepcopy(data)})
@@ -1255,6 +1302,9 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
             "intents": intents,
             "intentBytes": job.get("intentBytes", 0),
         }
+        for key in ("combatKind", "advancedTo"):
+            if key in job:
+                draft[key] = job[key]
         if "hostBatch" in job:
             draft["hostBatch"] = job["hostBatch"]
             draft["combatRound"] = job.get("combatRound")
@@ -1351,6 +1401,7 @@ def freeze(room):
     state["jobs"].clear()
     state.pop("mentions", None)
     state.pop("hosting", None)
+    state.pop("refereeSource", None)
     for draft in state["drafts"].values():
         draft.pop("handoff", None)
     state["chains"].clear()

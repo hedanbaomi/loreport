@@ -2,7 +2,12 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-20（战斗自动主持）
+## 当前交接点 · 2026-12-20（PR #27 交接竞态修复）
+
+- **修复**　`scheduler.py` 给合并和独立交接绑定回合，推进后只保留收尾权限。处理其他主持已领单或待审核的补充，单独保留玩家结束信号。撤回最后一条发言不取消已经提交的结束操作。`room.py` 与 `bridge/client.py` 按真实结束事件截断后续发言及骰点，推进被拒绝时不发表预写的成功文案，也不记录相关记忆。已同步接口、桥接与接入文档。
+- **本地回归**　`tests/test_auto_host.py` 新增的 5 项在原版均复现，修复后全部通过。临时数据库执行 `py -3.11 -B -m unittest discover -s tests -v -k test_auto_host. -k test_scheduler. -k test_decision_wake. -k test_turn_context. -k test_story. -k test_wake_mentions. -k test_move_mentions. -k test_room. -k test_game. -k test_reaction_complete -k test_remove_non_current -k test_scheduler_releases_handoff -k test_expired_ooc_handoff -k test_combat_remove -k test_concurrent_human_epoch -k test_remove_seat_cleans`，152 通过、0 跳过。`py -3.11 -B -m unittest discover -s tests -v -k test_bridge_live. -k test_wake_transports. -k test_dsh. -k test_wake_listener. -k test_bridge. -k test_audit_bridge.`，153 通过、1 项因 Windows 缺少创建符号链接权限而跳过。Ruff、差异空白检查和 CodeGraph 同步通过。独立复审和真实模型复测使用推送后的固定提交，结果见 PR。未部署。
+
+## 上一交接点 · 2026-12-20（战斗自动主持）
 
 - **行为**　基于 `c3ebf9e`，独立于 #25。真人场内发言和战斗中真人公开非先攻掷骰共用房间队列。只引用已入库的事件，重新核对发言人、来源、版本和可见性。主持思考或等审期间后续输入另行排队，骰点不通过历史和骰点摘要重复进入同一次裁定。玩家明确结束时尾批接管交接，没有尾批则沿用独立交接。裁定不得代为推进或结束行动。操作在服务端及草稿审核时检查。
 - **范围**　`scheduler.py`、`room.py`、`server.py`、`bridge/{client,turn_context,wake_transports,dsh}.py` 和 `web/host-wake.js`。同步 AGENT、README、前端接口和桥接说明。使用临时战役、下载版桥接、脚本回复与模拟模型，未请求真实模型，未修改正式战役、运行中桥接或公网。

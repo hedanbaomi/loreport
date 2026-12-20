@@ -1139,6 +1139,9 @@ class Commands:
                             "seat": s["id"],
                             "speakerId": s["owner"] if human(s) else s["id"],
                             "id": uid(),
+                            "through": con.execute(
+                                "SELECT COALESCE(MAX(id),0) FROM events WHERE room=?", (room["id"],)
+                            ).fetchone()[0],
                             "text": "行动已结束，请主持裁决并调度下一位。",
                         },
                     )

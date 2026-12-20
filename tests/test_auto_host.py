@@ -263,6 +263,82 @@ class AutoHostTests(unittest.TestCase):
         self.assertEqual((fresh["text"], fresh["hostBatch"]), ("追加信息", []))
         self.assertFalse(self.jobs())
 
+    def test_each_handoff_advances_only_once_and_retries_replay(self):
+        t = self.site
+        pl = self.start_combat()
+        pl.action(t.rid, "chat.send", {"channel": "ic", "text": "最后一次攻击"})
+        pl.action(t.rid, "game.end_turn", {})
+        job, = self.jobs()
+        self.assertEqual(job["combatHost"], "referee")
+        body = {"id": uid(), "op": "game.next", "job": job["id"], "data": {}}
+        for _ in range(2):
+            t.user.api("/api/bridge/action", body, token=self.lease)
+        with self.assertRaises(HTTPError) as err:
+            t.bridge(self.lease, "game.next", job["id"])
+        self.assertEqual(err.exception.code, 403)
+        t.reply(self.lease, job["id"], "下一位")
+        self.assertEqual(pl.api("/api/rooms/" + t.rid)["game"]["current"], "next")
+        t.act("game.next")
+        pl.action(t.rid, "game.end_turn", {})
+        standalone, = self.jobs()
+        t.bridge(self.lease, "game.next", standalone["id"])
+        with self.assertRaises(HTTPError):
+            t.bridge(self.lease, "game.next", standalone["id"])
+        t.reply(self.lease, standalone["id"])
+
+    def test_human_advance_revokes_old_referee_and_staged_next(self):
+        t = self.site
+        pl = self.start_combat()
+        pl.action(t.rid, "game.end_turn", {})
+        old, = self.jobs()
+        t.act("game.next")
+        with self.assertRaises(HTTPError):
+            t.bridge(self.lease, "game.next", old["id"])
+        self.assertFalse(self.jobs())
+        t.act("game.next")
+        t.act("seat.update", seat=self.sid, draft=True)
+        pl.action(t.rid, "game.end_turn", {})
+        job, = self.jobs()
+        t.bridge(self.lease, "game.next", job["id"])
+        with self.assertRaises(HTTPError):
+            t.bridge(self.lease, "game.next", job["id"])
+        t.reply(self.lease, job["id"])
+        t.act("game.next")
+        self.assertFalse(t.user.api("/api/rooms/" + t.rid)["drafts"])
+
+    def test_second_host_cannot_lose_a_late_correction(self):
+        t = self.site
+        pl = self.start_combat()
+        other = t.act("seat.add", name="另一主持", role="kp")
+        lease = t.connect(other)
+        pl.action(t.rid, "game.end_turn", {})
+        advance, = self.jobs()
+        pl.action(t.rid, "chat.send", {"channel": "ic", "text": "补充目标", "mentions": [other["seat"]]})
+        with self.assertRaises(HTTPError):
+            t.bridge(self.lease, "game.next", advance["id"])
+        t.reply(self.lease, advance["id"], "等待补充")
+        follow, = self.jobs() + t.jobs(lease)
+        self.assertEqual(follow["text"], "补充目标")
+        self.assertEqual(follow["seat"], other["seat"])
+        t.bridge(lease, "game.next", follow["id"])
+        t.reply(lease, follow["id"])
+        self.assertFalse(self.jobs() or t.jobs(lease))
+
+    def test_hide_last_merged_input_restores_only_end_turn(self):
+        t = self.site
+        pl = self.start_combat()
+        event = pl.action(t.rid, "chat.send", {"channel": "ic", "text": "撤回此动作"})
+        pl.action(t.rid, "game.end_turn", {})
+        old, = self.jobs()
+        t.act("timeline.edit", event=event["id"], hide=True)
+        restored, = self.jobs()
+        self.assertNotEqual(old["id"], restored["id"])
+        self.assertEqual(restored["combatHost"], "advance")
+        self.assertNotIn("撤回此动作", str(restored))
+        t.bridge(self.lease, "game.next", restored["id"])
+        t.reply(self.lease, restored["id"])
+        self.assertFalse(self.jobs())
+
     def test_combat_roll_visibility_and_stale_turn(self):
         t = self.site
         pl = self.start_combat()
@@ -611,6 +687,41 @@ class PackagedHostTests(unittest.TestCase):
 
 
 class HostInferenceTests(unittest.TestCase):
+    def test_advance_excludes_late_inputs_and_rejected_prose(self):
+        from bridge.client import HTTPAdapter, process_once
+        from test_bridge_live import LiveBridgeTests
+
+        site = LiveBridgeTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        site.human("seat.update", {"seat": site.seat, "role": "kp"})
+        site.human("game.unit", {"id": "pc", "name": "法师", "seat": site.kp, "score": 20})
+        site.human("game.unit", {"id": "npc", "name": "守卫", "score": 10})
+        site.human("game.mode", {"mode": "combat"})
+        site.human("game.next", {})
+        site.human("game.end_turn", {})
+        site.human("chat.send", {"channel": "ic", "text": "补充伤害"})
+        site.human("game.roll", {"expression": "8d6"})
+        adapter = HTTPAdapter("http://127.0.0.1:8099/unused", "fake")
+        def step(text):
+            reply = {"text": text, "intents": [{"op": "game.next", "data": {}}]}
+            with patch.object(HTTPAdapter, "respond", autospec=True, return_value=reply) as respond:
+                process_once(site.server, site.memory, adapter, site.owner["id"], site.policy)
+            job, context = respond.call_args.args[1:3]
+            return json.loads(wake_transports._prompt({"job": job, "context": context}, omit_trigger=True))
+        prompt = step("已轮到守卫")
+        view = site.server.state()["view"]
+        self.assertEqual(view["game"]["current"], "pc")
+        self.assertNotIn("已轮到守卫", [e["text"] for e in view["events"]])
+        self.assertNotIn("补充伤害", json.dumps(prompt, ensure_ascii=False))
+        self.assertNotIn("8d6 = ", json.dumps(prompt))
+        self.assertFalse(prompt["context"]["snapshot"]["game"].get("rolls"))
+        time.sleep(scheduler.HOST_PAUSE + .1)
+        follow = step("结算完成")
+        self.assertEqual(follow["job"]["hostBatch"][0]["text"], "补充伤害")
+        self.assertIn("8d6 = ", follow["job"]["text"])
+        self.assertEqual(site.server.state()["view"]["game"]["current"], "npc")
+
     def test_later_combat_roll_is_not_in_earlier_prompt_or_retry(self):
         from bridge.client import HTTPAdapter, process_once
         from test_bridge_live import LiveBridgeTests

@@ -286,6 +286,8 @@ function applyRoomView(previous, view) {
 
 战斗自动主持的 `job.combatHost` 为 `ruling`（合并裁定）、`referee`（玩家已结束，结算尾批后可以推进）或 `advance`（独立的回合交接）。公开骰仍是原始 `system` 事件，服务端核对可见性、版本、房间和来源后才将其投影到场内任务，以 `combatRoll:true` 标记。关联骰点记录的 `eventId` 用于防止后续结果从骰点历史提前进入旧任务。暗骰、`initiative:true`、AI 掷骰以及其他系统通知不会触发此路径。普通裁定不可结束行动、替换当前单位或强制切换回合。
 
+`advance` 任务的 `event.through` 是玩家点击结束时该房间最后一个事件的整数 ID。合成任务自己的 ID 不作为时间线边界。之后的场内发言和公开骰点留给后续任务。交接绑定发起时的回合状态，每个任务最多成功执行一次 `game.next`。同一请求 ID 的重试仍返回原回执，另一个请求 ID 不能再次推进。其他主持手中有待处理的裁定或草稿时也不能抢先推进。撤回最后一条发言会保留已确认的结束操作。
+
 房间点名使用 `chat.send` 的 `mentions: [seatId]`。选择器可保留玩家输入的正文原样，手输 `@席位名` 也可触发。服务器对本席可见的桥接任务提供 `wakeReason` 和 `wakeBy`，人类点名对应 `mention` 与 `human`。旧任务可能缺少这两个字段。前端提交发言，设备端负责唤醒。大厅分别展示 `online`、`bridge`、`wake` 和 `lastReply`，本机可另用 `wake-status` 检查监听。
 
 人类发言的可选 `agentMentions` 数组只列出当前频道中可发言且被点名的 AI。每项含 `seat` 和 `status`。`scheduled` 已安排，`queued` 已排队，`connecting` 暂存至新桌接入（`expiresInMs` 是首次接收时的剩余毫秒数），`not_sent` 只保存了聊天，另有 `reason`，取值为 `offline`、`already_waiting`、`manual`、`limit` 或 `unavailable`。同一操作 ID 重试复用原回执，不会延长暂存时间。回复是否发表仍由实际事件和审核结果确定。
