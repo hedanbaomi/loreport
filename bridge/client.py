@@ -3160,8 +3160,10 @@ def _turn_events(job, events):
     prior = {e["id"] for e in job["hostBatch"]}
     return [
         e for e in events if not (
-            e.get("channel") == "ic" and e.get("kind") == "human"
-            and (e["id"] > trigger or e["id"] in prior)
+            e.get("kind") == "human" and (
+                (e.get("channel") == "ic" and (e["id"] > trigger or e["id"] in prior))
+                or (e.get("channel") == "system" and (e["id"] >= trigger or e["id"] in prior))
+            )
         )
     ]
 
@@ -4106,6 +4108,11 @@ def process_once(
                     if "hostBatch" in job:
                         snapshot = ctx["snapshot"]
                         snapshot["events"] = _turn_events(job, snapshot.get("events", []))
+                        # A combat roll already has a public event. The independent
+                        # roll log must not reintroduce later or retracted dice.
+                        game = snapshot.get("game", {})
+                        if "rolls" in game:
+                            game["rolls"] = [roll for roll in game["rolls"] if "eventId" not in roll]
                     if job["step"] == 2 and ctx.get("snapshot", {}).get("library"):
                         from bridge import wake_transports as wake
 
