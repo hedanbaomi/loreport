@@ -2,7 +2,13 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-20（混合桌先玩家、后主持）
+## 当前交接点 · 2026-12-20（PR #25 按真人消息分配 AI 玩家回应）
+
+- **规则**　取代上一条交接的固定 2 次和席位轮换方案。非战斗场内每条真人消息分别给符合唤醒条件的 AI 玩家各一次机会，无需等其他真人发言。自动主持按组裁定一次，独立于玩家额度。公频设为 0 仍可暂停自动接话。新战役其他公频和私聊沿用主线默认 4 和 3。经典版、V3、README、AGENT 和接口文档已同步。
+- **调度**　按战役中最早的一组依次调度，跨主持也等待上组裁定。等待玩家不延长输入合并窗口。场外点名与场内任务分开排队，轮询与派发共用忙碌判断。场内工具发言不额外唤醒主持。玩家失效草稿和换桌超时点名不能在裁定后补发。
+- **本地验证**　`py -3.11 -B -m unittest discover -s tests -v` 分组追加 `-k test_auto_host. -k test_scheduler. -k test_wake_mentions. -k test_move_mentions. -k test_room.`、`-k test_audit_backend. -k test_async_server.`、`-k test_bridge_live. -k test_runtime_handover. -k test_agent_accounts. -k test_story. -k test_turn_context.`，分别 102、52、56 通过，0 跳过。第一组包含新增的轮询回归，后两组在抽取共用忙碌判断前运行。`py -3.11 -B tests/auto_host_browser.py` 经典版与 V3 均通过。Ruff、JS 语法、差异空白检查与 CodeGraph 同步通过。使用临时战役、下载版桥接和本地模拟推理，未调用外部模型。仅更新草稿 PR，不合并、不部署、不改公网设置。
+
+## 上一交接点 · 2026-12-20（混合桌先玩家、后主持）
 
 - **行为**　`scheduler.py` 为真人场内发言单独保留一次自动主持回应，优先点名、轮换自由接话玩家。主持等待同组玩家和待审草稿，失败、离线、超时、驳回后可继续。主持和玩家回帖不会再触发本轮 AI 互聊。冻结、上限为零及战斗沿用各自控制逻辑。`room.py` 新战役公频默认 2，私聊仍为 3，旧战役配置不变。两版设置页、README、AGENT 与接口文档已同步。
 - **临时站点测试**　`py -3.11 -B -m unittest discover -s tests -v` 分组追加 `-k test_offline_ai_never_steals -k test_auto_host. -k test_scheduler. -k test_wake_mentions. -k test_move_mentions. -k test_room.`、`-k test_audit_backend. -k test_async_server.`、`-k test_bridge_live. -k test_runtime_handover. -k test_agent_accounts.`，分别 94、52、42 通过。另以 `-p test_auto_host.py -k test_unreviewed_player_draft_has_finite_host_deadline` 补验 1 项。原失败用例在两组中重复，去重 188 通过、0 跳过。包含下载版桥接及本地模拟推理，未调用外部模型。
