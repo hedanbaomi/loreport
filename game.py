@@ -1615,7 +1615,7 @@ def apply(room, seat, op, data, emit):
                     modifier = attr_mod + extra_mod
                 if abs(modifier) > 1000000:
                     raise ValueError("检定修正超出范围")
-                if target in (None, ""):
+                if target in (None, "") and data.get("initiative") is not True:
                     target = room.get("settings", {}).get("dndDC")
                 values = [
                     secrets.randbelow(20) + 1

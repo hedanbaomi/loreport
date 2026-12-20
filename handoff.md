@@ -5,7 +5,7 @@
 ## 当前交接点 · 2026-12-20（D&D 读卡检定加减值）
 
 - **定位**　只读核实两次试投。旧版把技能加值按能力值再次换算，固定骰面后在本地复现了相同的错误结果。试投不作为正式剧情，没有改动线上人物卡或骰点记录。
-- **修复**　`game.py` 只对中英文六项基础属性自动换算，其余字段默认直接使用卡值，保留明确指定的换算方式。`web/character-vault.js`、`web/game.js` 和 `web/v3/js/{dice,sheet}-panel.js` 统一读卡预览、快捷 d20 与点卡带入。切换字段清空额外修正，自动标注跟随选择，手填说明保留。同步 README 和 `docs/frontend-api.md`。
+- **修复**　`game.py` 只对中英文六项基础属性自动换算，其余字段默认直接使用卡值，保留明确指定的换算方式。`web/character-vault.js`、`web/game.js` 和 `web/v3/js/{dice,sheet}-panel.js` 统一读卡预览、快捷 d20 与点卡带入。快捷 d20 支持手动修正和优劣势，专用先攻读取所选卡的先攻加值。切换字段清空额外修正，自动标注跟随选择，手填说明保留。同步 README 和 `docs/frontend-api.md`。
 - **本地验收**　`py -3.11 -B -m unittest discover -s tests -v -k test_game. -k test_room. -k test_character_library.` 48 通过、0 跳过。`py -3.11 -B tests/rules_review_acceptance.py -v` 2 通过、0 跳过，含普通玩家两版检定、待审和批准后的数值更新。`py -3.11 -B tests/frontend_render_acceptance.py` 和 `py -3.11 -B tests/v3_browser_acceptance.py` 两套浏览器验收均通过。Ruff、JS 语法、差异空白检查和 CodeGraph 同步通过。基于 `b41ff46`。
 
 ## 上一交接点 · 2026-12-20（双版界面、中文副 KP 权限与 V3 站点管理）

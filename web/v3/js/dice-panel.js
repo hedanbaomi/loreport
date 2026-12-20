@@ -5,7 +5,7 @@
  * - custom: full multi-system switcher (generic / coc / dnd) + macros + contest
  */
 
-import { dndAttributeMode, dndCheckHint } from "/character-vault.js";
+import { dndAttributeMode, dndCheckHint, dndInitiativeFields } from "/character-vault.js";
 import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
 import { clear, el, openModal, toast } from "./dom.js";
 
@@ -312,7 +312,7 @@ export function createDicePanel({ act }) {
     return fireRoll(payload);
   }
 
-  async function fireRoll(overrides = null) {
+  async function fireRoll(overrides = null, { quickD20 = false } = {}) {
     if (rolling || !currentView) return;
     if (!isRoomWritable(currentView) || currentView.me?.role === "observer") {
       toast("当前无法在房间内掷骰", "warn");
@@ -350,7 +350,7 @@ export function createDicePanel({ act }) {
           data.attributeMode = dndAttributeMode(selectedAttr, attrModeSelect.value);
           if (hasMod) data.modifier = numMod;
         } else {
-          const expr = exprInput.value.trim();
+          const expr = quickD20 ? "1d20" : exprInput.value.trim();
           const isBareD20 = !expr || /^(?:1)?d20$/i.test(expr);
           const isD20Expr = /^(?:1)?d20(?:\s*[+-]\s*\d+)*$/i.test(expr);
           if (isBareD20) {
@@ -541,8 +541,8 @@ export function createDicePanel({ act }) {
           el("button", {
             type: "button",
             class: "quick-chip font-mono",
-            onClick: () => expr === "1d20" && selectedCardId && selectedAttr
-              ? fireRoll()
+            onClick: () => expr === "1d20"
+              ? fireRoll(null, { quickD20: true })
               : fireRoll({ system: "dnd", expression: expr, label: expr }),
           }, expr)
         ),
@@ -550,7 +550,10 @@ export function createDicePanel({ act }) {
           ? el("button", {
               type: "button",
               class: "quick-chip",
-              onClick: () => fireRoll({ system: "dnd", expression: "1d20", initiative: true, label: "先攻检定" }),
+              onClick: () => fireRoll({
+                system: "dnd", expression: "1d20", initiative: true, label: "先攻检定",
+                ...dndInitiativeFields(getWritableCards(currentView).find((c) => c.id === selectedCardId)),
+              }),
             }, "⚡ 掷先攻")
           : null
       );

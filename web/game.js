@@ -1,5 +1,5 @@
 // Combat and character tools. All user content is inserted through textContent.
-import { describeVaultImportChange, dndAttributeMode, dndCheckHint } from "./character-vault.js";
+import { describeVaultImportChange, dndAttributeMode, dndCheckHint, dndInitiativeFields } from "./character-vault.js";
 import { createReviewList } from "./card-review.js";
 import { openImportFromVaultDialog } from "./character-vault-ui.js";
 import { createMediaClient } from "./media-shared.js";
@@ -649,7 +649,8 @@ export function renderGame(container, ctx) {
         expression: "1d20",
         system: "dnd",
         label: "先攻",
-        initiative: Boolean(getState().g.collecting),
+        ...dndInitiativeFields(getState().cards.find((c) => c.id === rollCard.value)),
+        initiative: true,
         ...quickVisibilityPayload(),
       }),
     ),

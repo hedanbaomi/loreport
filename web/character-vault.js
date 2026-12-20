@@ -42,6 +42,15 @@ export function dndAttributeMode(key, mode = "auto") {
   return DND_CORE_SIX.has(key.trim().toLowerCase()) ? "score" : "modifier";
 }
 
+export function dndInitiativeFields(card) {
+  const keys = Object.keys(card?.core || {});
+  for (const name of ["先攻", "先攻加值", "initiative"]) {
+    const attribute = keys.find((key) => key.trim().toLowerCase() === name);
+    if (attribute) return { card: card.id, attribute, attributeMode: "modifier" };
+  }
+  return {};
+}
+
 export function dndCheckHint(card, key, mode, extra) {
   const value = card?.core?.[key];
   if (!Number.isFinite(value)) return "";
