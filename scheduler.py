@@ -118,7 +118,7 @@ def check_intent(room, seat, op, data):
             for work in state[lane].values():
                 if work["seat"] != seat["id"]:
                     # Other hosts may already have taken their batch out of the queue.
-                    if work.get("combatRound") and "advancedTo" not in work:
+                    if _handling_combat(work) and "advancedTo" not in work:
                         ruling = True
                 elif "advancedTo" in work:
                     raise PermissionError("本次交接已经推进，只能提交收尾回复")
@@ -131,6 +131,10 @@ def check_intent(room, seat, op, data):
         playing = not game.get("ended") and actor and actor != seat["id"]
         reaction = game.get("reaction") or {}
         pending = any(q and q[0].get("combatRound") for q in state.get("hosting", {}).values())
+        if pending and op == "game.next" and any(
+            work["seat"] == seat["id"] and _referee(work) for work in state["drafts"].values()
+        ):
+            raise PermissionError("玩家有新的补充，请打回旧推进草稿，等待主持处理补充")
         if ruling or pending or playing or (reaction and reaction.get("seat") != seat["id"]):
             if op == "game.end_turn" and not ruling and reaction.get("seat") == seat["id"]:
                 return  # The KP's own reaction ends without closing the underlying turn.
@@ -227,7 +231,14 @@ def _valid(room, work, seat):
 
 
 def _host_busy(state, sid):
-    return any(work["seat"] == sid for lane in ("jobs", "drafts") for work in state[lane].values())
+    queue = state.get("hosting", {}).get(sid)
+    combat = queue and queue[0].get("combatRound")
+    # A correction addressed to another KP waits behind the original handoff,
+    # including a standalone draft. Never start two competing referees.
+    return any(
+        work["seat"] == sid or (combat and _referee(work) and "advancedTo" not in work)
+        for lane in ("jobs", "drafts") for work in state[lane].values()
+    )
 
 
 def _queue_host(room, state, sid, event, explicit):
@@ -684,6 +695,8 @@ def wake(room, seat_id, event, manual=False, *, reason=None):
             state["jobs"][queued_id]["wakeReason"] = "manual"
             return queued_id
         queue = state.get("hosting", {}).get(seat_id)
+        if queue and queue[0].get("combatRound") and _host_busy(state, seat_id):
+            return None
         if queue and not _host_busy(state, seat_id):
             # Clicking wake during the quiet window should expedite the same
             # player input, not create a second reply to a synthetic trigger.

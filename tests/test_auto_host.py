@@ -324,6 +324,39 @@ class AutoHostTests(unittest.TestCase):
         t.reply(lease, follow["id"])
         self.assertFalse(self.jobs() or t.jobs(lease))
 
+    def _handoff_draft_before_correction(self, op, **data):
+        t = self.site
+        pl = self.start_combat()
+        other = t.act("seat.add", name="另一主持", role="kp")
+        lease = t.connect(other)
+        t.act("seat.update", seat=self.sid, draft=True)
+        pl.action(t.rid, "game.end_turn", {})
+        job, = self.jobs()
+        t.bridge(self.lease, op, job["id"], **data)
+        t.reply(self.lease, job["id"], "待审交接")
+        pl.action(t.rid, "chat.send", {"channel": "ic", "text": "更正目标", "mentions": [other["seat"]]})
+        self.assertFalse(t.jobs(lease))
+        if op == "game.next":
+            with self.assertRaises(HTTPError) as err:
+                t.act("ai.draft", id=job["id"], approve=True)
+            self.assertEqual(err.exception.code, 403)
+        snapshot = t.user.api("/api/rooms/" + t.rid)
+        self.assertEqual(snapshot["game"]["current"], "pc")
+        self.assertEqual([d["id"] for d in snapshot["drafts"]], [job["id"]])
+        t.act("ai.draft", id=job["id"], approve=op != "game.next")
+        follow, = t.jobs(lease)
+        self.assertEqual((follow["text"], follow["combatHost"]), ("更正目标", "referee"))
+        t.bridge(lease, "game.next", follow["id"])
+        t.reply(lease, follow["id"])
+        self.assertEqual(pl.api("/api/rooms/" + t.rid)["game"]["current"], "next")
+        self.assertFalse(self.jobs() or t.jobs(lease))
+
+    def test_second_host_waits_for_approval_of_standalone_roll(self):
+        self._handoff_draft_before_correction("game.roll", expression="1d6")
+
+    def test_second_host_waits_for_rejection_of_outdated_advance(self):
+        self._handoff_draft_before_correction("game.next")
+
     def test_hide_last_merged_input_restores_only_end_turn(self):
         t = self.site
         pl = self.start_combat()
