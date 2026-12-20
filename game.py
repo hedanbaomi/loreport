@@ -1548,11 +1548,16 @@ def apply(room, seat, op, data, emit):
         system = data.get("system", "generic")
         if system not in ("generic", "coc", "dnd"):
             raise ValueError("未知规则")
+        card_id = data.get("card", sid)
         if g["collecting"] and data.get("initiative") is True:
             if sid in g.get("collectedSeats", []):
                 raise ValueError("本轮先攻收集已提交过先攻骰，不能重复掷骰")
+            # Collected initiative belongs to the submitting seat, never a proxy.
+            if "card" in data or data.get("attribute"):
+                source = g["cards"].get(str(card_id))
+                if not source or source.get("npc") or not _own(seat, source):
+                    raise ValueError("先攻收集只能使用本人角色卡，请切换角色卡或取消绑定")
         target = data.get("target")
-        card_id = data.get("card", sid)
         attribute_value = None
         if data.get("attribute"):
             card = _card(g, card_id)

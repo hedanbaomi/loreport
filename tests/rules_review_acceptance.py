@@ -94,6 +94,13 @@ class RulesReview(unittest.TestCase):
                 expect(note).to_have_value("玩家自填说明")
                 roll(submit, 2, 3, "modifier")
                 act("game.collect", actor=host, enabled=True)
+                host.goto(base + "v3/#room/" + rid)
+                host.get_by_label("选择角色卡", exact=True).select_option(me["id"])
+                with host.expect_response(url + "/action") as rejected:
+                    host.get_by_role("button", name="⚡ 掷先攻").click()
+                self.assertEqual(rejected.value.status, 400)
+                self.assertIn("本人角色卡", rejected.value.json()["error"])
+                self.assertFalse(host.request.get(url).json()["game"]["initiative"])
                 roll(player.get_by_role("button", name="⚡ 掷先攻"), 3, 4, "modifier", initiative=True)
                 self.assertEqual(player.request.get(url).json()["game"]["initiative"][0]["score"], 7)
                 act("game.collect", actor=host, enabled=False)

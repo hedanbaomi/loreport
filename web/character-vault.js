@@ -48,7 +48,8 @@ export function dndInitiativeFields(card) {
     const attribute = keys.find((key) => key.trim().toLowerCase() === name);
     if (attribute) return { card: card.id, attribute, attributeMode: "modifier" };
   }
-  return {};
+  // Keep the binding for server-side ownership checks even for a bare roll.
+  return card ? { card: card.id } : {};
 }
 
 export function dndCheckHint(card, key, mode, extra) {

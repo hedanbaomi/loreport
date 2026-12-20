@@ -632,6 +632,26 @@ class GameTests(unittest.TestCase):
             damage = self.act(self.a, "roll", {"system": "dnd", "expression": "2d6+3", "modifier": 5})
         self.assertEqual((damage["expression"], damage["total"]), ("2d6+3+5", 12))
 
+    def test_initiative_collection_cannot_borrow_another_card(self):
+        self.card(self.a)
+        self.act(self.a, "st", {"text": ".st 先攻4"})
+        self.act(self.kp, "card_create", {"npc": True, "name": "护卫", "id": "guard"})
+        self.act(self.kp, "collect", {"enabled": True})
+        base = {"system": "dnd", "initiative": True}
+        with patch("game.secrets.randbelow") as dice:
+            for binding in ({"card": "a", "attribute": "先攻"}, {"card": "a"}, {"card": "guard"}):
+                with self.assertRaisesRegex(ValueError, "本人角色卡"):
+                    self.act(self.kp, "roll", {**base, **binding})
+            dice.assert_not_called()
+        self.assertFalse(self.room["game"]["initiative"])
+        self.assertFalse(self.room["game"]["collectedSeats"])
+        with patch("game.secrets.randbelow", return_value=2):
+            self.act(self.a, "roll", {**base, "card": "a", "attribute": "先攻"})
+            self.act(self.kp, "roll", base)
+        self.assertEqual([("a", 7), ("k", 3)], [
+            (unit["seat"], unit["score"]) for unit in self.room["game"]["initiative"]
+        ])
+
     def test_dnd_card_checks_only_convert_ability_scores(self):
         self.card(self.a)
         self.room["settings"]["dndDC"] = 10
