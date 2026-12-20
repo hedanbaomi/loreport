@@ -1086,7 +1086,7 @@ export function createStudioPanel({
       ].map((o) => el("option", { value: o.v, selected: s.teamHP === o.v }, o.l))
     );
     const dndDcInput = el("input", { type: "number", value: String(s.dndDC ?? 10), min: "1", max: "40", disabled: !isKp, "data-testid": "settings-dnd-dc", onInput: markDirty });
-    const publicLimitInput = el("input", { type: "number", value: String(s.publicLimit ?? 4), min: "0", max: "100", disabled: !isKp, onInput: markDirty });
+    const publicLimitInput = el("input", { type: "number", value: String(s.publicLimit ?? (view.kind === "lounge" ? 3 : 2)), min: "0", max: "100", disabled: !isKp, onInput: markDirty });
     const privateLimitInput = el("input", { type: "number", value: String(s.privateLimit ?? 3), min: "0", max: "100", disabled: !isKp, onInput: markDirty });
     const frozenCheck = el("input", { type: "checkbox", checked: Boolean(s.frozen), onChange: markDirty });
     const cardAppCheck = el("input", { type: "checkbox", checked: Boolean(s.cardApproval), disabled: !isKp, onChange: markDirty });
@@ -1157,6 +1157,9 @@ export function createStudioPanel({
               el("label", { class: "field" }, el("span", { class: "field-label" }, "公开 AI 连发上限"), publicLimitInput),
               el("label", { class: "field" }, el("span", { class: "field-label" }, "私聊 AI 连发上限"), privateLimitInput)
             )
+          : null,
+        isKp && view.kind !== "lounge"
+          ? el("p", { class: "field-hint" }, "场内 AI 玩家先回应，自动主持最后接一次，不占公开额度。设为 0 时两者都不自动接话。")
           : null,
         el("label", { class: "checkbox-row" }, frozenCheck, "冻结全部 AI 响应 (frozen)"),
         isKp ? el("label", { class: "checkbox-row" }, cardAppCheck, "玩家改卡需主持审批") : null,

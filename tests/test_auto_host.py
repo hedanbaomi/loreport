@@ -33,6 +33,189 @@ class AutoHostTests(unittest.TestCase):
     def jobs(self):
         return self.site.jobs(self.lease)
 
+    def test_two_players_then_one_host_without_retrigger(self):
+        t = self.site
+        seats = [t.seat(name, wake="free") for name in ("侦探", "医生", "向导")]
+        leases = [t.connect(s) for s in seats]
+        self.assertEqual(t.user.api("/api/rooms/" + t.rid)["settings"]["publicLimit"], 2)
+        with patch.object(scheduler, "HOST_PAUSE", 0):
+            event = t.send("先分头调查", mentions=[seats[2]["seat"]])
+            active = [(lease, job) for lease in leases for job in t.jobs(lease)]
+            self.assertEqual(len(active), 2)
+            self.assertIn(leases[2], [lease for lease, _ in active])
+            self.assertFalse(self.jobs())
+            for i, (lease, job) in enumerate(active):
+                self.assertFalse(self.jobs())
+                self.assertEqual(job["event"]["id"], event)
+                t.reply(lease, job["id"], f"玩家行动{i} @引路人")
+            host, = self.jobs()
+            self.assertEqual(host["event"]["id"], event)
+            view = t.user.api("/api/bridge/state", token=self.lease)["view"]
+            lines = [e["text"] for e in view["events"] if e["channel"] == "ic"]
+            self.assertEqual(lines[-2:], ["玩家行动0 @引路人", "玩家行动1 @引路人"])
+            t.reply(self.lease, host["id"], "统一裁定")
+            self.assertFalse(self.jobs())
+            for lease in leases:
+                self.assertFalse(t.jobs(lease))
+
+    def test_one_slot_merged_players_and_pending_host_followup(self):
+        t = self.site
+        t.act("room.settings", publicLimit=1)
+        seat = t.seat("侦探", wake="free")
+        lease = t.connect(seat)
+        t.send("查看")
+        first, = t.jobs(lease)
+        t.send("补充", mentions=[self.sid])
+        self.assertFalse(self.jobs())
+        t.reply(lease, first["id"], "我检查入口")
+        host, = self.jobs()
+        self.assertEqual([e["text"] for e in host["hostBatch"]], ["查看"])
+        self.assertEqual(host["text"], "补充")
+        t.bridge(self.lease, "bridge.status", host["id"], status="thinking")
+        t.send("下一步", mentions=[self.sid])
+        second, = t.jobs(lease)
+        t.reply(self.lease, host["id"], "第一次裁定")
+        self.assertFalse(self.jobs())
+        t.reply(lease, second["id"], "继续")
+        follow, = self.jobs()
+        self.assertEqual(follow["text"], "下一步")
+        t.reply(self.lease, follow["id"], "第二次裁定")
+        self.assertFalse(t.jobs(lease))
+        self.assertFalse(self.jobs())
+
+    def test_host_waits_for_draft_or_player_failure(self):
+        t = self.site
+        bot = t.seat("侦探", wake="free", draft=True)
+        lease = t.connect(bot)
+        for approve in (True, False):
+            event = t.send("等待审核", mentions=[self.sid])
+            job, = t.jobs(lease)
+            t.reply(lease, job["id"], "审核行动")
+            self.assertFalse(self.jobs())
+            t.act("ai.draft", id=job["id"], approve=approve)
+            host, = self.jobs()
+            self.assertEqual(host["event"]["id"], event)
+            t.reply(self.lease, host["id"])
+            self.assertFalse(t.jobs(lease))
+        t.send("任务失败", mentions=[self.sid])
+        job, = t.jobs(lease)
+        t.bridge(lease, "bridge.fail", job["id"], job=job["id"], reason="test")
+        host, = self.jobs()
+        self.assertEqual(host["text"], "任务失败")
+        t.reply(self.lease, host["id"])
+        self.assertFalse(t.jobs(lease))
+
+    def test_busy_named_player_keeps_the_only_slot_and_host_waits(self):
+        t = self.site
+        t.act("room.settings", publicLimit=1)
+        named = t.seat("侦探", wake="free")
+        lease = t.connect(named)
+        t.send("检查门锁")
+        first, = t.jobs(lease)
+        t.bridge(lease, "bridge.status", first["id"], status="thinking")
+        other = t.connect(t.seat("新队友", wake="free"))
+        second_id = t.send("请继续", mentions=[named["seat"], self.sid])
+        self.assertFalse(self.jobs())
+        self.assertFalse(t.jobs(other))
+        t.reply(lease, first["id"], "我开始检查")
+        follow, = t.jobs(lease)
+        self.assertEqual(follow["event"]["id"], second_id)
+        self.assertFalse(self.jobs())
+        t.reply(lease, follow["id"], "确认门锁")
+        host, = self.jobs()
+        self.assertEqual(host["text"], "请继续")
+        t.reply(self.lease, host["id"])
+        self.assertFalse(t.jobs(other))
+        self.assertFalse(t.jobs(lease))
+
+    def test_mixed_disconnect_zero_freeze_and_combat(self):
+        t = self.site
+        bot = t.seat("侦探", wake="free")
+        lease = t.connect(bot)
+        t.send("中途掉线", mentions=[self.sid])
+        pending, = t.jobs(lease)
+        t.bridge(lease, "bridge.status", None, status="offline")
+        host, = self.jobs()
+        self.assertEqual(host["text"], "中途掉线")
+        t.reply(self.lease, host["id"])
+        lease = t.connect(bot)
+        self.assertFalse(t.jobs(lease))
+        with self.assertRaises(HTTPError):
+            t.reply(lease, pending["id"])
+        t.act("room.settings", publicLimit=0)
+        t.send("静默", mentions=[self.sid, bot["seat"]])
+        self.assertFalse(t.jobs(lease))
+        self.assertFalse(self.jobs())
+        t.act("room.settings", publicLimit=2)
+        t.send("待冻结", mentions=[self.sid])
+        self.assertTrue(t.jobs(lease))
+        t.act("room.settings", frozen=True)
+        t.act("room.settings", frozen=False)
+        self.assertFalse(t.jobs(lease))
+        self.assertFalse(self.jobs())
+        t.send("待切入战斗", mentions=[self.sid])
+        self.assertTrue(t.jobs(lease))
+        t.act("game.mode", mode="combat")
+        self.assertFalse(t.jobs(lease))
+        self.assertFalse(self.jobs())
+
+    def test_players_rotate_and_manual_host_wake_does_not_skip_them(self):
+        t = self.site
+        leases = [t.connect(t.seat(name, wake="free")) for name in ("甲", "乙", "丙")]
+        seen = []
+        for n in range(3):
+            t.send(f"第{n}轮")
+            expedited = t.act("ai.wake", seat=self.sid)
+            active = [(lease, job) for lease in leases for job in t.jobs(lease)]
+            self.assertEqual(len(active), 2)
+            self.assertFalse(self.jobs())
+            for lease, job in active:
+                seen.append(leases.index(lease))
+                t.reply(lease, job["id"])
+            host, = self.jobs()
+            self.assertEqual((host["id"], host["wakeReason"]), (expedited["job"], "manual"))
+            t.reply(self.lease, host["id"])
+        self.assertEqual(sorted(seen), [0, 0, 1, 1, 2, 2])
+
+    def test_only_one_auto_host_and_no_player_slot_refund_on_host_failure(self):
+        t = self.site
+        other = t.act("seat.add", name="第二主持", role="kp")
+        alternate = t.connect(other)
+        lease = t.connect(t.seat("调查员", wake="free"))
+        t.act("room.settings", publicLimit=1)
+        t.send("点名主持", mentions=[other["seat"]])
+        job, = t.jobs(lease)
+        t.reply(lease, job["id"])
+        self.assertFalse(self.jobs())
+        host, = t.jobs(alternate)
+        t.bridge(alternate, "bridge.fail", host["id"], job=host["id"], reason="test")
+        from storage import load_room
+        with t.db.transaction() as con:
+            state = load_room(con, t.rid)["scheduler"]
+            self.assertEqual(state["chains"]["public"]["count"], 1)
+            self.assertFalse(state.get("hosting"))
+
+    def test_unreviewed_player_draft_has_finite_host_deadline(self):
+        from room import make_seat
+
+        owner = make_seat("owner", "主人", "kp")
+        host = make_seat("owner", "主持", "kp", "ai")
+        guest = make_seat("owner", "调查员", "pl", "ai")
+        host.update(status="online", wake="host")
+        guest.update(status="online", wake="free", draft=True)
+        room = dict(seats={s["id"]: s for s in (host, owner, guest)}, settings={"publicLimit": 1})
+        event = dict(id=1, channel="ic", seat=owner["id"], version=1, text="查看")
+        with patch("scheduler.time.time") as clock:
+            clock.return_value = 1000
+            scheduler.on_event(room, event, {host["id"]: "host", guest["id"]: "free"})
+            job, = scheduler.jobs(room, guest["id"])
+            scheduler.reply(room, guest, job["id"], "未批准的行动", None)
+            self.assertEqual(scheduler.next_expiry(room), 1000 + scheduler.JOB_TTL)
+            clock.return_value += scheduler.JOB_TTL
+            turn, = scheduler.jobs(room, host["id"])
+            self.assertEqual(turn["event"]["id"], 1)
+            self.assertNotIn("未批准的行动", str(turn))
+
     def test_long_poll_releases_without_another_room_change(self):
         t = self.site
         guest = player(t.user, t.rid)

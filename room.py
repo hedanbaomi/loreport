@@ -210,7 +210,7 @@ def create(con, user, data):
             "teamHP": "fuzzy",
             "dndDC": 10,
             "frozen": False,
-            "publicLimit": 4,
+            "publicLimit": 2,
             "privateLimit": 3,
             "cardApproval": True,
             "rule": rule,

@@ -2,7 +2,13 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-20（D&D 读卡检定加减值）
+## 当前交接点 · 2026-12-20（混合桌先玩家、后主持）
+
+- **行为**　`scheduler.py` 为真人场内发言单独保留一次自动主持回应，优先点名、轮换自由接话玩家。主持等待同组玩家和待审草稿，失败、离线、超时、驳回后可继续。主持和玩家回帖不会再触发本轮 AI 互聊。冻结、上限为零及战斗沿用各自控制逻辑。`room.py` 新战役公频默认 2，私聊仍为 3，旧战役配置不变。两版设置页、README、AGENT 与接口文档已同步。
+- **临时站点测试**　`py -3.11 -B -m unittest discover -s tests -v` 分组追加 `-k test_offline_ai_never_steals -k test_auto_host. -k test_scheduler. -k test_wake_mentions. -k test_move_mentions. -k test_room.`、`-k test_audit_backend. -k test_async_server.`、`-k test_bridge_live. -k test_runtime_handover. -k test_agent_accounts.`，分别 94、52、42 通过。另以 `-p test_auto_host.py -k test_unreviewed_player_draft_has_finite_host_deadline` 补验 1 项。原失败用例在两组中重复，去重 188 通过、0 跳过。包含下载版桥接及本地模拟推理，未调用外部模型。
+- **界面与范围**　`py -3.11 -B tests/auto_host_browser.py` 经典版与 V3 共 2 通过、0 跳过。Ruff、JS 语法、差异空白和 CodeGraph 同步通过。仅提交草稿 PR 待审，不合并、不发布，不修改公网设置。
+
+## 上一交接点 · 2026-12-20（D&D 读卡检定加减值）
 
 - **定位**　只读核实两次试投。旧版把技能加值按能力值再次换算，固定骰面后在本地复现了相同的错误结果。试投不作为正式剧情，没有改动线上人物卡或骰点记录。
 - **修复**　`game.py` 只对中英文六项基础属性自动换算，其余字段默认直接使用卡值，保留明确指定的换算方式。`web/character-vault.js`、`web/game.js` 和 `web/v3/js/{dice,sheet}-panel.js` 统一读卡预览、快捷 d20 与点卡带入。快捷 d20 支持手动修正和优劣势，专用先攻读取所选卡的先攻加值。切换字段清空额外修正，自动标注跟随选择，手填说明保留。同步 README 和 `docs/frontend-api.md`。

@@ -133,6 +133,8 @@ class WakeMentionTests(unittest.TestCase):
         self.assertEqual(rejected.exception.code, 403)
 
     def test_human_mention_replaces_unconsumed_ai_mention(self):
+        # Reserve the speaker, its tool send, and the AI-to-AI mention.
+        self.act("room.settings", publicLimit=3)
         source, target = self.seat("Speaker"), self.seat("Echo")
         speaker, echo = self.connect(source), self.connect(target)
         self.act("ai.wake", seat=source["seat"])

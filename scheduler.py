@@ -149,6 +149,10 @@ def _valid(room, work, seat):
         or not _access(room, seat, work["channel"], work.get("event"))
     ):
         return False
+    # Once the host can proceed on a disconnect, a stale player job must not
+    # be delivered again on reconnect. Already submitted drafts stay reviewable.
+    if work.get("beforeHost") and "expires" in work and not accepts_jobs(seat):
+        return False
     if "hostBatch" in work and (
         wake_mode(room, seat) != "host" or seat["role"] != "kp"
         or (not accepts_jobs(seat) and seat.get("status") != "offline")
@@ -179,8 +183,6 @@ def _queue_host(room, state, sid, event, explicit):
     """Hold references only. Never change a job after a bridge could have seen it."""
     now = time.time()
     chain = _chain(state, "ic")
-    if chain["count"] >= _limit(room, "ic"):
-        return None
     queue = state.setdefault("hosting", {}).setdefault(sid, [])
     size = len(json.dumps(event, ensure_ascii=False).encode())
     if (not queue or len(queue[-1]["events"]) >= HOST_BATCH_SIZE
@@ -188,9 +190,7 @@ def _queue_host(room, state, sid, event, explicit):
         if len(queue) >= HOST_BACKLOG:
             return None
         queue.append(dict(id=uuid.uuid4().hex, start=now, events=[], bytes=0, mention=False))
-    # Reserve a slot only after accepting the input. A full queue can still
-    # absorb a message that fits the last group.
-    chain["count"] += 1
+    # One adjudication per batch, independent of the players' public slots.
     group = queue[-1]
     group["events"].append({k: event[k] for k in ("id", "channel", "seat", "version")})
     group["bytes"] += size
@@ -200,6 +200,11 @@ def _queue_host(room, state, sid, event, explicit):
     group["mention"] |= explicit
     group["due"] = now if group["mention"] else min(now + HOST_PAUSE, group["start"] + HOST_MAX_WAIT)
     group["epoch"] = chain["epoch"]
+    for lane in ("jobs", "mentions"):
+        for work in state.get(lane, {}).values():
+            if (work["channel"] == "ic" and work["event"].get("id") == event["id"]
+                    and room["seats"].get(work["seat"], {}).get("role") == "pl"):
+                work["beforeHost"] = True
     _release_hosts(room, state, now)
     return "scheduled" if group["id"] in state["jobs"] else "queued"
 
@@ -210,9 +215,20 @@ def _host_deadline(room, state, sid, queue):
         return 0
     if not accepts_jobs(seat):
         return float("inf")
-    # A pending draft may outlive a generation deadline. The bounded queue
-    # starts a fresh job TTL only after the prior work has actually finished.
-    return float("inf") if _host_busy(state, sid) else queue[0]["due"]
+    if _host_busy(state, sid):
+        return float("inf")
+    group = queue[0]
+    # Track the actual input references, not all busy seats. A job may become
+    # a draft or be cancelled while a later group is already queued.
+    inputs = {ref["id"] for ref in group["events"]}
+    due = group["due"]
+    for lane in ("jobs", "drafts", "mentions"):
+        for work in state.get(lane, {}).values():
+            if (work.get("beforeHost") and work["event"]["id"] in inputs
+                    and (player := room["seats"].get(work["seat"])) and accepts_jobs(player)):
+                # Unreviewed drafts cannot hold up the table indefinitely.
+                due = max(due, work.get("expires", group["start"] + JOB_TTL))
+    return due
 
 
 def _release_hosts(room, state, now):
@@ -228,7 +244,8 @@ def _release_hosts(room, state, now):
                 "id": group["id"], "seat": sid, "channel": "ic", "event": trigger,
                 "text": "", "hostBatch": previous, "epoch": group["epoch"], "turn": None,
                 # Existing portable workers understand free and mention.
-                "wakeReason": "mention" if group["mention"] else "free", "wakeBy": "human",
+                "wakeReason": "manual" if group.get("manual") else "mention" if group["mention"] else "free",
+                "wakeBy": "human",
                 "expires": now + JOB_TTL, "process": _PROCESS, "deadline": time.monotonic() + JOB_TTL,
             }
         if not queue:
@@ -314,7 +331,7 @@ def _can_activate(room, state, job):
             for key, item in chains.items()
             if key not in ("public", "private") and _scope(key) == scope
         )
-    if count < limit:
+    if job.get("reserved") or count < limit:
         return True
     return _human_ooc_mention(job) and not _campaign_closed(room)
 
@@ -508,7 +525,8 @@ def fail_job(room, seat_id, job_id):
             raise PermissionError("无权取消其他席位的任务")
         job = state["jobs"].pop(job_id)
         chain = state["chains"].get(_scope(job["channel"]))
-        if chain and chain.get("epoch") == job.get("epoch") and chain["count"] > 0:
+        if ("hostBatch" not in job and chain and chain.get("epoch") == job.get("epoch")
+                and chain["count"] > 0):
             chain["count"] -= 1
         _reset_thinking(room, seat_id)
         _release_handoff(room, job)
@@ -603,9 +621,10 @@ def wake(room, seat_id, event, manual=False, *, reason=None):
             # Clicking wake during the quiet window should expedite the same
             # player input, not create a second reply to a synthetic trigger.
             group = queue[0]
+            group["manual"] = True
             group["due"] = time.time()
             _release_hosts(room, state, group["due"])
-            state["jobs"][group["id"]]["wakeReason"] = "manual"
+            # Expediting skips the quiet window, not the players' turns.
             return group["id"]
     return _wake(room, seat_id, event, manual, "manual" if manual else reason)
 
@@ -629,6 +648,12 @@ def _human_ooc_mention(job):
 def _activate(room, state, job, manual=False):
     channel = job["channel"]
     chain = _chain(state, channel, reset=manual)
+    if job.get("reserved"):
+        if _limit(room, channel) <= 0:
+            return False
+        del job["reserved"]
+        state["jobs"][job["id"]] = job
+        return True
     if not manual and chain["count"] >= _limit(room, channel):
         if not (
             _human_ooc_mention(job)
@@ -876,7 +901,12 @@ def on_event(room, event, targets, *, connecting=()):
     elif source.get("kind") == "ai":
         # Replies reserve their slot when scheduled; tool sends need a slot too.
         sending = state.get("sending")
-        if sending != (source["id"], channel):
+        if sending and sending[:2] == (source["id"], channel):
+            # The player replies and final ruling belong to the same human
+            # turn. Publish them normally, without starting another AI round.
+            if sending[2]:
+                return {}, {}
+        else:
             if _closed(room, channel):
                 raise PermissionError("AI 自动响应已暂停")
             _claim(room, _chain(state, channel), channel)
@@ -892,22 +922,53 @@ def on_event(room, event, targets, *, connecting=()):
     capped = from_human and channel == "ooc"
     allowance = _mention_budget(room, state, channel) if capped else None
     deliveries, deferred = {}, {}
-    priority = {"mention": 0, "host": 1}
-    for seat_id in sorted(choices, key=lambda sid: priority.get(choices[sid], 2)):
+    ordered = sorted(choices, key=lambda sid: choices[sid] != "mention")
+    # Select a single automatic referee (explicit @ first), then dispatch the
+    # players before enqueuing that referee, even for a zero quiet window.
+    hosts = []
+    if from_human and channel == "ic":
+        hosts = [
+            sid for sid in ordered
+            if choices[sid] in ("mention", "host") and sid not in connecting
+            and auto_host(room, room["seats"].get(sid))
+        ]
+    players = []
+    if hosts:
+        # Keep explicit mentions first. Rotate free players so a stable seat
+        # order cannot permanently exclude the third player at a limit of two.
+        players = [
+            sid for sid in ordered
+            if choices[sid] == "free" and room["seats"].get(sid, {}).get("role") == "pl"
+        ]
+        last = state.get("lastFreePlayer")
+        if last in players:
+            start = players.index(last) + 1
+            rotated = iter(players[start:] + players[:start])
+            ordered = [next(rotated) if sid in players else sid for sid in ordered]
+    for seat_id in ordered:
         reason = choices[seat_id]
         mention = from_human and reason == "mention"
-        if (from_human and channel == "ic" and (mention or reason == "host")
-                and seat_id not in connecting and auto_host(room, room["seats"].get(seat_id))):
-            status = _queue_host(room, state, seat_id, event, mention)
-            if mention:
-                deliveries[seat_id] = {"status": status} if status else {"status": "not_sent", "reason": "limit"}
+        if seat_id in hosts:
+            if mention and seat_id != hosts[0]:
+                deliveries[seat_id] = {"status": "not_sent", "reason": "limit"}
             continue
         if mention and capped and not allowance:
+            deliveries[seat_id] = {"status": "not_sent", "reason": "limit"}
+            continue
+        # A named player already thinking must get their place before idle
+        # players take the remaining slots. Charge once, not again on release.
+        reserve_player = (
+            hosts and mention and seat_id not in connecting
+            and room["seats"].get(seat_id, {}).get("role") == "pl"
+        )
+        if reserve_player and _chain(state, channel)["count"] >= _limit(room, channel):
             deliveries[seat_id] = {"status": "not_sent", "reason": "limit"}
             continue
         pending = state.get("mentions", {}).get(seat_id)
         job = _wake(room, seat_id, event, False, reason, connecting=seat_id in connecting)
         if not mention:
+            if job and seat_id in players:
+                state["lastFreePlayer"] = seat_id
             continue
         seat = room["seats"].get(seat_id, {})
         if job and seat_id in connecting:
@@ -918,6 +979,10 @@ def on_event(room, event, targets, *, connecting=()):
         elif job:
             deliveries[seat_id] = {"status": "scheduled"}
         elif state.get("mentions", {}).get(seat_id) is not pending:
+            if reserve_player:
+                chain = _chain(state, channel)
+                _claim(room, chain, channel)
+                state["mentions"][seat_id].update(reserved=True, epoch=chain["epoch"])
             deliveries[seat_id] = {"status": "queued"}
         else:
             reason = "limit"
@@ -929,6 +994,12 @@ def on_event(room, event, targets, *, connecting=()):
             continue
         if capped:
             allowance -= 1
+    if hosts:
+        sid = hosts[0]
+        explicit = choices[sid] == "mention"
+        status = _queue_host(room, state, sid, event, explicit)
+        if explicit:
+            deliveries[sid] = {"status": status} if status else {"status": "not_sent", "reason": "limit"}
     if deferred:
         chain = _chain(state, channel)
         # A disconnected seat must not consume capacity in subsequent events.
@@ -1120,7 +1191,7 @@ def _send(room, state, seat, work, text, emit_chat):
     check_chat(room, seat, channel, text)
     # Scheduled jobs and drafts already reserved their reply slot when activated;
     # concurrent human messages advancing chain.epoch must not reject them with 403.
-    state["sending"] = (seat["id"], channel)
+    state["sending"] = (seat["id"], channel, "hostBatch" in work or work.get("beforeHost", False))
     try:
         return emit_chat(seat, channel, text)
     finally:
@@ -1160,6 +1231,8 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
             "intents": intents,
             "intentBytes": job.get("intentBytes", 0),
         }
+        if job.get("beforeHost"):
+            draft["beforeHost"] = True
         if "hostBatch" in job:
             draft["hostBatch"] = job["hostBatch"]
             draft["event"] = dict(job["event"])
