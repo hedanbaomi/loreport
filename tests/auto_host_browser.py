@@ -26,7 +26,7 @@ def run(base, browser, version):
         page.get_by_role("button", name="房间设置").click()
         expect(page.locator("input[name=publicLimit]")).to_have_value("4")
         expect(page.locator("input[name=privateLimit]")).to_have_value("3")
-    expect(page.get_by_text("本桌有 1 名 AI 玩家。场内每条真人消息单独计算", exact=False)).to_be_visible()
+    expect(page.get_by_text("本桌有 1 名 AI 玩家。非战斗场内每条真人消息单独计算", exact=False)).to_be_visible()
     if version == "classic":
         page.keyboard.press("Escape")
 

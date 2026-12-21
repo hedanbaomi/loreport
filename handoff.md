@@ -2,7 +2,13 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-20（PR #25 按真人消息分配 AI 玩家回应）
+## 当前交接点 · 2026-12-21（PR #25 与战斗自动主持合并验证）
+
+- 以 `423a5b9` 为主线合入 #25 分支，解决 `scheduler.py` 和四份文档冲突。非战斗场内每条真人消息先交给符合条件的 AI 玩家，同组由一名主持统一裁定。战斗保留 #27 的公开骰点、回合保护与交接审核。两版设置提示注明非战斗范围。未改桥接包或数据库结构。
+- 新增 `test_mixed_table_switches_to_combat_and_back_without_stale_replies`，从玩家待回应切入战斗，旧回应失效，公开掷骰和发言一起交给主持，越权推进被拒，退出战斗后玩家重新先接话。
+- 临时站点执行 `py -3.11 -B -m unittest discover -s tests -v -k test_auto_host. -k test_scheduler. -k test_wake_mentions. -k test_move_mentions. -k test_room. -k test_decision_wake. -k test_game. -k test_turn_context. -k test_story.`，163 通过。执行 `py -3.11 -B -m unittest discover -s tests -v -k test_audit_backend. -k test_async_server. -k test_runtime_handover. -k test_agent_accounts. -k test_bridge_live.`，95 通过。两组均 0 跳过。`py -3.11 -B tests/auto_host_browser.py` 首次仍匹配旧提示，更新为非战斗范围后经典版和 V3 均通过。Ruff、Node 语法及 git diff --check 通过。发布记录另见服务器运维文档。
+
+## 上一交接点 · 2026-12-20（PR #25 按真人消息分配 AI 玩家回应）
 
 - **规则**　取代上一条交接的固定 2 次和席位轮换方案。非战斗场内每条真人消息分别给符合唤醒条件的 AI 玩家各一次机会，无需等其他真人发言。自动主持按组裁定一次，独立于玩家额度。公频设为 0 仍可暂停自动接话。新战役其他公频和私聊沿用主线默认 4 和 3。经典版、V3、README、AGENT 和接口文档已同步。
 - **调度**　按战役中最早的一组依次调度，跨主持也等待上组裁定。等待玩家不延长输入合并窗口。场外点名与场内任务分开排队，轮询与派发共用忙碌判断。场内工具发言不额外唤醒主持。玩家失效草稿和换桌超时点名不能在裁定后补发。
@@ -13,6 +19,24 @@
 - **行为**　`scheduler.py` 为真人场内发言单独保留一次自动主持回应，优先点名、轮换自由接话玩家。主持等待同组玩家和待审草稿，失败、离线、超时、驳回后可继续。主持和玩家回帖不会再触发本轮 AI 互聊。冻结、上限为零及战斗沿用各自控制逻辑。`room.py` 新战役公频默认 2，私聊仍为 3，旧战役配置不变。两版设置页、README、AGENT 与接口文档已同步。
 - **临时站点测试**　`py -3.11 -B -m unittest discover -s tests -v` 分组追加 `-k test_offline_ai_never_steals -k test_auto_host. -k test_scheduler. -k test_wake_mentions. -k test_move_mentions. -k test_room.`、`-k test_audit_backend. -k test_async_server.`、`-k test_bridge_live. -k test_runtime_handover. -k test_agent_accounts.`，分别 94、52、42 通过。另以 `-p test_auto_host.py -k test_unreviewed_player_draft_has_finite_host_deadline` 补验 1 项。原失败用例在两组中重复，去重 188 通过、0 跳过。包含下载版桥接及本地模拟推理，未调用外部模型。
 - **界面与范围**　`py -3.11 -B tests/auto_host_browser.py` 经典版与 V3 共 2 通过、0 跳过。Ruff、JS 语法、差异空白和 CodeGraph 同步通过。仅提交草稿 PR 待审，不合并、不发布，不修改公网设置。
+
+## 上一交接点 · 2026-12-20（PR #27 交接竞态修复）
+
+- **修复**　`scheduler.py` 给合并和独立交接绑定回合，推进后只保留收尾权限。处理其他主持已领单或待审核的补充，单独保留玩家结束信号。撤回最后一条发言不取消已经提交的结束操作。`room.py` 与 `bridge/client.py` 按真实结束事件截断后续发言及骰点，推进被拒绝时不发表预写的成功文案，也不记录相关记忆。已同步接口、桥接与接入文档。
+- **本地回归**　`tests/test_auto_host.py` 新增的 5 项在原版均复现，修复后全部通过。临时数据库执行 `py -3.11 -B -m unittest discover -s tests -v -k test_auto_host. -k test_scheduler. -k test_decision_wake. -k test_turn_context. -k test_story. -k test_wake_mentions. -k test_move_mentions. -k test_room. -k test_game. -k test_reaction_complete -k test_remove_non_current -k test_scheduler_releases_handoff -k test_expired_ooc_handoff -k test_combat_remove -k test_concurrent_human_epoch -k test_remove_seat_cleans`，152 通过、0 跳过。`py -3.11 -B -m unittest discover -s tests -v -k test_bridge_live. -k test_wake_transports. -k test_dsh. -k test_wake_listener. -k test_bridge. -k test_audit_bridge.`，153 通过、1 项因 Windows 缺少创建符号链接权限而跳过。Ruff、差异空白检查和 CodeGraph 同步通过。独立复审和真实模型复测使用推送后的固定提交，结果见 PR。未部署。
+
+## 上一交接点 · 2026-12-20（战斗自动主持）
+
+- **行为**　基于 `c3ebf9e`，独立于 #25。真人场内发言和战斗中真人公开非先攻掷骰共用房间队列。只引用已入库的事件，重新核对发言人、来源、版本和可见性。主持思考或等审期间后续输入另行排队，骰点不通过历史和骰点摘要重复进入同一次裁定。玩家明确结束时尾批接管交接，没有尾批则沿用独立交接。裁定不得代为推进或结束行动。操作在服务端及草稿审核时检查。
+- **范围**　`scheduler.py`、`room.py`、`server.py`、`bridge/{client,turn_context,wake_transports,dsh}.py` 和 `web/host-wake.js`。同步 AGENT、README、前端接口和桥接说明。使用临时战役、下载版桥接、脚本回复与模拟模型，未请求真实模型，未修改正式战役、运行中桥接或公网。
+- **本地验收**　`py -3.11 -B -m unittest discover -s tests -v` 分组追加 `-k test_bridge_live. -k test_turn_context. -k test_wake_transports. -k test_dsh. -k test_decision_wake. -k test_story. -k test_wake_listener.` 121 通过、`-k test_game. -k test_scheduler. -k test_wake_mentions. -k test_move_mentions. -k test_room. -k test_reaction_complete -k test_remove_non_current -k test_scheduler_releases_handoff -k test_expired_ooc_handoff -k test_combat_remove -k test_concurrent_human_epoch -k test_remove_seat_cleans` 98 通过。前两组在收紧尾批检查和骰点摘要过滤前运行。最后追加 `-k test_auto_host. -k test_scheduler. -k test_decision_wake. -k test_turn_context. -k test_story. -k test_wake_mentions. -k test_move_mentions. -k test_room. -k test_game.` 139 通过，合计去重 251 通过、0 跳过。修正随机 ID 可能匹配短骰式的断言后，单跑 `-p test_auto_host.py -k test_later_combat_roll` 6 次通过。`py -3.11 -B tests/auto_host_browser.py` 经典版和 V3 均通过，`py -3.11 -B tests/rules_review_acceptance.py -v` 3 通过、0 跳过。Ruff、JS 语法、差异空白检查及 CodeGraph 同步通过。
+
+## 上一交接点 · 2026-12-20（D&D 复合先攻与 AI 主持开战）
+
+- **定位与范围**　只读核对了本机桥接的动作回执。主持提交的 `game.combat.start` 无对应服务端操作，返回 HTTP 400，同批两次掷骰均成功。基于主线 `c1fc93d` 独立提交，未包含待审的调度变更。
+- **规则与界面**　`game.py`、`web/character-vault.js`、`web/game.js`、`web/v3/js/dice-panel.js` 支持先攻优劣势、卡值叠加固定修正和附加骰，或完整手填 `1d20优势+12+1`。仅首颗 d20 取高低，分项记录，开启收集后按总点排序。未开启也可单独掷先攻。同步 README 和接口文档。
+- **桥接**　`bridge/wake_transports.py`、`bridge/turn_context.py` 加入有战斗权限的场内主持指引，`bridge/client.py` 给出错误指令的纠正回执。沿用已成功骰点，先 `game.unit_batch` 核对名单，再 `game.mode` 和 `game.next`。同步桥接说明和接入文档。正式使用新指引需更新桥接。
+- **开发阶段验收**　以下为移到独立主线工作树前的结果。　`py -3.11 -B -m unittest discover -s tests -v` 追加 `-k test_game. -k test_audit_backend. -k test_room. -k test_scheduler. -k test_character_library.` 117 通过。整理骰式项后追加 `-k test_game. -k test_dnd_expression_modifier -k test_initiative_auto_collect -k test_coc_expression -k test_character_library. -k test_room. -k test_scheduler.` 78 通过。桥接首次检查发现两项 DSH 指令长度失败，将战斗说明移到上下文，重跑 `-k test_bridge_live. -k test_wake_transports. -k test_turn_context. -k test_dsh. -k test_auto_host.` 135 通过。临时站点、模拟模型，不调用正式模型。`py -3.11 -B tests/rules_review_acceptance.py -v` 3 通过，含两版先攻和 V3 切回合。共去重 255 项通过，0 跳过。Ruff、JS 语法、差异空白检查、CodeGraph 同步通过。
 
 ## 上一交接点 · 2026-12-20（D&D 读卡检定加减值）
 
