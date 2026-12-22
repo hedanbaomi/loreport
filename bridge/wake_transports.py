@@ -1126,7 +1126,10 @@ def _public_receipts(
         answer = receipt.get("result")
         if isinstance(answer, dict):
             if receipt["op"] == "game.roll":
-                if answer.get("id") in proven_rolls:
+                if answer.get("staged") is True:
+                    if not public_only:
+                        safe["result"] = {"staged": True}
+                elif answer.get("id") in proven_rolls:
                     safe["result"] = _fields(
                         answer, ("id", "total", "result", "expression")
                     )

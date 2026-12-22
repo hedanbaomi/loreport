@@ -84,6 +84,27 @@ class ContinuationTests(unittest.TestCase):
             ):
                 wake._scope_reply(response, turn)
 
+    def test_staged_die_projection_only_exposes_staged_status(self):
+        turn = prompt(1)
+        turn["job"]["action_receipts"] = [
+            dict(
+                op="game.roll",
+                index=0,
+                ok=True,
+                result={"staged": True, "total": 42, "target": "private"},
+            )
+        ]
+        for view in (json.loads(wake._prompt(turn)), turn_context.project(turn, {})):
+            self.assertEqual(
+                view["job"]["action_receipts"][0].get("result"), {"staged": True}
+            )
+        self.assertNotIn(
+            "result",
+            json.loads(wake._prompt(turn, public_only=True))["job"]["action_receipts"][
+                0
+            ],
+        )
+
     def test_previous_rolls_recheck_audience_and_never_reach_the_shared_prompt(self):
         turn = prompt(2)
         ctx = turn["context"]
@@ -483,6 +504,36 @@ class ApprovalHTTP(unittest.TestCase):
         self.assertEqual(
             self.server.state()["view"]["game"]["cards"][0]["core"]["HP"], 25
         )
+
+    def test_silent_draft_roll_finishes_once_without_another_model_step(self):
+        self.human("seat.update", dict(seat=self.seat, role="kp", draft=True))
+        self.wake()
+        adapter = client.FileAdapter(self.root / "draft-roll", strict_access=True)
+
+        def sync():
+            client.process_once(
+                self.server, self.memory, adapter, self.owner["id"], self.policy
+            )
+
+        sync()
+        turn = mcp_stdio.next_wake(adapter.root)
+        attempt = read_codex(internal(dict(op="game.roll", data={"expression": "1d6"})))
+        reply = wake._scope_reply(attempt, turn)
+        client.atomic_json(adapter.root / (turn["key"] + ".response.json"), reply)
+        with fixtures.lose_first_reply("game.roll") as seen:
+            with self.assertRaises(client.HTTPFailure):
+                sync()
+            sync()
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+        self.assertFalse(self.server.state()["jobs"])
+        before = self.browser.api("/api/rooms/" + self.room_id)
+        self.assertEqual(len(before["game"]["rolls"]), 1)
+        (draft,) = before["drafts"]
+        self.assertIn("审核", draft["text"])
+        self.assertNotIn("已结算", draft["text"])
+        self.human("ai.draft", dict(id=draft["id"], approve=True))
+        self.assertEqual(len(self.server.state()["view"]["game"]["rolls"]), 2)
 
     def test_draft_submission_reserves_once_without_changing_hp(self):
         self.human("seat.update", dict(seat=self.seat, draft=True))

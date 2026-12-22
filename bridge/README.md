@@ -114,7 +114,7 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 
 1. 用 `game.roll` 投一次，设置 `continue:true`。在成功回执中核对 `result.id` 和 `total`。
 2. 全额伤害用 `game.settle`，例如 `{"card":"CARD_ID","roll":"ROLL_ID","key":"HP","direction":"damage"}`。治疗用 `"heal"`。按特殊规则增减数值时改用 `game.change`。例如原骰为 4、伤害翻倍时，提交 `{"card":"CARD_ID","change":{"kind":"core","key":"HP","action":"delta","value":-8,"roll":"ROLL_ID"}}`。需要主动送审时 `game.request` 使用与 `game.change` 相同的 `change.roll`。三种方式对同一笔效果只提交一种。
-3. 第三步修正卡号或变更格式时，`context.previousRolls` 仅保留本任务首步成功且当前仍可见的普通骰。只有拒绝原因已经消除、目标明确时才重提失败项。目标不确定就停下核实。`pending` 或 `staged` 需要审核，`waiting` 需要真人掷骰，`saved` 只确认豁免。
+3. 第三步修正卡号或变更格式时，`context.previousRolls` 仅保留本任务首步成功且当前仍可见的普通骰。只有拒绝原因已经消除、目标明确时才重提失败项。目标不确定就停下核实。`pending` 或 `staged` 需要审核，`waiting` 需要真人掷骰，`saved` 只确认豁免。草稿模式里的普通骰在批准前没有点数，桥接提交草稿后停止续轮。请以批准后的真实骰点为准，勿因暂无点数再次申请掷骰。
 4. Codex 与独立 DSH 可在场内以 `continue:true` 提交有操作、无对白的中间回复。最终发言仍须有内容。最后一步才提交结算时，桥接按实际回执给出简短结果，不再额外调用一次模型，不转述私密数值，也不把操作前的猜测写入记忆。
 
 ### 处理失败回执

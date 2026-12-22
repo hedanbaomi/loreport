@@ -41,6 +41,7 @@ SCENARIOS = (
     "free_change",
     "free_uncertain",
     "free_masked",
+    "free_draft",
     "library",
 )
 # Test-only entry point for this worker. Forward the exact invocation, stdin,
@@ -274,6 +275,8 @@ def execute(opts):
         act("game.encounter_confirm", id=plan["id"], revision=plan["revision"])
         act("game.mode", mode="combat")
         act("game.next")
+        if scenario == "free_draft":
+            act("seat.update", seat=kp, draft=True)
         initial = view()
         board = initial["scenes"]["items"][0]
         tokens = {i["at"]: i for i in board["tokens"]}
@@ -559,6 +562,10 @@ def execute(opts):
                     if regular
                     else "我捡起这张船票。请查阅资料库里《河岸渡口》的正文，告诉我票面印着的公开票号。"
                 )
+                if scenario == "free_draft":
+                    message = (
+                        "KP，请替青岚掷一颗普通 1d6，查看实际点数。不改卡，不推进回合。"
+                    )
                 if scenario == "free_change":
                     message = (
                         "刚才青岚从矮墙上摔下来。KP，请用普通骰掷一次且只掷 1d6，"
@@ -599,6 +606,17 @@ def execute(opts):
                             log("real CLI", runs[proc.pid])
                     except (psutil.AccessDenied, psutil.NoSuchProcess):
                         pass
+                if scenario == "free_draft" and "beforeApproval" not in report:
+                    drafts = view().get("drafts", [])
+                    if drafts:
+                        (draft,) = drafts
+                        report["beforeApproval"] = stats()
+                        assert (
+                            not posts()
+                            and report["beforeApproval"] == report["initial"]
+                        )
+                        assert "审核" in draft["text"] and "已结算" not in draft["text"]
+                        act("ai.draft", id=draft["id"], approve=True)
                 if posts():
                     if done is None:
                         done = time.monotonic()
@@ -751,6 +769,13 @@ def check(report):
         assert report["ticketRead"] and report["faults"] == 1
         assert any(row.get("errorCode") == "library_file" for row in receipts)
         assert final == report["initial"]
+        return
+    if s == "free_draft":
+        assert report["beforeApproval"] == report["initial"]
+        assert final == dict(report["initial"], rolls=1)
+        assert len(rp) == len(dice) == 1 and dice[0]["expression"].lower() == "1d6"
+        assert [r["http"] for r in tx] == [502, 200] and tx[1]["samePayload"]
+        assert all(r["op"] == "game.roll" for r in tx)
         return
     if s in ("free_uncertain", "free_masked"):
         end = 403 if s == "free_uncertain" else 200

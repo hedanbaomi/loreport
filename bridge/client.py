@@ -4646,6 +4646,13 @@ def _settlement_feedback(job, result, intents, receipts):
         data = intent.get("data") if isinstance(intent, dict) else None
         if not isinstance(data, dict):
             continue
+        answer = row.get("result")
+        if op == "game.roll" and row.get("ok") and isinstance(answer, dict) and answer.get("staged"):
+            # A draft has no die yet. A continuation cannot retrieve it and
+            # could inadvertently queue a second roll for the same approval.
+            result.pop("memory", None)
+            states.append("draft_roll")
+            continue
         change = data.get("change")
         if op in ("game.change", "game.request"):
             if not isinstance(change, dict) or change.get("kind") != "core":
@@ -4653,7 +4660,6 @@ def _settlement_feedback(job, result, intents, receipts):
         elif op not in ("game.settle", "game.encounter_act", "game.encounter_rule"):
             continue
         result.pop("memory", None)
-        answer = row.get("result")
         if not row.get("ok"):
             if op == "game.encounter_act":
                 result["continue"] = False
@@ -4676,15 +4682,18 @@ def _settlement_feedback(job, result, intents, receipts):
     if not states:
         return
     failed = any(not row.get("ok") for row in receipts)
-    if "pending" in states or "unknown" in states:
+    pending = "pending" in states or "draft_roll" in states
+    if pending or "unknown" in states:
         # Do not ask the model to replace a draft or an unverifiable receipt.
         result["continue"] = False
     if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
         return
-    if "pending" in states and (failed or "unknown" in states):
+    if pending and (failed or "unknown" in states):
         result["text"] = "部分操作待审核，另有操作未获确认。请核对记录，勿重复提交。"
     elif failed or "unknown" in states:
         result["text"] = "有操作未获确认，请以当前记录为准，先不要重复提交。"
+    elif "draft_roll" in states:
+        result["text"] = "掷骰须经审核，请以批准后的实际骰点为准，勿重复投掷。"
     elif "pending" in states:
         result["text"] = "有操作已提交审核，尚未生效。请勿重复提交。"
     elif "saved" in states:

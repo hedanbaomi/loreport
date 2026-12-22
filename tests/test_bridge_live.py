@@ -1291,13 +1291,32 @@ class LiveBridgeTests(unittest.TestCase):
         self.human(
             "game.card_create", {"id": self.seat, "seat": self.seat, "name": "Bot"}
         )
+        self.human("room.settings", {"cardApproval": False})
         self.human("seat.update", {"seat": self.seat, "draft": True})
         self.wake()
         adapter = HTTPAdapter("http://127.0.0.1:8099/unused", "fake")
+
+        # Narrative edits can still continue while staged. A staged die has
+        # no value to read and stops instead (see test_settlement_receipts).
+        def archive():
+            return self.server.state()["view"]["game"]["cards"][0]["archive"]
+
         model_results = [
             {
                 "text": "draft intermediate",
-                "intents": [{"op": "game.roll", "data": {"expression": "1d6"}}],
+                "intents": [
+                    {
+                        "op": "game.change",
+                        "data": {
+                            "card": self.seat,
+                            "change": {
+                                "kind": "archive",
+                                "key": "调查记录",
+                                "value": "海港",
+                            },
+                        },
+                    }
+                ],
                 "continue": True,
             },
             {"text": "draft final"},
@@ -1308,7 +1327,7 @@ class LiveBridgeTests(unittest.TestCase):
             process_once(
                 self.server, self.memory, adapter, self.owner["id"], self.policy
             )
-            self.assertEqual(self.server.state()["view"]["game"]["rolls"], [])
+            self.assertNotIn("调查记录", archive())
             process_once(
                 self.server, self.memory, adapter, self.owner["id"], self.policy
             )
@@ -1319,9 +1338,9 @@ class LiveBridgeTests(unittest.TestCase):
             drafts = room.project(con, state, state["seats"][self.kp])["drafts"]
             self.assertEqual(len(drafts), 1)
             self.assertEqual(drafts[0]["text"], "draft final")
-        self.assertEqual(self.server.state()["view"]["game"]["rolls"], [])
+        self.assertNotIn("调查记录", archive())
         self.human("ai.draft", {"id": drafts[0]["id"], "approve": True})
-        self.assertEqual(len(self.server.state()["view"]["game"]["rolls"]), 1)
+        self.assertEqual(archive()["调查记录"], "海港")
 
     def test_long_thinking_http_model_stays_online_past_presence_ttl(self):
         model_started = threading.Event()
