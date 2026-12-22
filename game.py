@@ -70,10 +70,11 @@ def hot_summary(state):
             # Only a genuinely unassigned unit can be advanced by a host ruling.
             # A hand-entered unit may link a PC card without specifying its seat.
             cid = unit.get("card")
-            npc = (not unit.get("seat") and not unit.get("controller") and not proxy
-                   and (not cid or cards.get(cid, {}).get("npc") is True)
-                   and (unit["id"] not in cards or cards[unit["id"]].get("npc") is True))
+            player_card = bool((cid and cards.get(cid, {}).get("npc") is not True)
+                               or (unit["id"] in cards and cards[unit["id"]].get("npc") is not True))
+            npc = not (unit.get("seat") or unit.get("controller") or proxy or player_card)
             current_unit = {
+                "playerCard": player_card,
                 "npcControl": [cid, state.get("controlRevision", 0)] if npc else None,
                 "seat": unit.get("seat"),
                 "controller": unit.get("controller"),

@@ -305,6 +305,105 @@ class CombatHostHandoffTests(TestCase):
         self.assertEqual(self.view()["current"], "last")
         self.assertFalse(t.jobs(lease))
 
+    def test_free_host_draft_is_reissued_without_old_roll_after_access_change(self):
+        t = self.site
+        t.act("game.mode", mode="free")
+        t.act("seat.update", seat=self.sid, draft=True)
+        self.pl.action(t.rid, "game.roll", {"expression": "1d20"})
+        self.say("请核对之前的结果")
+        old, = self.jobs()
+        self.assertTrue(old["hostBatch"][0]["combatRoll"])
+        self.assertTrue(self.act(old, "game.roll", {"expression": "1d6"})["staged"])
+        self.finish(old)
+        t.act("seat.update", seat=self.owner, role="assistant", permissions=["combat", "map"])
+        with self.assertRaises(HTTPError) as err:
+            t.act("ai.draft", id=old["id"], approve=True)
+        self.assertEqual(err.exception.code, 404)
+        self.assertEqual(len(self.view()["rolls"]), 1)
+        fresh, = self.jobs()
+        self.assertNotEqual(fresh["id"], old["id"])
+        for field in ("event", "hostBatch", "wakeReason", "wakeBy"):
+            self.assertEqual(fresh[field], old[field])
+        self.assertNotIn("combatHost", fresh)
+        self.finish(fresh)
+        draft, = t.user.api(self.url)["drafts"]
+        self.assertFalse(draft["intents"])
+        self.assertEqual(draft["id"], fresh["id"])
+        t.act("ai.draft", id=fresh["id"], approve=True)
+        self.assertEqual(len(self.view()["rolls"]), 1)
+        self.assertFalse(self.jobs())
+
+    def test_manual_wake_protects_player_card_even_without_seat_or_controller(self):
+        self.to_npc()
+        t = self.site
+        t.act("game.card_create", seat=self.pc, id=self.pc, name="冒险者")
+        t.act("game.unit", id="next", card=self.pc)
+        for draft in (False, True):
+            t.act("seat.update", seat=self.sid, draft=draft)
+            task = t.act("ai.wake", seat=self.sid)
+            self.assertTrue(task["woken"])
+            job, = self.jobs()
+            self.assertEqual(job["wakeReason"], "manual")
+            for op, data in (("game.next", {}), ("game.end_turn", {}), ("game.focus", {"id": "last"}),
+                             ("game.mode", {"mode": "free"}), ("game.unit", {"id": "next", "card": None})):
+                with self.subTest(op=op, draft=draft):
+                    self.blocked(job, op, data=data)
+            self.finish(job)
+            if draft:
+                t.act("ai.draft", id=job["id"], approve=True)
+            self.assertEqual(self.view()["current"], "next")
+            self.assertFalse(self.view()["ended"])
+
+    def refreshed_reaction(self):
+        t = self.site
+        lease, first = self.player_turn(draft=False)
+        sid = first["seat"]
+        t.act("game.reaction", seat=sid, reason="使用自己的反应")
+        reaction, = t.jobs(lease)
+        t.bridge(lease, "game.roll", reaction["id"], expression="1d6")
+        t.act("seat.update", seat=sid, draft=True)
+        t.act("seat.update", seat=self.owner, role="assistant", permissions=["combat", "map"])
+        fresh, = t.jobs(lease)
+        self.assertTrue(fresh["finishOnly"])
+        self.assertEqual(self.view()["reaction"]["seat"], sid)
+        self.assertTrue(t.bridge(lease, "game.end_turn", fresh["id"])["staged"])
+        return lease, fresh["id"]
+
+    def test_reaction_finish_may_only_be_staged_once_after_access_change(self):
+        t = self.site
+        lease, key = self.refreshed_reaction()
+        api = client.Server(t.user.base)
+        self.addCleanup(api.close)
+        api.lease = lease
+        with self.assertRaises(client.HTTPFailure) as err:
+            api.action("game.end_turn", {}, uid(), key)
+        self.assertEqual(err.exception.status, 403)
+        self.assertEqual(err.exception.diagnostic("game.end_turn")["errorCode"], "end_already_staged")
+        t.reply(lease, key, "仅结束临时响应")
+        t.act("ai.draft", id=key, approve=True)
+        self.assertFalse(self.view()["reaction"])
+        self.assertFalse(self.view()["ended"])
+        self.assertEqual(self.view()["current"], "next")
+        self.assertEqual(len(self.view()["rolls"]), 1)
+        self.assertFalse(self.jobs())
+
+    def test_approval_rejects_duplicate_end_in_an_old_reaction_draft(self):
+        from storage import load_room, save
+
+        t = self.site
+        lease, key = self.refreshed_reaction()
+        t.reply(lease, key, "仅结束临时响应")
+        with t.db.transaction(True) as con:
+            room = load_room(con, t.rid)
+            room["scheduler"]["drafts"][key]["intents"].append({"op": "game.end_turn", "data": {}})
+            save(con, room)
+        with self.assertRaises(HTTPError) as err:
+            t.act("ai.draft", id=key, approve=True)
+        self.assertEqual(err.exception.code, 403)
+        self.assertTrue(self.view()["reaction"])
+        self.assertFalse(self.view()["ended"])
+        self.assertEqual(len(self.view()["rolls"]), 1)
+
     def test_manual_wake_does_not_follow_an_ai_into_a_different_role(self):
         t = self.site
         t.act("game.mode", mode="free")

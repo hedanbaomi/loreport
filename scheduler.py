@@ -107,18 +107,23 @@ def _handling_combat(work):
                 or work.get("handoff", {}).get("kind") == "referee")
 
 
+def _control_unit(room, game):
+    unit = game.get("currentUnit") or {}
+    if unit and "playerCard" not in unit:
+        # Summaries persisted before this release lack card ownership.
+        from game import hot_summary
+
+        return hot_summary(room.get("game", {})).get("currentUnit") or {}
+    return unit
+
+
 def _npc_window(room, game):
     """Bind one NPC advance to the controller and turn present at dispatch."""
-    unit = game.get("currentUnit") or {}
+    unit = _control_unit(room, game)
     if (game.get("mode") != "combat" or not unit or not unit.get("active")
             or game.get("ended") or game.get("reaction") or game.get("encounterWaiting")
             or unit.get("seat") or unit.get("controller") or game.get("current") in room["seats"]):
         return None
-    if "npcControl" not in unit:
-        # Old persisted summaries acquire this field on their next game write.
-        from game import hot_summary
-
-        unit = hot_summary(room.get("game", {})).get("currentUnit") or {}
     if unit.get("npcControl") is None:
         return None
     return [room.get("scheduler", {}).get("turn", 0), game["round"], game["current"], unit["npcControl"]]
@@ -154,9 +159,13 @@ def check_intent(room, seat, op, data, *, work_id=None):
                         ruling = True
         # A host may adjudicate and roll saves without spending a player's turn.
         # Apply this to live commands, draft creation and approval alike.
-        unit = game.get("currentUnit") or {}
+        unit = _control_unit(room, game)
         actor = unit.get("controller") or unit.get("seat")
-        playing = not game.get("ended") and actor and actor != seat["id"]
+        # A manually woken host may have no combatHost marker. Absence of
+        # explicit control does not release a PC identified solely by its card.
+        playing = not game.get("ended") and (
+            actor != seat["id"] if actor else unit.get("playerCard") or game.get("current") in room["seats"]
+        )
         reaction = game.get("reaction") or {}
         pending = any(q and q[0].get("combatRound") for q in state.get("hosting", {}).values())
         if pending and op == "game.next" and any(
@@ -1674,10 +1683,10 @@ def refresh_access_jobs(room):
     jobs = state["jobs"]
     handoffs = []
     lost_referee = False
-    # An already submitted combat draft also belongs to the old authority.
-    # Regenerate from its server references only, and retain human review.
+    # A submitted host draft (including free exploration) also belongs to
+    # the old authority. Keep only its input references and human review.
     for key, draft in list(state["drafts"].items()):
-        if not _handling_combat(draft) and draft.get("combatKind") != "turn":
+        if "hostBatch" not in draft and not _handling_combat(draft) and draft.get("combatKind") != "turn":
             continue
         del state["drafts"][key]
         player = _player_turn_input(room, draft)
@@ -1688,6 +1697,8 @@ def refresh_access_jobs(room):
                          deadline=time.monotonic() + JOB_TTL)
             if player:
                 _fresh_turn_cue(draft, finish_only=bool(draft.get("hasActions")))
+            else:
+                draft["wakeBy"] = "human"
             jobs[key] = draft
         else:
             if draft.get("handoff"):
@@ -1744,6 +1755,15 @@ def _check_advance_is_last(work, earlier):
         raise PermissionError("交接草稿的回合推进必须是最后一个操作")
 
 
+def _check_draft_end(work, intents):
+    if work.get("finishOnly") and any(i["op"] != "game.end_turn" for i in intents):
+        raise PermissionError("已有操作执行，当前仅可由本人结束行动或回复")
+    # One end closes the current response OR the underlying turn, never both.
+    # Also validate legacy drafts before executing their first intent.
+    if sum(i["op"] == "game.end_turn" for i in intents) > 1:
+        raise PermissionError("一份草稿只能结束一次行动或临时响应")
+
+
 def stage(room, seat, job_id, op, data):
     state, job = _job(room, seat, job_id)
     if not seat.get("draft") or seat.get("role") == "observer":
@@ -1763,6 +1783,7 @@ def stage(room, seat, job_id, op, data):
     )
     intents = job.setdefault("intents", [])
     _check_advance_is_last(job, intents)
+    _check_draft_end(job, [*intents, {"op": op}])
     if _pending_intent_count(job) >= MAX_INTENTS or staged + size > MAX_STAGED_BYTES:
         raise ValueError("草稿操作超过上限")
     intents.append({"op": op, "data": copy.deepcopy(data)})
@@ -1994,8 +2015,7 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
     if not isinstance(content, str) or not content.strip() or len(content) > 16000:
         raise ValueError("草稿内容无效")
     intents = draft.get("intents", [])
-    if draft.get("finishOnly") and any(i["op"] != "game.end_turn" for i in intents):
-        raise PermissionError("已有操作执行，当前仅可由本人结束行动或回复")
+    _check_draft_end(draft, intents)
     _check_advance_is_last(draft, intents[:-1])
     for intent in intents:
         check_ruling_scope(draft, intent["op"], intent["data"])
