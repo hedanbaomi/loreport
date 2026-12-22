@@ -2,7 +2,6 @@
 
 import json
 import base64
-import hashlib
 import io
 import tempfile
 import threading
@@ -654,6 +653,139 @@ class LiveBridgeTests(unittest.TestCase):
         )
         self.assertFalse(any(e["text"] == "等待裁定" for e in events))
 
+    def test_loopback_model_builds_and_uses_a_tactical_scene(self):
+        from test_auto_host import player
+        from test_media import make_png
+
+        prompts = []
+        uploader = player(self.browser, self.room_id)
+        base = "/api/rooms/" + self.room_id + "/tactical-assets?kind="
+        pictures = {}
+        for kind, label in (("background", "码头"), ("token", "守卫"), ("terrain", "木栅")):
+            response = uploader.api(base + kind, {
+                "data": base64.b64encode(make_png()).decode("ascii"), "filename": label,
+            })
+            pictures[kind] = response["id"]
+
+        class Mapper(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt = json.loads(request["messages"][0]["content"])
+                prompts.append(prompt)
+                view = prompt["context"]["snapshot"]
+                if len(prompts) == 1:
+                    art = {a["kind"]: a["id"] for a in view["tacticalAssets"]}
+                    reply = {"text": "布置栈道", "continue": True, "intents": [
+                        {"op": "scene.tactical", "data": {
+                            "version": 1, "name": "栈道", "rows": ["..P...", "......", "......"],
+                            "theme": art["background"],
+                            "legend": {"P": {"kind": "cover", "name": "木栅", "art": art["terrain"]}},
+                            "tokens": [{"initiative": view["game"]["initiative"][0]["id"],
+                                        "at": "A1", "art": "archer"},
+                                       {"name": "守卫", "at": "E1", "size": 2, "art": art["token"]}],
+                            "fog": False, "activate": True,
+                        }},
+                    ]}
+                else:
+                    scene = view["scene"]
+                    actor, guard = scene["tokens"]
+                    sid = scene["id"]
+                    reply = {"text": "木栅倒下，弓手走上栈道。", "intents": [
+                        {"op": "scene.settings", "data": {"scene": sid, "tiles": {"C1": "."}}},
+                        {"op": "scene.move", "data": {"scene": sid, "id": actor["id"], "to": "C1"}},
+                        {"op": "game.roll", "data": {"expression": "1d20", "tactical": {
+                            "scene": sid, "actor": actor["id"], "mode": "ranged",
+                            "target": guard["id"], "to": guard["at"],
+                        }}},
+                    ]}
+                body = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        self.human("game.unit", {"id": "archer", "name": "弓手"})
+        self.wake()
+        model = ThreadingHTTPServer(("127.0.0.1", 0), Mapper)
+        thread = threading.Thread(target=model.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+        adapter = HTTPAdapter(f"http://127.0.0.1:{model.server_port}/v1/chat/completions", "local-test")
+        for _ in range(2):
+            process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("scene.tactical", prompts[0]["context"]["tacticalGuide"])
+        for prompt in prompts:
+            assets = prompt["context"]["snapshot"]["tacticalAssets"]
+            self.assertEqual({item["kind"]: item["id"] for item in assets}, pictures)
+            self.assertTrue(all(set(a) == {"name", "id", "kind"} for a in assets))
+            self.assertNotIn("/tactical-assets/", str(prompt))
+        self.assertEqual(prompts[1]["context"]["snapshot"]["scene"]["tactical"]["rows"][0], "..P...")
+        self.assertEqual(prompts[1]["context"]["snapshot"]["scene"]["tactical"]["legend"]["P"]["art"],
+                         pictures["terrain"])
+        view = self.server.state()["view"]
+        scene, = view["scenes"]["items"]
+        self.assertEqual(scene["tactical"]["theme"], pictures["background"])
+        self.assertEqual(scene["tokens"][1]["art"], pictures["token"])
+        self.assertEqual(scene["tactical"]["rows"][0], "......")
+        self.assertEqual(scene["tokens"][0]["at"], "C1")
+        roll, = view["game"]["rolls"]
+        self.assertEqual(scene["effects"][0]["roll"], roll["id"])
+
+    def test_tactical_failure_reaches_the_model_and_cannot_publish_false_success(self):
+        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        self.wake()
+        adapter = HTTPAdapter("http://127.0.0.1:8099/unused", "fake")
+        invalid = {"op": "scene.tactical", "data": {
+            "version": 1, "name": "临时试验", "rows": ["..", ".."],
+            "tokens": [{"name": "守卫", "at": "A1", "hidden": True}],
+        }}
+        wrong = {"op": "scene.create", "data": {"kind": "map", "rows": ["..", ".."], "name": "地图"}}
+        for step in range(3):
+            answer = {"text": "战场已经创建", "intents": [wrong if step == 0 else invalid],
+                      "continue": step < 2}
+            with patch.object(HTTPAdapter, "respond", autospec=True, return_value=answer) as respond:
+                process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+            if step:
+                receipt, = respond.call_args.args[1]["action_receipts"]
+                self.assertFalse(receipt["ok"])
+                self.assertIn("scene.tactical", receipt["error"])
+                if step == 2:
+                    self.assertIn("hidden", receipt["error"])
+        final = self.server.state()["view"]
+        self.assertFalse(final["scenes"]["items"])
+        messages = [e["text"] for e in final["events"] if e.get("seat") == self.seat]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("未通过校验", messages[0])
+        self.assertNotIn("战场已经创建", messages[0])
+
+    def test_invalid_tactical_create_and_missing_retirement_bindings_do_not_claim_success(self):
+        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        self.human("game.unit", {"id": "guard", "name": "守卫"})
+        self.human("scene.tactical", {
+            "name": "桥头", "version": 1, "rows": ["..", ".."],
+            "tokens": [{"at": "A1", "initiative": "guard"}],
+        })
+        adapter = HTTPAdapter("http://127.0.0.1:8099/unused", "fake")
+        for intent in ({"op": "game.unit_remove", "data": {"id": "guard"}},
+                       {"op": "scene.tactical"}):
+            self.wake()
+            with patch.object(HTTPAdapter, "respond", autospec=True, return_value={
+                "text": "操作已经完成", "intents": [intent],
+            }):
+                process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+            view = self.server.state()["view"]
+            self.assertEqual(len(view["game"]["initiative"]), 1)
+            self.assertEqual(len(view["scenes"]["items"]), 1)
+            self.assertEqual(len(view["scenes"]["items"][0]["tokens"]), 1)
+            self.assertIn("未通过校验", view["events"][-1]["text"])
+
     def test_loopback_model_closing_intent_archives_after_prose(self):
         closing = "火种归位，调查结束。"
 
@@ -1038,7 +1170,12 @@ class LiveBridgeTests(unittest.TestCase):
         job = self.wake()
         adapter = FileAdapter(self.root / "exchange-continuation")
         process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
-        key = hashlib.sha256(job["id"].encode()).hexdigest()
+        # A player turn now binds the server-approved card revision. File
+        # writers must use the advertised key rather than reconstructing it.
+        turn = mcp_stdio.tool(adapter.root, "next_turn", {})
+        self.assertEqual(turn["job"]["id"], job["id"])
+        key = turn["key"]
+        self.assertNotEqual(key, client.turn_key(job))
         atomic_json(
             adapter.root / (key + ".response.json"),
             {
@@ -1054,7 +1191,7 @@ class LiveBridgeTests(unittest.TestCase):
         self.assertFalse((adapter.root / (key + ".request.json")).exists())
         self.assertEqual(
             json.loads((adapter.root / "active.json").read_text())["active"],
-            [hashlib.sha256((job["id"] + ":step:1").encode()).hexdigest()],
+            [adapter.exchange_key(dict(job, step=1))],
         )
         self.assertFalse(
             any(

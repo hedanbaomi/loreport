@@ -21,6 +21,14 @@ python loreport-helper.pyz --profile ID end-turn
 
 代发仅使用真人本人身份，私聊限本人加入的现有线程，代演 NPC 时暂停场内代发。仅支持明确骰式。高级用法 `action --json` 从标准输入接收 `{"op":"chat.send","data":{"channel":"ic","text":"出发"}}`，仍受[同一白名单](frontend-api.md#helpers)约束。传输异常时使用原参数和原 `--action-id` 重试。401 需检查是否过期或已撤销，403 需核对当前授权和房内权限。
 
+真人主持可在个人来源授予「其他可见角色卡」「战斗与先攻」「地图数据与线索板」和「提交战棋草案」。选择自己的卡另勾「本席角色卡」，按章节建图另勾「本团资料库查阅」，副主持还需对应的房间权限。主持在战斗面板指定该辅助 Agent 并发起请求。授权使用本机 Codex 后，执行下列命令处理一份草案。
+
+```console
+python loreport-helper.pyz --profile ID encounter --model MODEL --request REQUEST_ID
+```
+
+只有一份请求时可省略 `--request`。也可指定 `--codex-bin` 的本机绝对路径。每次最多调用三轮。先用 `read` 核对请求和选卡，必要时可分别用 `library list`、`library search 关键词`、`library read 文件ID` 查阅本团资料。手动提交使用 `action --json`，具体格式见[战斗模板接口](frontend-api.md#encounters)。返回 pending 时到战斗面板复核。单独的「执行已确认的 NPC 动作」只允许执行获准的当前 NPC 动作。没有代审或替真人点击掷骰的权限。
+
 凭证独立保存在 Windows 的 `%APPDATA%\loreport-helper` 或 POSIX 的 `~/.config/loreport-helper`，可用 `LOREPORT_HELPER_CONFIG_DIR` 指定独立私有目录。不要把人类 CLI 的凭证目录共享给辅助 Agent。以下命令仅用于完整人类会话。
 
 ## 第一次入席
@@ -72,6 +80,20 @@ py -3.11 -m loreport_cli scene map-download 雾岬岛 --out 当前地图.png
 ```
 
 以本人角色卡为例，`属性变动.json` 可以写成 `{"change":{"kind":"core","key":"HP","action":"delta","value":-1}}`。玩家的变更可能先进入待审队列，主持通过 `sheet review` 处理。地图下载遵循当前席位的迷雾与可见性。
+
+### 用 JSON 布置战棋
+
+在已选择的战役中，场景管理员可导入地图。`scene tactical` 接受 `--data-file`、`--data-stdin` 或 `--data`，只传 [地图对象](tactical-maps.md)。`scene move` 接受场景、棋子和目标格号。前两项可用 ID 或唯一名称。
+
+```console
+python -m loreport_cli scene tactical --data-file web/v3/media/tactical/harbor.json --json
+python -m loreport_cli scene show "雾港 · 旧码头" --json
+python -m loreport_cli scene move "雾港 · 旧码头" 逐风者 B5 --json
+```
+
+确认退场时，`combat remove` 支持通过 `--data-file` 传入先攻 ID、当前地图和棋子 ID。存在其他战棋绑定时须确认全部关联地图，详见[棋子控制和退场](tactical-maps.md#棋子控制和退场)。该操作保留角色卡，仍需确认。
+
+移动回执的 `cost` 是本次格数，`pending: true` 表示等待主持审批。传输失败时重试复用原来的 `--action-id`。只需更新地形时，用 `scene settings` 的 JSON 参数传 `tiles`，例如 `{"tiles":{"B3":"."}}`。
 
 ## 完整人类会话的调用手册
 
