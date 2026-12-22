@@ -74,6 +74,7 @@ def run():
         "integrations/deepseek_qq/host.mjs",
         "integrations/deepseek_qq/qq-bridge.patch",
         "web/agent-setup.md",
+        "web/v3/media/monsters.json",
         "integrations/mcp_stdio.py",
         "tests/__init__.py",
         "tests/acceptance_external.py",

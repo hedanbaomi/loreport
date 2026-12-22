@@ -167,7 +167,7 @@ def exercise(browser, base, root, out):
             expect(modal).to_contain_text("雾针" if page is host else "霜箭")
             expect(modal).not_to_contain_text("霜箭" if page is host else "雾针")
             if status == "rejected":
-                page.get_by_test_id("encounter-review-reason").fill("请再核对霜箭射程")
+                page.get_by_test_id("encounter-review-reason").fill("请核对霜箭射程后重新生成")
         if screenshot:
             shot(page, screenshot)
         button = "reject" if status == "rejected" else "approve"
@@ -178,17 +178,33 @@ def exercise(browser, base, root, out):
         )
         assert sent["part"] == part and result["status"] == status
         if status == "rejected":
-            assert sent["reason"] == "请再核对霜箭射程"
+            assert sent["reason"] == "请核对霜箭射程后重新生成"
+            assert result["regeneration"] == "requested"
             assert sent["reason"] not in json.dumps(view(), ensure_ascii=False)
         if status != "confirmed":
             assert not view()["scenes"]["items"]
 
     request()
     decide(host, "cards", "waiting")
-    decide(guest, "cards", "rejected")
+    decide(guest, "cards", "rejected", "private-return")
     for page in (host, guest):
         expect(page.get_by_test_id("encounter-review-cards")).to_be_hidden()
-    request()
+    expect(guest.get_by_text("等待 AI 主持按私下意见重做")).to_be_visible()
+    expect(host.get_by_text("等待 AI 主持按私下意见重做")).to_be_hidden()
+    command(guest, "game.encounter_cancel", guest.get_by_test_id("encounter-cancel-request"))
+    for page in (host, guest):
+        expect(page.get_by_text("尚未收到新版", exact=False)).to_be_visible()
+        expect(page.get_by_test_id("encounter-review-cards")).to_be_visible()
+    assert not view()["game"]["encounters"]["reviews"][0]["playersApproved"]
+    decide(guest, "cards", "rejected", "restored-original")
+    expect(guest.get_by_text("等待 AI 主持按私下意见重做")).to_be_visible()
+    redo, = view(guest)["game"]["encounters"]["requests"]
+    answer(server, memory, admin, root, redo["id"], seats)
+    for page in (host, guest):
+        expect(page.get_by_text("尚未收到新版", exact=False)).to_be_hidden()
+        expect(page.get_by_test_id("encounter-review-cards")).to_be_visible()
+        assert not any(e["channel"] == "ic" for e in view(page)["events"])
+        assert "请核对霜箭射程后重新生成" not in json.dumps(view(page), ensure_ascii=False)
     decide(host, "cards", "waiting", "review-desktop-card")
     decide(guest, "cards", "waiting", "review-mobile-card")
     decide(host, "map", "confirmed", "review-desktop-map")

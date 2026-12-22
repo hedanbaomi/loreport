@@ -267,6 +267,14 @@ Codex 自动唤醒会按当前频道、房间和战斗状态准备指令。监�
 
 私下申请包含 `job.encounterRequest`。分步使用 `library.query` 与 `card.query` 查阅缺项，再提交一次 `game.encounter_prepare`，附同一个 request。不要在公开频道发布建模资料。普通场内明确提出的建模任务省略 request。等真人复核，不代为确认、打回或开启战斗。只有 AI 主持时，由每位参战真人核对自己的卡，房主另核对公开地图。
 
+私下打回重做会创建新的 `job.encounterRequest`。读取 `context.encounter.request.feedback`、`reviewPart` 和 `context.encounter.previous`，以本次申请编号提交。只按意见修订相应部分，完整保留原卡和无卡 NPC 的名单、隐藏状态、已确认站位和先攻。不要把私密资料写进聊天或记忆，不自行确认、开战或推进回合。
+
+重做时只引用当前委托中 `previous.units` 的 `previousIndex`。每个编号从 0 起算，最多用一次。未改动的单位可直接提交 `{"previousIndex":0}`，只移动棋子可提交 `{"previousIndex":1,"at":"B3"}`。省略的字段由服务器从本次原稿继承。上下文标有 `truncated` 时，未显示的数值或动作可能仍在原稿中。改动作须提供完整的新动作列表。省略顶层 `notes` 会保留原私密备注，只有明确要清除时才填空字符串。不要改动引用单位的身份、名称或隐藏状态，不得增添隐藏单位的同名公开副本。若重做失败或取消，原案恢复待核对，原确认失效。
+
+控制和持续效果没有伤害时省略 `formula`。蛛网用 `kind=zone`、`check=save`，需提供区域、蛛网效果、豁免依据和持续时间。资料不足时采用人工控制动作。单条 `game.encounter_prepare` 明确收到 HTTP 400 时，桥接只根据已提交字段生成校验提示，至多允许一次完整修正。私下任务即使已经查阅两轮仍保留这次修正，修正时不能再查资料。成功、无权限和不确定的网络结果均不触发这类重提。
+
+创建怪物棋子时可省略 `art`，用「熊地精甲」「Bugbear 2」「深潜者」等名称自动匹配。也可指定公开编号 `monster:bugbear`、`monster:deep-one` 等。不要传入 URL。本团自定义棋子使用本团目录中的 `room:` 编号。
+
 有 AI 主 KP 且未冻结 AI 时，模板已满会在布阵成功时自动清理最早的闲置模板。若需提前腾一个位置，房主可在非战斗状态点名非草稿模式的 AI 主 KP，单独发送「清理旧模板」。仅当收到 `context.encounter.templateCleanup` 时，才可用其中的 id 与 revision 执行一次 `game.encounter_discard`。没有新的授权不能继续清理。房主也可自己在战斗面板移除旧模板。更新桥接后才能接收提前清理指令。
 
 已确认动作按 `context.encounter.active` 的当前棋子和动作下标提交 `game.encounter_act`。单体指定 target 和当前位置 to，范围只给 to。不要另投一次骰或重复扣资源。waiting 表示等待真人掷骰，manual 表示交主持处理。不要声称已经结算或结束玩家回合。

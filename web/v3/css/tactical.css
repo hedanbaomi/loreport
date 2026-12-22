@@ -356,8 +356,6 @@
 }
 .tac-profile .tac-art { height: 200%; position: absolute; top: 4%; right: -5%; }
 .tac-profile .tac-warden { height: 170%; }
-.tac-roster .tac-art.tac-uploaded { margin: 0 4px; height: 100%; width: 40px; }
-.tac-profile .tac-art.tac-uploaded { height: 92%; width: 46%; right: 0; }
 .tac-profile .tac-pin { height: 58%; top: 21%; right: 12%; }
 .tac-profile .tac-art.tac-pin { position: absolute; }
 .tac-bio { display: grid; gap: 5px; z-index: 1; text-shadow: 0 2px 7px #051817, 1px 0 3px #051817; overflow-wrap: anywhere; max-width: 85%; }
@@ -468,7 +466,7 @@
   .tac-modal .tac-confirm:disabled { opacity: 1; color: #9ba8a3; background: #263c3e; border-color: #546864; }
 }
 
-/* Battle art stays in the current campaign. The modal inherits the table theme. */
+/* Player uploads stay in the current campaign. */
 .tac-heading { flex-wrap: wrap; gap: 6px; }
 .tac-heading h3 { margin-right: auto; }
 .modal-card.tac-library { width: min(840px, 100%); max-height: min(92dvh, 880px); }
@@ -528,4 +526,28 @@
   .tac-library .modal-footer { flex-wrap: wrap; gap: 5px; }
   .tac-library .modal-footer button { padding-inline: 8px; font-size: 13px; }
   .tac-library .art-summary { display: none; }
+}
+
+/* Public bestiary images and private, card-bound portraits share the piece frame. */
+.tac-art.tac-cutout > img { display: block; object-fit: contain; height: 100%; width: 100%; }
+.tac-art.tac-monster { aspect-ratio: 1; }
+.tac-unit .tac-art.tac-monster { position: relative; top: 40%; height: 54%; }
+.tac-unit .tac-uploaded img { object-position: center bottom; }
+.tac-roster .tac-art:is(.tac-monster,.tac-uploaded) { margin: 0 4px; height: 100%; width: 40px; }
+.tac-profile .tac-art:is(.tac-monster,.tac-uploaded) { height: 92%; width: 46%; right: 0; }
+.tac-library .monster-search { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr) auto; }
+.tac-library .monster-search input { min-width: 0; width: 100%; }
+.tac-library .monster-pages { display: flex; align-items: center; gap: 6px; margin: 8px 0; }
+.tac-library .monster-pages span { margin-right: auto; }
+.tac-library .monster-credit { color: var(--ink-secondary); display: grid; gap: 2px; margin: 8px 0 14px; font-size: 13px; overflow-wrap: anywhere; }
+.tac-library .monster-credit a { color: var(--pine); text-decoration: underline; }
+.tac-library [data-kind=monsters] .art-picture { aspect-ratio: 1; background: #223a32; }
+.tac-library .art-picture .tac-monster { width: 100%; height: 100%; min-height: 0; padding: 5px; }
+.tac-library .tac-monster img { object-fit: contain; }
+.tac-library .art-caption small { display: block; margin-top: 4px; font: 12px/1.35 var(--font-sans); color: var(--ink-secondary); text-overflow: ellipsis; overflow: hidden; }
+@media (max-width: 560px) {
+  .tac-library .art-tabs { width: 100%; gap: 2px; display: grid; grid-template-columns: 1fr 1fr 1fr 1.5fr; }
+  .tac-library .art-tabs button { padding-inline: 3px; }
+  .tac-library .art-grid[data-kind=monsters] { gap: 8px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .tac-library .monster-search select { width: 102px; }
 }

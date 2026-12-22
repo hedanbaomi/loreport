@@ -118,6 +118,13 @@ def normalize_actions(actions, ruleset):
         ):
             raise ValueError("战棋动作字段不完整或包含未知字段")
         action = dict(raw)
+        # A non-damaging effect may have an empty optional formula in the source.
+        # Omit only the blank field, without inventing dice or changing its effect.
+        formula = action.get("formula")
+        if action["kind"] in ("control", "zone", "buff", "debuff", "cover") and (
+            formula is None or isinstance(formula, str) and not formula.strip()
+        ):
+            action.pop("formula", None)
         for key, limit in _TEXT.items():
             if key not in action:
                 continue

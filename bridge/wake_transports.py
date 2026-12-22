@@ -517,7 +517,9 @@ def _receipt_index(row):
 
 def _previous_reads(context, job, snapshot):
     """A fresh model process on the final step still needs the first batch."""
-    if job.get("step") != 2 or not (library := _library(snapshot, job.get("channel"))):
+    if job.get("step") != 2 and not (job.get("encounterRequest") and job.get("step") == 3):
+        return []
+    if not (library := _library(snapshot, job.get("channel"))):
         return []
     return [
         r for r in context.get("_previous_library_reads", [])[:3]
@@ -1226,6 +1228,9 @@ def tactical_instructions(turn):
             "Token fields only: at, initiative (or name when unbound), art, side, size, visibility, seat, "
             "sight, hp, max_hp, status. Art pin/warden/knight/detective/beast/archer/mage/cleric/"
             "civilian (平民)/nurse (护士)/officer (巡警)/cultist (教徒), "
+            "For monsters use their standard names (熊地精A, Goblin 2, 深潜者); omit art to match "
+            "the public bestiary, or use monster:bugbear, monster:goblin, monster:deep-one, etc. "
+            "Only known catalog IDs work. Never supply image URLs. "
             "side party/hostile/neutral. Size 1-4 square anchored top left. No overlap, #,+,- block. "
             'Change tiles via scene.settings {"scene":"SCENE_ID","tiles":{"B2":"."}}. '
             "Restyle via scene.settings {scene,theme} or {scene,terrain:{at,name,kind,art}} for one cell, "
@@ -1399,7 +1404,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
             prompt["context"]["encounterGuide"] = "草案已经提交，结束请求。不得再操作。"
             return _encode(prompt)
         if "library" in view:
-            prompt["context"]["libraryGuide"] = FINAL_LIBRARY_GUIDE if job.get("step") == 2 else LIBRARY_GUIDE
+            prompt["context"]["libraryGuide"] = FINAL_LIBRARY_GUIDE if job.get("step", 0) >= 2 else LIBRARY_GUIDE
             if previous := _previous_reads(context, job, snapshot):
                 prompt["context"]["previousLibraryReads"] = _game_material(previous)
         if earlier := player_cards.previous(context, job):

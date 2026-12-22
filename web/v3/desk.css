@@ -220,12 +220,12 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   .tool-dock { padding-inline:6px; }
   .work-pane { padding:12px; }
 }
+.compact-mention { display: contents; }
+.compact-mention > span { display: none; }
+
 @media (max-width:920px) {
   [data-view="table"] { --bar-h:64px; --page-inset:16px; }
-  [data-view="table"] #bar { gap:10px; }
   [data-view="table"] .wordmark, [data-view="table"] .help-key { display:none; }
-  [data-view="table"] .nav-tools { gap:10px; }
-  .table-caption { flex:1; min-width:0; }
   .play-table,.play-table[data-tool="messages"] {
     grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto;
     grid-template-areas:"journal" "tools";
@@ -236,11 +236,11 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   .party { padding-inline: max(0px,calc((100% - 560px)/2)); }
   .party-actions { grid-auto-flow:column; grid-auto-columns:1fr; }
   .tool-dock {
-    padding:6px 7px max(6px,env(safe-area-inset-bottom)); gap:3px;
+    padding:3px 5px max(3px,env(safe-area-inset-bottom)); gap:3px;
     flex-direction:row; overflow:visible; justify-content:center;
   }
-  button.tool-key { flex:1; max-width:130px; min-width:0; font-size:12px; padding:6px 0; gap:5px; min-height:53px; }
-  .tool-key svg { width:19px; height:19px; }
+  button.tool-key { flex:1; max-width:130px; min-width:0; font-size:12px; padding:3px 0; gap:2px; min-height:44px; }
+  .tool-key svg { width:17px; height:17px; }
   .tool-key:focus-visible { outline-offset:-2px; }
   .journal-pane .msg-actions { opacity:1; }
   .journal-pane .msg-actions button { min-height:30px; }
@@ -249,40 +249,86 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   .work-pane .field-label { font-size:14px; }
   .work-pane .btn-sm, .work-pane .bonus-btn, .work-pane .adv-btn { min-height:40px; }
   .work-pane input, .work-pane select { min-height:40px; }
+  [data-view="table"] #bar { flex-wrap: nowrap; gap: 7px; }
+  [data-view="table"] .nav-tools { flex: none; margin-left: 0; }
+  .table-caption { order: 0; flex: 1; gap: 6px; }
+  .table-quick { display: flex; flex: none; align-items: center; gap: 3px; }
+  .table-quick > button { min-height: 36px; border: none; padding: 0 9px; color: var(--pine); }
+  .table-quick .channel-switcher {
+    position: relative; display: inline-flex; align-items: center; gap: 8px;
+    background: var(--lichen); border-radius: 9px; font-size: 14px; font-weight: 600;
+  }
+  .channel-switcher::after {
+    content: ""; flex: none; width: 6px; height: 6px;
+    border-right: 1.5px solid; border-bottom: 1.5px solid; transform: translateY(-1px) rotate(45deg);
+  }
+  .channel-switcher[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+  .channel-switcher.is-private { color: #713321; background: #f5e4d4; }
+  .channel-current { white-space: nowrap; max-width: min(32vw,200px); overflow: hidden; text-overflow: ellipsis; }
+  .channel-switcher .channel-badge { position: absolute; top: -4px; right: -5px; min-width: 17px; height: 17px; }
+  .table-quick button[aria-label="搜索消息"] { background: transparent; width: 34px; padding: 0; }
+  .journal-pane .stage-channel-info { display: none; }
+  .journal-pane .stage-header { min-height: 0; padding: 4px 12px; }
+  .journal-pane .stage-header:not(:has(.stage-thinking-strip:not([hidden]),button:not([hidden]),input:not([hidden]))) { display: none; }
+  .journal-pane .stage-header > div:last-child { width: 100%; }
+  .journal-pane .stage-header input[type=search] { max-width: 100%; flex: 1 1 125px; min-width: 0; font-size: 16px; }
+  .journal-pane .stage-thinking-strip { font-size: 12px; }
+  .journal-pane .stage-thinking-strip > :last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-channels { flex: none; padding: 6px 10px; max-height: 35dvh; overflow-y: auto; }
+  .chat-channels button.quiet { min-height: 36px; }
+  .chat-channels .channel-select-wrap { flex: 1 1 100px; max-width: 60%; }
+  .chat-channels .channel-select-wrap select { width: 100%; }
+  .chat-channels button.quiet.backdrop-btn { width: 36px; padding: 0; justify-content: center; background: var(--paper); }
+  .backdrop-btn-label { display: none; }
+  .journal-pane .stage-composer {
+    flex-direction: row; align-items: flex-end; flex-wrap: wrap;
+    gap: 4px; padding: 5px 7px; margin: 0 6px 5px; border-radius: 12px;
+  }
+  .stage-composer > :not(.composer-input-row,.composer-toolbar) { flex: 0 0 100%; min-width: 0; }
+  .journal-pane .composer-toolbar { flex: none; order: 1; flex-wrap: nowrap; gap: 0; }
+  .composer-toolbar-left, .composer-toolbar-right { flex-wrap: nowrap; gap: 0; }
+  .journal-pane .composer-toolbar button.btn-ghost, .compact-mention {
+    position: relative; display: inline-grid; place-items: center; flex: none; color: var(--pine);
+    padding: 0; width: 36px; height: 40px; min-height: 0; border-radius: 8px;
+  }
+  .journal-pane .composer-toolbar button.btn-ghost > span { display: none; }
+  .compact-mention > span { display: inline; font: 600 18px/1 var(--font-mono); }
+  .compact-mention:focus-within { outline: 2px solid var(--pine); }
+  .compact-mention:has(select[hidden]) { display: none; }
+  .journal-pane .compact-mention select { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; opacity: 0; font-size: 16px; }
+  .journal-pane .composer-input-row { flex: 1; min-width: 0; gap: 5px; order: 2; }
+  .journal-pane .composer-textarea { font-size: 16px; min-height: 40px; max-height: min(116px,23dvh); padding: 6px 8px; }
+  .journal-pane .composer-send-btn { height: 40px; min-width: 52px; padding-inline: 8px; }
+  .journal-pane .composer-notice { order: 3; }
+  .journal-pane .composer-notice:has(> span:first-child:empty):not(:has(.text-danger:not([hidden]))),
+  .journal-pane .chat-channels[hidden] ~ div .composer-notice.channel-help:not(:has(.text-danger:not([hidden]))) { display: none; }
+  .journal-pane .lp-portrayal-label { display: none; }
+  .journal-pane .lp-portrayal-bar { gap: 4px; }
+  .journal-pane .lp-portrayal select { flex: 1; min-width: 66px; height: 32px; }
+  .journal-pane .lp-portrayal-banner { padding: 3px 6px; }
+  .journal-pane .mention-chips { max-height: 15dvh; overflow-y: auto; }
 }
 @media (max-width:650px) {
-  [data-view="table"] { --bar-h:102px; }
-  [data-view="table"] #bar { height:var(--bar-h); flex-wrap:wrap; align-content:center; gap:3px; }
-  [data-view="table"] .wordmark { display:grid; font-size:21px; }
-  [data-view="table"] .trademark img { width:31px; }
+  [data-view="table"] { --bar-h: 50px; --page-inset: 10px; }
+  [data-view="table"] .trademark { display: none; }
+  .table-caption .return { width: 30px; }
+  .journal-pane .stage-timeline { padding: 0 13px 8px; }
+  .journal-pane .msg-card, .journal-pane .msg-card.channel-system { padding-block: 8px; }
+  .journal-pane .msg-header { margin-bottom: 3px; }
   [data-view="table"] .avatar,
   [data-view="table"] button.avatar.lp-avatar { width:35px; min-height:35px; height:35px; }
-  .table-caption { order:3; padding:0; border:none; flex:0 0 100%; }
+  .table-caption { border:0; padding:0; }
   .table-caption h1 { font-size:17px; }
-  .table-caption .return { width:26px; justify-items:start; }
   .rule-badge { margin-left:auto; font-size:12px; }
-  .chat-channels { padding:6px 12px; gap:4px; }
   .chat-channels button.quiet { font-size:14px; padding:7px 11px; }
-  .chat-channels button.quiet.backdrop-btn { font-size:13px; padding:6px 8px; gap:4px; }
+  .chat-channels button.quiet.backdrop-btn { font-size:13px; padding:0; gap:4px; }
   .chat-channels button.quiet.backdrop-btn svg { width:15px; height:15px; }
-  .channel-select-wrap { max-width:45%; }
-  .chat-channels select { font-size:13px; max-width:45%; padding-inline:5px; }
   .sound-controls .sound-vol-slider { width:48px; }
-  .journal-pane .stage-header { padding:3px 12px; }
-  .journal-pane .stage-channel-desc { font-size:12px; }
-  .journal-pane .stage-header input[type=search] { max-width:60vw; }
-  .journal-pane .stage-timeline { padding:4px 15px 16px; }
   .first-line strong { font-size:25px; }
   .first-actions { gap:5px 10px; }
   .first-actions .quiet { flex-basis:100%; }
-  .journal-pane .msg-card { padding-block:13px; }
-  .journal-pane .msg-header { margin-bottom:5px; }
   .journal-pane .msg-card .msg-body { font-size:15px; line-height:1.8; }
   .journal-pane .msg-time { font-size:11px; }
-  .journal-pane .stage-composer { margin:0 9px 8px; padding:8px 10px; gap:6px; }
-  .journal-pane .composer-textarea { font-size:16px; padding:9px; }
-  .journal-pane .composer-select-inline { max-width:128px; min-width:100px; }
-  .journal-pane .composer-send-btn { min-width:60px; padding-inline:10px; }
   .journal-pane .composer-notice { font-size:11px; line-height:1.55; }
   .work-pane { padding:11px; }
   .work-pane .tool-card { padding:12px; }
@@ -292,7 +338,7 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   .chat-channels button.quiet { padding-inline:8px; }
   .party-actions button { padding-inline:7px; }
 }
-@media(max-height:550px) {
+@media (max-height: 550px) and (min-width: 921px) {
   [data-view="table"] { --bar-h:51px; }
   .play-table,.play-table[data-tool="messages"] { min-height:0; }
   .journal-pane .stage-composer { margin:0 9px 5px; padding:5px; gap:3px; }
@@ -303,10 +349,19 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   button.tool-key { flex-direction:row; min-height:36px; padding:4px 6px; }
   .dock-badge { top:2px; right:4px; }
 }
-@media(max-height:550px) and (max-width:650px) {
-  [data-view="table"] { --bar-h:47px; --page-inset:10px; }
-  [data-view="table"] .wordmark,[data-view="table"] .trademark { display:none; }
-  .table-caption { order:0; flex:1; }
-  .play-table,.play-table[data-tool="messages"] { min-height:0; }
-  .tool-key svg { display:none; }
+@media (max-width: 480px) {
+  .table-caption .rule-badge { display: none; }
+  [data-view="table"] .table-caption h1 { font-size: 16px; }
+}
+@media (max-width: 365px) {
+  [data-view="table"] #bar { gap: 3px; }
+  .journal-pane .composer-toolbar button.btn-ghost, .compact-mention { width: 32px; }
+  .journal-pane .stage-composer { margin-inline: 4px; padding-inline: 4px; }
+  .journal-pane .composer-send-btn { min-width: 44px; }
+}
+@media (max-height: 550px) and (max-width: 920px) {
+  [data-view="table"] { --bar-h: 44px; }
+  .tool-key svg { display: none; }
+  button.tool-key { min-height: 34px; padding: 2px; }
+  .journal-pane .stage-composer { margin-bottom: 3px; padding-block: 3px; }
 }

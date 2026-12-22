@@ -1,12 +1,26 @@
 /** Isometric presentation only. All inputs are seat projections. */
 import { clear, el } from "./dom.js";
 import { hasPerm } from "./contract.js";
-import { artNames, artURL, gridFor, isUpload, personalTheme, vitals } from "./tactical-grid.js";
+import { artNames, artURL, bestiary, gridFor, isUpload, personalTheme, vitals } from "./tactical-grid.js";
 
 const px = n => n + "px";
 const point = p => ({ left: px(p.left), top: px(p.top) });
 export function figure(t, view) {
-  const art = isUpload(t.art) ? "uploaded" : Object.hasOwn(artNames, t.art) ? t.art : "pin";
+  const portrait = isUpload(t.portrait) && artURL(view, "token", t.portrait);
+  const monster = !portrait && bestiary.get(t.art);
+  if (portrait || monster) {
+    const cls = monster ? "tac-monster" : "tac-uploaded";
+    const custom = el("span", { class: "tac-art tac-cutout " + cls, "aria-hidden": "true" });
+    const fallback = () => custom.replaceWith(figure(
+      portrait ? { ...t, portrait: null } : { ...t, art: "beast" }, view));
+    const img = el("img", { alt: "", decoding: "async", onError: fallback,
+      ...(monster ? { crossorigin: "anonymous", referrerpolicy: "no-referrer", loading: "lazy" } : {}),
+      src: portrait || monster.url });
+    custom.append(img);
+    return custom;
+  }
+  const art = isUpload(t.art) ? "uploaded" : Object.hasOwn(artNames, t.art) ? t.art :
+    t.art?.startsWith("monster:") ? "beast" : "pin";
   const sprite = el("span", { class: "tac-art tac-" + art, "aria-hidden": "true" });
   if (art === "uploaded" || ["nurse", "civilian", "officer", "cultist"].includes(art)) {
     const url = artURL(view, "token", t.art);

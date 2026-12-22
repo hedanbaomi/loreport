@@ -585,7 +585,9 @@ def _campaign_projection(room, seat):
         rules["encounters"] = encounters.project(room, seat, maps)
     result = {"game": rules, "scenes": maps}
     if room.get("scenes", {}).get("artwork"):
-        from tactical_assets import catalog
+        from tactical_assets import catalog, project_portraits
+
+        project_portraits(room, seat, maps, rules)
 
         if available := catalog(room, seat):
             result["tacticalAssets"] = available
@@ -714,10 +716,21 @@ def project(con, room, seat, since=None, with_events=True):
             data.update(playerReview=True, canRequest=bool(can_request))
             if has_plans:
                 data["reviews"] = encounter_reviews.project(room, seat)
-            if can_request and has_plans:
-                data["requests"] = [encounters._public(r)
-                                    for r in room["game"]["encounters"]["requests"].values()
-                                    if r["owner"] == seat["id"]]
+            if has_plans:
+                # A participant may cancel their own return. Never reveal other
+                # characters, the original brief or any private review text.
+                pending = room["game"]["encounters"]["requests"].values()
+                own = []
+                for req in pending:
+                    if req["owner"] != seat["id"]:
+                        continue
+                    if "_revision" in req:
+                        if encounter_reviews.revision_allowed(room, req):
+                            own.append({"id": req["id"], "regeneration": True})
+                    elif can_request:
+                        own.append(encounters._public(req))
+                if can_request or own:
+                    data["requests"] = own
         if (seat["role"] == "pl" and room_ruleset(room) in ("dnd", "coc")
                 and room.get("kind","campaign") == "campaign"):
             projected["game"].setdefault("encounters", {}).setdefault("autoRoll", True)
@@ -1100,6 +1113,10 @@ class Commands:
                 encounter_runtime.guard(room, "game.encounter_act")
             else:
                 encounter_runtime.guard(room, op)
+        if op == "game.card_portrait":
+            from tactical_assets import bind_portrait
+
+            return bind_portrait(room, s, d)
         if op.startswith("game.encounter_"):
             import encounters
 

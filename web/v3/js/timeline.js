@@ -451,7 +451,8 @@ export function createStageTimeline({
 
   function autoResizeTextarea() {
     composerTextarea.style.height = "auto";
-    composerTextarea.style.height = `${Math.min(160, Math.max(46, composerTextarea.scrollHeight))}px`;
+    const minimum = parseFloat(getComputedStyle(composerTextarea).minHeight) || 46;
+    composerTextarea.style.height = `${Math.min(160, Math.max(minimum, composerTextarea.scrollHeight))}px`;
   }
 
   const stageComposer = el(
@@ -1036,6 +1037,7 @@ export function createStageTimeline({
       composerTextarea.placeholder = "向 AI 终端发送指令消息…";
     }
 
+    noticeBar.classList.toggle("channel-help", writable && !view.settings?.frozen && activeChannel === "ooc");
     noticeTextEl.textContent = writable
       ? (view.settings?.frozen
           ? "⏸ 当前房间 AI 响应已冻结（KP 可在团务设置解除）"

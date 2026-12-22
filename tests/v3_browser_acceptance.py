@@ -269,6 +269,8 @@ def room_channels(page, phone):
     expect(editor).to_have_value("场外草稿")
     sent = speak(page, "今晚的时间够用吗？")
     assert sent["data"]["channel"] == "ooc"
+    switcher = phone.get_by_test_id("table-channel-toggle")
+    switcher.click()
     button(phone, "场外").click()
     expect(phone.get_by_test_id("main-timeline")).to_contain_text("时间够用吗")
     button(page, "新建私聊").click()
@@ -283,9 +285,12 @@ def room_channels(page, phone):
     sent = speak(page, msg)
     assert sent["data"]["channel"] == channel
     expect(phone.get_by_test_id("main-timeline")).not_to_contain_text(msg)
+    switcher.click()
     phone.get_by_label("私聊和终端").select_option(channel)
+    expect(switcher).to_contain_text("两人商议")
     expect(phone.get_by_test_id("main-timeline")).to_contain_text(msg)
     button(page, "场内").click()
+    switcher.click()
     button(phone, "场内").click()
     expect(editor).to_have_value("场内草稿")
     expect(page.get_by_test_id("main-timeline")).not_to_contain_text(msg)

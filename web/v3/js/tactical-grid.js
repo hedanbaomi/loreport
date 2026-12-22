@@ -1,5 +1,31 @@
 /** Geometry and previews on a seat's visible grid. The server recomputes moves. */
 
+// Older phone browsers do not parse JSON import attributes. A missing local
+// catalog must also leave the rest of the table usable.
+async function loadBestiary() {
+  try {
+    const response = await fetch(new URL("../media/monsters.json", import.meta.url));
+    if (!response.ok) return new Map();
+    const catalog = await response.json();
+    return new Map(catalog.monsters.map(m => [
+      m.id, { ...catalog.groups[m.group], ...m, kind: "token" },
+    ]));
+  } catch {
+    return new Map();
+  }
+}
+
+// Only this shipped list supplies remote URLs. Room data carries IDs only.
+export const bestiary = await loadBestiary();
+
+const monsterNames = new Map([...bestiary.values()].flatMap(m =>
+  [m.name, m.en, ...m.aliases].map(name => [name.toLowerCase(), m.id])));
+function defaultArt(name) {
+  const key = typeof name === "string" ? name.trim().toLowerCase() : "";
+  return monsterNames.get(key) || monsterNames.get(
+    key.replace(/[\s#·_-]*[（(]?(?:[0-9]{1,3}|[a-z甲乙丙丁戊己庚辛壬癸])[)）]?$/, "").trim()) || "pin";
+}
+
 export const artNames = {
   pin: "房间头像 / 姓名棋", archer: "射手", mage: "法师", cleric: "治疗者", warden: "剑士",
   knight: "骑士", beast: "巨兽", detective: "调查员",
@@ -11,6 +37,9 @@ export const stocks = { background: themeNames, token: artNames, terrain: propNa
 export const isUpload = key => typeof key === "string" && /^room:[0-9a-f]{24}$/.test(key);
 export function choices(view, kind) {
   const choices = { ...stocks[kind] };
+  if (kind === "token") {
+    for (const [id, m] of bestiary) choices[id] = "怪物 · " + m.name + " / " + m.en;
+  }
   for (const item of view.tacticalAssets || []) {
     if (item.kind === kind && isUpload(item.id)) choices[item.id] = "本团 · " + item.name;
   }
@@ -81,9 +110,11 @@ export function draftScene(data, view) {
   const grid = gridFor(scene);
   const taken = new Set();
   for (const [index, spec] of tokens.entries()) {
-    const { initiative, size = 1, side = "neutral", art = "pin" } = spec || {};
+    const { initiative, size = 1, side = "neutral" } = spec || {};
     const unit = view.game.initiative.find(u => u.id === initiative);
     const name = spec?.name || unit?.name;
+    const seat = Object.hasOwn(spec || {}, "seat") ? spec.seat : !unit?.hidden && unit?.seat;
+    const { art = !seat && side !== "party" ? defaultArt(name) : "pin" } = spec || {};
     const cell = typeof spec?.at === "string" && grid.cells.get(spec.at.toUpperCase());
     if (!cell || typeof name !== "string" || !name.trim() || (initiative && !unit) ||
         typeof art !== "string" || !Object.hasOwn(figures, art) ||
@@ -93,9 +124,12 @@ export function draftScene(data, view) {
       if (!part || part.solid || taken.has(part)) throw new Error(name + " 在 " + cell.id + " 越界、重叠或被阻挡。");
       taken.add(part);
     }
-    const seat = Object.hasOwn(spec, "seat") ? spec.seat : !unit?.hidden && unit?.seat;
-    scene.tokens.push({ id: String(index), name, at: cell.id, size, art, side, initiative, seat,
-      hp: spec.hp, max_hp: spec.max_hp });
+    const token = { id: String(index), name, at: cell.id, size, art, side, initiative, seat,
+      hp: spec.hp, max_hp: spec.max_hp };
+    // Preview only the binding already projected to this human editor.
+    const portrait = vitals(view.game, token).card?.portrait;
+    if (isUpload(portrait)) token.portrait = portrait;
+    scene.tokens.push(token);
   }
   return scene;
 }

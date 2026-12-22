@@ -22,6 +22,7 @@
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
 | `campaign_library.py`、`library_ingest.py`、`web/library.js` | 战役资料库。以房间 ID 和文件 ID 联合查找。ZIP 在内存中校验，虚拟路径不得用于主机文件读写。AI 查阅还要核验租约、任务和资料版本。 |
 | `helpers.py`、`loreport_cli/helper.py`、`web/helpers.js` | 辅助 Agent 的单房间授权、无 Cookie 下载客户端和授权管理面板。读取不得超出本人和所选席位的共同可见范围。代操作按白名单走真人席位，禁止代演和凭证混用。 |
+| `web/v3/media/monsters.json`、`web/v3/js/bestiary.js`、`web/v3/js/portrait.js` | 公开怪物编号、图源、署名和本团角色立绘。`tactical.py` 启动时读取同一份索引，精简服务端和 Colab 包须一并携带。 |
 | `tactical_assets.py`、`web/v3/js/tactical-assets.js` | 本战役战棋背景、棋子和地形。上传复用 `media.validate_image`，冷场景存元数据，`map_assets` 以房间和素材编号存储字节。详见 [战棋素材](docs/tactical-maps.md#战棋素材)。 |
 | `media.py`、`web/media-shared.js`、`web/media-ui.js` | 服务器校验图片并按消息、身份或战役授权。浏览器使用附件队列、头像、身份切换与桌面背景。 |
 | `bridge/media.py` | 标准库实现的聊天图片下载、校验、按回合选择、缓存清理和回查。服务端镜像和下载包均需包含本文件。 |
@@ -49,6 +50,7 @@
    - 读取聊天附件时重新核对原消息和当前席位的可见范围。NPC 头像依赖当前可见的身份或历史发言。桥接只处理聊天附件，个人和全团桌面背景与头像不得混入模型输入。
    - 暗骰、隐藏先攻单位、未公开 NPC 卡、私聊旁听策略、秘密模组、战争迷雾 PNG 像素遮罩与白板私密线索，一律在服务端按当前席位与权限实时投影；前端展示与 AI 上下文只消费投影结果。
    - 战棋素材在上传、应用、读取、删除时按战役和当前席位核验。隐藏素材只向有权者投影，迷雾自定义底图由服务端遮罩。AI 主持只按名称和类型选择编号，不读取上传图片字节。AI 主持与副主持对原行动者和临时响应者的保护不随切图失效。
+   - 重做请求只引用本团原主持的受托草案。原草案在等待期间暂停审核，成功后替换，取消或失败后恢复并重新核对。隐藏单位不能新增同名公开副本。
    - 战棋的玩家行动资格由 `scenes.py` 按当前先攻、控制席位和可见性确定。移动、掷骰和审批共用该判定。联动退场需同时核验地图和战斗权限，逐对确认所有战棋绑定，禁止靠名字、单独的 HP 值或同席推断死亡。
    - 绝不信任消息正文中自称的身份；发言人与管理员校验基于服务端真实账号/席位 ID。
    - 严禁混用三类 ID：`user.id`（账户）、`seat.id`（房内席位）、事件整数 `id`（以及房间游标 `revision`）。
@@ -139,8 +141,9 @@
 | Chrome 接入、大厅 AI 与后台验收 | `py -3.11 tests/agent_onboarding_browser.py`；`py -3.11 tests/lobby_agents_browser.py`；`py -3.11 tests/admin_browser_acceptance.py` |
 | 旧版升级兼容性复测 | 设置 `BYOH_PREVIOUS_SOURCE` 为可信旧版源码目录后运行 `py -3.11 -m unittest discover -s tests -p "test_previous_release.py" -v` |
 | 战役资料库 | `py -3.11 -B -m unittest discover -s tests -k library_ -k test_campaign_library.`、`py -3.11 -B tests/library_browser.py`，含导入安全、战役隔离、模型续轮和下载版 MCP 与 CLI。 |
+| 手机聊天与角色立绘 | `py -3.11 -B tests/phone_table_browser.py --out <目录>`、`tests/portrait_browser.py`、`tests/bestiary_browser.py`。最后一项加 `--live-art` 可选实测外部图源。 |
 | 战斗模板与手动掷骰 | `py -3.11 -B -m unittest discover -s tests -p "test_encounter*.py"`、`test_battle*.py`、`test_roll_modes.py`、`test_compound_dice.py`。Chrome 验收运行 `tests/encounter_browser.py`、`tests/encounter_roll_browser.py`、`tests/dice_animation_browser.py`、`tests/encounter_review_browser.py`、`tests/card_actions_browser.py`。 |
-| 可选合成战斗实测 | `tests/encounter_probe.py`、`tests/encounter_spell_probe.py`、`tests/encounter_player_probe.py` 默认只做本地检查。用户明确授权后才可指定 `--model` 调用真实模型。 |
+| 可选合成战斗实测 | `tests/encounter_probe.py`、`tests/encounter_spell_probe.py`、`tests/encounter_player_probe.py` 默认只做本地检查。用户明确授权后才可指定 `--model` 调用真实模型。私下重做用 `tests/encounter_revision_probe.py --model MODEL`，同样需明确授权，追加 `--exercise-refusal` 验证提交被拒后的修正。 |
 | 主持战役记忆 | `py -3.11 -B -m unittest discover -s tests -p "test_story*.py"`。仅在用户明确授权后运行真实模型验收 `py -3.11 -B tests/kp_story_probe.py --model MODEL`，验证旧记录检索、原线程续接、撤回修订和跨战役隔离。 |
 | 可选真实 Codex 自动主持 | `py -3.11 -B tests/kp_host_probe.py --model MODEL`。仅在用户明确授权调用真实模型时运行，需 psutil。三名临时玩家发言、同一请求重试、首轮推理中追加消息，核对两批输入和回帖。 |
 | 可选真实 Codex 战棋 | 仅在用户明确授权调用真实模型后运行 `py -3.11 -B tests/kp_tactical_probe.py --model MODEL --continuous`。临时站点使用两份随机合成资料，验证读库、建图、隐藏单位、先攻绑定和退场。加 `--free` 验证自由叙事阶段。可用 `--codex-bin` 指定本机 CLI，`--screenshots` 指定临时截图目录。 |

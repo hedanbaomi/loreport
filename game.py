@@ -1368,6 +1368,7 @@ def _change(room, game, card, actor, change, emit, *, exclude_request_id=None):
         cid = card["id"]
         name = card["name"]
         del game["cards"][cid]
+        game.get("portraits", {}).pop(cid, None)
         game["requests"] = [
             r
             for r in game["requests"]

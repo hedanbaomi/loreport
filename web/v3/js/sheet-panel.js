@@ -5,6 +5,7 @@
  * - custom: all resource trackers + custom resource-key mapping
  */
 
+import { openPortrait } from "./portrait.js";
 import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
 import { clear, el, openModal, toast, uid } from "./dom.js";
 import { describeVaultImportChange, getStatDerivedTag } from "/character-vault.js";
@@ -135,6 +136,7 @@ export function createSheetPanel({
   let lastRenderDigest = "";
   let activeVaultDialog = null;
   let activeAvatarDialog = null;
+  let portraitDialog;
   const media = createMediaClient({ onAuthInvalid });
 
   const resolveCardAvatar = (card) => {
@@ -853,6 +855,14 @@ export function createSheetPanel({
         );
       }
     }
+    if (canEdit && currentView.me.kind === "human" && currentView.me.role !== "observer" && (!card.npc || isCardAdmin)) {
+      headerActions.append(el("button", {
+        type: "button", class: "btn-xs btn-soft", "data-testid": "sheet-portrait",
+        onClick: () => {
+          portraitDialog = openPortrait(currentView, card, media, act, onRefreshView);
+        },
+      }, card.portrait ? "更换战棋立绘" : "设置战棋立绘"));
+    }
     const npcAvatarUrl = card.npc ? resolveCardAvatar(card) : null;
     if (card.npc && isCardAdmin && writable) {
       const avBtn = el("button", {
@@ -1293,6 +1303,8 @@ export function createSheetPanel({
       }
 
       const activeCard = cards.find((c) => c.id === selectedCardId) || cards[0] || null;
+      if (portraitDialog?.card.isConnected && (!writable || view.me.role === "observer" || (!hasPerm(view, "cards") &&
+          (activeCard?.npc || activeCard?.seat !== meId)))) portraitDialog.close();
       const digest = JSON.stringify({
         rs: normalizeRuleset(view),
         card: activeCard,
@@ -1310,6 +1322,7 @@ export function createSheetPanel({
       });
     },
     destroy() {
+      if (portraitDialog?.card.isConnected) portraitDialog.close();
       activeVaultDialog?.close();
       activeVaultDialog = null;
       if (activeAvatarDialog?.open) {

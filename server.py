@@ -833,11 +833,13 @@ class App:
                     # may escape through the ordinary IC reply path.
                     rid = active["encounterRequest"]
                     if op == "bridge.reply":
+                        pending = state["game"]["encounters"]["requests"].get(rid, {})
                         scheduler.fail_job(state, seat["id"], job_id)
                         requester = active["event"]["seat"]
                         if not active.get("encounterPrepared"):
                             state["game"]["encounters"]["requests"].pop(rid, None)
-                            note = "本次未能生成战斗草案，请核对所选卡片、先攻和资料后重试。"
+                            note = ("重做未完成，已保留原草案，请重新核对或打回。" if "_revision" in pending
+                                    else "本次未能生成战斗草案，请核对所选卡片、先攻和资料后重试。")
                         else:
                             note = "战斗草案已生成，请在战斗面板核对。"
                         result = {"eventId": cmd.emit(note, [requester, seat["id"]])["id"]}
@@ -1045,7 +1047,16 @@ def export(con, state, seat, mode):
     ).encode()
 
 
-def response(code, value, mime="application/json; charset=utf-8", headers=None):
+# Only the game document can display the curated remote artwork. No arbitrary
+# campaign URL is accepted, and server-side image fetching is never performed.
+_MONSTER_IMAGES = (
+    " https://cdn.jsdelivr.net/gh/yochaigal/kettlewright@92790da4a1d59b965ce96aa2db20379a597dc8dc/app/static/images/portraits/oozejar/"
+    " https://cdn.jsdelivr.net/gh/wesnoth/wesnoth@1.12.6/data/core/images/"
+    " https://upload.wikimedia.org/wikipedia/commons/"
+)
+
+
+def response(code, value, mime="application/json; charset=utf-8", headers=None, *, public_art=False):
     extra = dict(headers or {})
     extra_keys = {k.lower() for k in extra}
     if code in (204, 304):
@@ -1069,7 +1080,9 @@ def response(code, value, mime="application/json; charset=utf-8", headers=None):
         base_headers.append(
             (
                 "Content-Security-Policy",
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                f"img-src 'self' data: blob:{_MONSTER_IMAGES if public_art else ''}; "
+                "media-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
             )
         )
     base_headers.extend(extra.items())
@@ -1287,7 +1300,7 @@ class Handler:
             if path == "/" or path.startswith("/v3/"):
                 sub = "index.html" if path == "/" else path.removeprefix("/v3/")
                 file, mime = _resolve_ui_asset(sub)
-                return self.send(200, file.read_bytes(), mime)
+                return self.send(200, file.read_bytes(), mime, public_art=path == "/")
             rel = ADMIN_FILES.get(path)
             if rel is None:
                 rel = path.removeprefix("/")

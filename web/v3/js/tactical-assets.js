@@ -3,6 +3,7 @@ import { mediaClient } from "/media-shared.js";
 import { el, openModal, toast } from "./dom.js";
 import { hasPerm, isRoomWritable } from "./contract.js";
 import { figure } from "./tactical-board.js";
+import { monsterGallery } from "./bestiary.js";
 import { artURL, isUpload, personalTheme, savePersonalTheme, stocks } from "./tactical-grid.js";
 
 const kinds = { background: "背景", token: "棋子", terrain: "地形" };
@@ -24,6 +25,7 @@ function thumbnail(view, item) {
 
 export function openArtLibrary(initial, act) {
   let view = initial, scene = active(view), kind = "background", selected, busy = false;
+  let monsters = false;
   const editor = hasPerm(view, "map");
   const endpoint = "/api/rooms/" + view.id + "/tactical-assets";
   const controller = new AbortController();
@@ -58,7 +60,7 @@ export function openArtLibrary(initial, act) {
   function chooseItem(item) {
     selected = item;
     for (const node of gallery.querySelectorAll("[data-art]")) {
-      node.setAttribute("aria-pressed", String(item.id === node.dataset.art));
+      node.setAttribute("aria-pressed", String(item?.id === node.dataset.art));
     }
     if (kind === "terrain") {
       effect.value = stockRules[item.id] || "cover";
@@ -78,6 +80,10 @@ export function openArtLibrary(initial, act) {
     label.disabled = busy;
   }
   function renderGallery() {
+    if (monsters) {
+      gallery.replaceChildren(monsterGallery(view, chooseItem));
+      return;
+    }
     const uploaded = items.filter(item => item.kind === kind);
     const stock = Object.entries(stocks[kind]).map(([id, name]) => ({ id, name, kind }));
     const section = (title, array) => el("section", null, el("h4", null, title),
@@ -93,20 +99,25 @@ export function openArtLibrary(initial, act) {
   }
   function activate(next) {
     reset();
-    kind = next;
+    monsters = next === "monsters";
+    kind = monsters ? "token" : next;
+    choose.hidden = monsters;
+    uploadHint.hidden = monsters;
     const preset = editor ? scene?.tactical.theme : personalTheme(view, scene);
     selected = null;
     if (kind === "background" && preset) {
       selected = items.find(x => x.id === preset) ||
         (Object.hasOwn(stocks.background, preset) ? { id: preset, name: stocks.background[preset], kind } : null);
     }
-    for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.kind === kind));
+    for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.kind === next));
     settings.replaceChildren();
     if (editor && scene && kind === "token") settings.append(field("目标棋子", picker));
     if (editor && scene && kind === "terrain") {
       settings.append(field("格号", at), field("地形名称", terrainName), field("通行规则", effect));
     }
-    note.textContent = !scene ? "上传后，本团主持和 AI KP 建图时即可选用。" :
+    note.textContent = monsters ? (editor && scene ?
+      "可为当前地图的棋子选择插画。角色卡绑定的专属立绘优先显示。" :
+      "公开素材可跨团使用。告诉主持怪物名称即可选用。") : !scene ? "上传后，本团主持和 AI KP 建图时即可选用。" :
       editor ? "应用到「" + scene.name + "」。玩家只会看到已公开的内容。" :
       kind === "background" ? "个人背景仅在本机这张战棋上生效。上传后，本团主持也可选用。" :
       "上传后，可请本团主持或 AI KP 按素材名称布置战棋。";
@@ -195,15 +206,15 @@ export function openArtLibrary(initial, act) {
     label.select();
   });
   picker.addEventListener("change", updateActions);
-  for (const [key, title] of Object.entries(kinds)) {
+  const uploadHint = el("span", { class: "field-hint" }, "仅限本团 · PNG / JPEG / WebP 静态图 · 每张 4 MB 以内");
+  for (const [key, title] of Object.entries({ ...kinds, monsters: "怪物图鉴" })) {
     tabs.append(button(title, () => activate(key), { "data-kind": key }));
   }
   const modal = openModal({
     title: "战棋素材", wide: true, onClose: () => controller.abort(),
     buildBody(body) {
       body.append(el("div", { class: "art-tools" }, tabs, choose), file, uploadBox,
-        el("div", { class: "art-info" }, note,
-          el("span", { class: "field-hint" }, "仅限本团 · PNG / JPEG / WebP 静态图 · 每张 4 MB 以内")),
+        el("div", { class: "art-info" }, note, uploadHint),
         settings, gallery);
     },
     buildFooter(footer) { footer.append(status, remove, follow, apply); },
@@ -227,7 +238,7 @@ export function openArtLibrary(initial, act) {
     if (digest !== lastCatalog) {
       items = list;
       lastCatalog = digest;
-      renderGallery();
+      if (!monsters) renderGallery();
     }
   };
 }

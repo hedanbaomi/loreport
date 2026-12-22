@@ -2656,9 +2656,15 @@ def _save_turn(memory, job, result):
         atomic_json(turn_cache(memory, job), result)
 
 
+def _turn_slots(job):
+    # Reserve one correction slot for private preparation only. Lookup limits
+    # and the ordinary continuation budget stay unchanged.
+    return MAX_STEPS + int(bool(job.get("encounterRequest")))
+
+
 def active_turn(memory, job):
     turn = dict(job, step=0)
-    for step in range(1, MAX_STEPS):
+    for step in range(1, _turn_slots(job)):
         response = _read_turn(memory, turn) or {}
         if "_bridge_next" not in response:
             break
@@ -2701,7 +2707,7 @@ def scoped_turn(memory, view, job):
 
 
 def discard_turn(memory, job):
-    for step in range(MAX_STEPS):
+    for step in range(_turn_slots(job)):
         memory.terminal_turns.pop(turn_key(dict(job, step=step)), None)
         remove_file(turn_cache(memory, dict(job, step=step)))
     memory.mark_completed("job:" + str(job["id"]))
@@ -2709,7 +2715,7 @@ def discard_turn(memory, job):
 
 
 def prune_job_cache(memory, jobs):
-    keep = {turn_key(dict(job, step=step)) for job in jobs for step in range(MAX_STEPS)}
+    keep = {turn_key(dict(job, step=step)) for job in jobs for step in range(_turn_slots(job))}
     for key in memory.terminal_turns.keys() - keep:
         del memory.terminal_turns[key]
     root = memory.root / "jobs"
@@ -4134,14 +4140,14 @@ def process_once(
                         game = snapshot.get("game", {})
                         if "rolls" in game:
                             game["rolls"] = [roll for roll in game["rolls"] if "eventId" not in roll]
-                    if job["step"] == 2 and (job.get("encounterRequest")
+                    if job["step"] >= 2 and (job.get("encounterRequest")
                             or ctx.get("snapshot", {}).get("me", {}).get("role") == "pl"):
                         first = _read_turn(memory, dict(job, step=0)) or {}
                         earlier = first.get("_bridge_next", [])
                         if any(row.get("op") == "card.query"
                                for row in earlier + job.get("action_receipts", [])):
                             ctx["_previous_player_receipts"] = earlier
-                    if job["step"] == 2 and ctx.get("snapshot", {}).get("library"):
+                    if job["step"] >= 2 and ctx.get("snapshot", {}).get("library"):
                         from bridge import wake_transports as wake
 
                         snapshot = ctx["snapshot"]
@@ -4338,7 +4344,30 @@ def process_once(
             result["continue"] = True
             if job["step"] >= MAX_STEPS - 1:
                 result["text"] = "本轮查阅次数已用完，请重新唤醒我。"
+        correcting = any(r.get("op") == "game.encounter_prepare" for r in job.get("action_receipts", []))
+        if correcting and job.get("encounterRequest") and (
+            len(intents) != 1 or not isinstance(intents[0], dict) or intents[0].get("op") != "game.encounter_prepare"
+        ):
+            # The correction is a single replacement, never a new lookup or chat turn.
+            intents = []
+            result["continue"] = False
+            result["text"] = "战斗草案未能修正。"
         receipts = deliver_intents(server, job, memory, result, intents)
+        correction = False
+        if len(receipts) == 1 and receipts[0].get("op") == "game.encounter_prepare":
+            # Only a confirmed validation refusal warrants a new generation.
+            # The next step uses a fresh intent key. Never replay a successful draft.
+            receipt = receipts[0]
+            result.pop("memory", None)
+            correction = (
+                not correcting and not receipt["ok"] and result.get("_bridge_prepare_invalid") is True
+                and job["step"] < _turn_slots(job) - 1
+            )
+            result["continue"] = correction
+            result["text"] = (
+                "战斗草案已提交，请等待真人复核。" if receipt["ok"]
+                else "战斗草案未获确认，请核对参战名单、地图和动作。"
+            )
         # A proposed creation/retirement may be rejected or await human review.
         # Never publish the model's pre-action success claim or store it as fact.
         unconfirmed = [
@@ -4401,8 +4430,14 @@ def process_once(
             )
         except BridgeError as exc:
             print("memory proposal rejected: " + str(exc), file=sys.stderr)
-        if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
+        if correction or (result.get("continue") is True and job["step"] < MAX_STEPS - 1):
             result["_bridge_next"] = receipts
+            if correction and job.get("encounterRequest") and job["step"] == MAX_STEPS - 1:
+                # Reproject lookups through the usual scope checks, never copy
+                # untrusted model output or the failed template into the prompt.
+                result["_bridge_next"] = receipts + [
+                    r for r in job.get("action_receipts", []) if r.get("op") in ("card.query", "library.query")
+                ]
             _save_turn(memory, job, result)
             if isinstance(adapter, FileAdapter):
                 adapter.receipt(job, "continued")
@@ -4441,7 +4476,7 @@ def process_once(
             if isinstance(adapter, FileAdapter):
                 adapter.confirm(job, reply_receipt)
             if str(job.get("channel", "")).startswith("terminal/"):
-                for step in range(MAX_STEPS):
+                for step in range(_turn_slots(job)):
                     memory.terminal_turns.pop(turn_key(dict(job, step=step)), None)
             memory.mark_completed("job:" + identifier)
     if isinstance(adapter, FileAdapter):
@@ -4530,6 +4565,41 @@ def _review_complete(receipt):
         result.get("staged") is True
         or (result.get("requested") == result.get("processed") and result.get("requested", 0) > 0
             and result.get("failed") == 0 and result.get("skipped") == 0)
+    )
+
+
+_PREPARE_INVALID = "战斗模板未通过校验。"
+
+
+def _prepare_hint(data):
+    """Return bounded local diagnostics, never server text or untrusted field values."""
+    units = data.get("units")
+    hints = {}
+    for i, unit in enumerate(units[:32] if isinstance(units, list) else []):
+        actions = unit.get("actions") if isinstance(unit, dict) else None
+        for j, action in enumerate(actions[:80] if isinstance(actions, list) else []):
+            if not isinstance(action, dict):
+                continue
+            path = f"units[{i}].actions[{j}]"
+            formula = action.get("formula")
+            if "formula" in action and (not isinstance(formula, str) or not formula.strip()):
+                hints.setdefault("formula", path + " 无有效骰式应省略 formula，不能传空串或 null。")
+            if action.get("kind") == "zone" and (
+                action.get("check") != "save" or not isinstance(action.get("area"), dict)
+                or not isinstance(action.get("effect"), dict) or action["effect"].get("type") != "web"
+                or "rounds" not in action["effect"] or not {"shape", "size"} <= action["area"].keys()
+                or not action.get("attribute") or ("dc" in action) == ("dcKey" in action)
+            ):
+                hints.setdefault(
+                    "zone", path + " 核对 zone 的 check=save、attribute、dc 或 dcKey、"
+                    "area={shape,size} 和 effect={type:web,rounds}。"
+                    "规则复杂或资料不足时改为 kind=control、check=manual、manual:true，"
+                    "省略 area、effect、formula 和豁免字段，用 notes 说明。"
+                )
+    return (
+        _PREPARE_INVALID + "".join(hints.values())
+        + "按 encounterGuide 核对申请选卡、scene/map 二选一、站位和动作字段。"
+        "逐一列全参战者含无卡临时 NPC，不猜数值。仅有一次修正机会，直接重交完整草案，不再查询，不公开私密内容。"
     )
 
 
@@ -4646,6 +4716,9 @@ def deliver_intents(server, job, memory, result, intents):
                     raise
                 print("intent rejected by server: " + str(exc), file=sys.stderr)
                 receipt["error"] = str(exc)
+                if exc.status == 400 and op == "game.encounter_prepare":
+                    result["_bridge_prepare_invalid"] = True
+                    receipt["error"] = _prepare_hint(data)
                 if exc.status == 400 and _map_change(intent):
                     # Supply fixed protocol hints only, never relay an arbitrary HTTP body.
                     if op == "scene.tactical":

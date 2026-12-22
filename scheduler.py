@@ -203,8 +203,16 @@ def _valid(room, work, seat):
         import encounters
 
         requester = room["seats"].get(work["event"]["seat"])
-        if (not encounters.manages(seat) or not (encounters.manages(requester)
-                or encounter_reviews.owner(room, requester))):
+        if not encounters.manages(seat):
+            return False
+        if work.get("privateRevision"):
+            if not work.get("encounterPrepared"):
+                requests = room.get("game", {}).get("encounters", {}).get("requests", {})
+                req = requests.get(work["encounterRequest"])
+                if (not req or req.get("_job") != work["id"] or req["host"] != work["seat"]
+                        or not encounter_reviews.revision_allowed(room, req)):
+                    return False
+        elif not (encounters.manages(requester) or encounter_reviews.owner(room, requester)):
             return False
     if (
         not seat
@@ -458,12 +466,50 @@ def _drop_encounter(room, job):
             del requests[rid]
 
 
+def _revision_ready(state, job):
+    sid = job["seat"]
+    return not (_host_busy(state, sid) or state.get("hosting")
+                or state.get("mentions", {}).get(sid))
+
+
+def _release_revisions(state, now):
+    # Wait behind IC, mentions and the preceding proposal's final receipt.
+    # A private preparation neither resets nor consumes the public reply budget.
+    queue = state.get("encounterQueue", {})
+    for key, job in list(queue.items()):
+        if _revision_ready(state, job):
+            del queue[key]
+            job.update(expires=now + JOB_TTL, process=_PROCESS,
+                       deadline=time.monotonic() + JOB_TTL)
+            state["jobs"][key] = job
+    if not queue:
+        state.pop("encounterQueue", None)
+
+
+def queue_revision(room, actor, request):
+    """Schedule a one-use return to the original host, even if still responding."""
+    state = _state(room)
+    jid = request["_job"] = uuid.uuid4().hex
+    event = {"id": uuid.uuid4().hex, "channel": "ic", "seat": actor["id"],
+             "speakerId": actor["owner"], "text": "请按本次私下复查意见重做战斗模板，提交新草案等待核对。"}
+    job = dict(id=jid, seat=request["host"], channel="ic", text=event["text"], event=event,
+               encounterRequest=request["id"], privateRevision=True, epoch=jid,
+               wakeReason="manual", wakeBy="human", expires=time.time() + JOB_TTL)
+    state.setdefault("encounterQueue", {})[jid] = job
+    _clean(room)
+    if jid in state["jobs"]:
+        return "requested"
+    if jid in state.get("encounterQueue", {}):
+        return "queued"
+    raise ValueError("原 AI 主持暂时无法接收重做请求，未打回。")
+
+
 def _clean(room):
     state = _state(room)
     now, monotonic = time.time(), time.monotonic()
     cleared_seats = set()
     handoffs = []
-    for lane in ("jobs", "mentions"):
+    for lane in ("jobs", "mentions", "encounterQueue"):
         jobs = state.get(lane, {})
         for key, job in list(jobs.items()):
             seat = room["seats"].get(job["seat"])
@@ -481,7 +527,7 @@ def _clean(room):
                 )
             ):
                 del jobs[key]
-                if lane == "jobs":
+                if lane in ("jobs", "encounterQueue"):
                     _drop_encounter(room, job)
                     cleared_seats.add(job["seat"])
                     if job.get("handoff"):
@@ -502,6 +548,7 @@ def _clean(room):
             if seat_id not in busy and _activate(room, state, job):
                 del pending[seat_id]
     _release_hosts(room, state, now)
+    _release_revisions(state, now)
     return state
 
 
@@ -537,6 +584,10 @@ def needs_clean(room):
     jobs_map = state.get("jobs", {})
     mentions_map = state.get("mentions", {})
     drafts_map = state.get("drafts", {})
+    for work in state.get("encounterQueue", {}).values():
+        if (work["expires"] <= now or _revision_ready(state, work)
+                or not _valid(room, work, room["seats"].get(work["seat"]))):
+            return True
     for lane, mapping in (("jobs", jobs_map), ("mentions", mentions_map)):
         for job in mapping.values():
             seat = room["seats"].get(job["seat"])
@@ -583,6 +634,9 @@ def next_expiry(room):
         ),
         default=None,
     )
+    for queued in state.get("encounterQueue", {}).values():
+        exp = queued["expires"]
+        earliest = exp if earliest is None else min(earliest, exp)
     for job in state.get("jobs", {}).values():
         exp = job.get("expires")
         if isinstance(exp, (int, float)):
@@ -720,8 +774,8 @@ def cancel(room, seat_id):
         for group in queue:
             if group.get("players"):
                 group["players"] = [item for item in group["players"] if item[1] != seat_id]
-    for lane in ("jobs", "drafts"):
-        for work_id, work in list(state[lane].items()):
+    for lane in ("jobs", "drafts", "encounterQueue"):
+        for work_id, work in list(state.get(lane, {}).items()):
             if work["seat"] == seat_id:
                 _drop_encounter(room, work)
                 del state[lane][work_id]
@@ -730,6 +784,13 @@ def cancel(room, seat_id):
 
 def fail_job(room, seat_id, job_id):
     state = _clean(room)
+    queued = state.get("encounterQueue", {}).get(job_id)
+    if queued:
+        if queued["seat"] != seat_id:
+            raise PermissionError("无权取消其他席位的任务")
+        del state["encounterQueue"][job_id]
+        _drop_encounter(room, queued)
+        return True
     job = state["jobs"].get(job_id)
     if job is not None:
         if job["seat"] != seat_id:
@@ -1699,6 +1760,7 @@ def freeze(room):
     state = _state(room)
     room.get("game", {}).get("encounters", {}).get("requests", {}).clear()
     state["jobs"].clear()
+    state.pop("encounterQueue", None)
     state.pop("mentions", None)
     state.pop("hosting", None)
     state.pop("refereeSource", None)
