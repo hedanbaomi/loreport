@@ -4,6 +4,8 @@
 
 ## 当前交接点 · 2026-12-22（PR #30 重做名单与大草案修复）
 
+- **复审补充**　独立复审在 `b6e7f47` 发现重做省略顶层备注时原文丢失。`encounters.py` 现默认继承原稿的 `notes`，仅显式空字符串才会清除。`bridge/encounter_guide.py` 按预算只给本次委托的原主持备注。新增连续三轮复查测试，先复现 `KeyError: notes`，再验证继承、清除及玩家保密。运行 `py -3.11 -B -m unittest discover -s tests -v` 加 `-k` 分别执行重做、复核、反馈、提示、模板、权限、助手、立绘和素材相关的 10 个模块（88 项）与 `test_bridge_https`、`test_agent_setup`、`test_agent_download`（8 项），共 96 项通过、0 跳过。`py -3.11 -B tests/encounter_review_browser.py --out <临时目录>` 2 组通过。下方全量回归为补充备注用例之前的统计。
+
 - [PR #30](https://github.com/hedanbaomi/loreport/pull/30) 的 `a8212c0` 经独立审查后，在回环站点复现同名公开副本泄露隐藏位置，以及 128,927 字节输入打回后旧稿消失、文件桥接无法投递。先补回归用例，旧版本 12 项中 6 项未通过。以下结果为推送复审前的本地验证，不代表已上线。
 - `encounters.py` 和 `encounter_reviews.py` 在本团原委托内检查同名临时 NPC 数量、隐藏绑定卡与原站位。旧稿重做时留在原槽，暂停复核并撤销原有确认。新稿验证通过才替换。失败、取消或超时后重新显示原稿，拒绝旧版回执。`server.py` 私下提示失败，`web/v3/js/encounter-review.js` 在原稿上显示复核提示。
 - `bridge/encounter_guide.py` 先保留完整名单，再按预算补数值和动作。仅本次请求可用 `previousIndex` 沿用旧单位，仍逐项校验。大稿经文件桥接和 MCP 后，15 个单位共 2,760 个数值完整保留。两轮打回逐一漏交 5 个角色的 10 次尝试都被拒绝，同名隐藏单位重新布阵后仅主持看到全部 5 枚，玩家看到 3 枚。新旧稿确认、调序、同名副本、引用范围、容量、超时与取消用例见 `tests/test_encounter_revisions.py`。

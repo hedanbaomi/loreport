@@ -537,7 +537,11 @@ def _prepare(room, seat, data, plans, ruleset, job):
         status="pending",
         version=1,
         name=_text(data.get("name"), 100),
-        notes=_text(data.get("notes", ""), 2000, optional=True),
+        notes=_text(
+            data.get("notes", previous["notes"] if previous else ""),
+            2000,
+            optional=True,
+        ),
         map=layout,
         units=units,
         _cards=stamps,

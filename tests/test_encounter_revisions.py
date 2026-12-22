@@ -437,3 +437,22 @@ class Revisions(unittest.TestCase):
                 job=other["id"],
             )
         self.assertEqual(error.exception.status, 400)
+
+    def test_private_notes_survive_repeated_reuse_until_explicitly_cleared(self):
+        self.prepare()
+        original = self.cmd["notes"]
+        for i, expected in enumerate((original, original, "")):
+            self.send_back(self.pl, key=f"return-notes-{i}")
+            job, ctx = self.fetch()
+            self.assertEqual(ctx["previous"]["notes"], expected)
+            data = dict(self.cmd, units=[dict(previousIndex=n) for n in range(3)])
+            if i == 1:
+                data["notes"] = ""
+            else:
+                data.pop("notes")
+            current = self.submit_revision(job, data, f"submit-notes-{i}")
+            self.vote.update(id=current["id"], revision=current["revision"])
+            for actor in (self.browser, self.pl):
+                self.assertNotIn(
+                    original, json.dumps(self.view(actor), ensure_ascii=False)
+                )
