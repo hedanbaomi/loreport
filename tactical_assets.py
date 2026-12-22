@@ -13,6 +13,7 @@ import unicodedata
 from PIL import Image, ImageDraw, ImageOps
 
 import admin
+import game
 import media
 import room as rooms
 import scenes
@@ -57,6 +58,58 @@ def _describe(item, seat):
 
 def catalog(state, seat):
     return [_describe(item, seat) for item in _assets(state).values() if _manages(seat, item)]
+
+
+def _can_bind(seat, card):
+    return rooms.human(seat) and seat["role"] != "observer" and (
+        game.can_manage_cards(seat) or (not card["npc"] and game._own(seat, card))
+    )
+
+
+def bind_portrait(state, seat, data):
+    rules = state.get("game", {})
+    card = rules.get("cards", {}).get(str(data.get("card")))
+    rooms.allow(card and _can_bind(seat, card), "无权设置该角色的战棋立绘")
+    ref = data.get("art")
+    if ref == "":
+        rules.get("portraits", {}).pop(card["id"], None)
+    else:
+        item = _assets(state).get(ref) if isinstance(ref, str) else None
+        if not item or item["kind"] != "token" or not _manages(seat, item):
+            raise ValueError("请选择本团可管理的棋子素材")
+        rules.setdefault("portraits", {})[card["id"]] = ref
+    return {"ok": True}
+
+
+def project_portraits(state, seat, maps, rules=None):
+    """Only already visible pieces may grant read access beyond the card editors."""
+    g = state.get("game", {})
+    refs = g.get("portraits")
+    if not refs or not rooms.human(seat):
+        return
+    if rules:
+        for card in rules["cards"]:
+            if card["id"] in refs and _can_bind(seat, card):
+                card["portrait"] = refs[card["id"]]
+    units = scenes._units(state)
+    cards = g["cards"]
+    for scene in maps["items"]:
+        if "tactical" not in scene:
+            continue
+        for token in scene["tokens"]:
+            unit = units.get(token.get("initiative"), {})
+            cid = unit.get("card") or unit.get("id")
+            card = cards.get(cid)
+            owner = unit.get("seat") or token.get("seat")
+            if not card and not unit.get("card") and owner:
+                card = game.seat_card(g, owner)
+                if card and card["npc"]:
+                    continue
+            if not card or card["id"] not in refs:
+                continue
+            if game._hidden_card(g, card) and not game.can_manage_cards(seat):
+                continue
+            token["portrait"] = refs[card["id"]]
 
 
 def _label(name):
@@ -122,6 +175,8 @@ def delete(app, session, rid, ref):
         item = assets.get(ref)
         if not item or not _manages(seat, item):
             raise LookupError("素材不可用")
+        if ref in state.get("game", {}).get("portraits", {}).values():
+            raise ValueError("素材仍用作角色立绘，请先在角色卡中更换或恢复默认")
         if any(_used(scene, ref) for scene in state["scenes"]["items"]):
             raise ValueError("素材仍在地图中使用，请先替换或移除引用")
         # A map can keep unused legend entries for future changes. Deleting a
@@ -144,15 +199,24 @@ def _body(con, rid, ref):
     return row["body"]
 
 
+def _visible_art(state, seat, ref):
+    g = state.get("game", {})
+    if any(value == ref and cid in g["cards"] and _can_bind(seat, g["cards"][cid])
+           for cid, value in g.get("portraits", {}).items()):
+        return True
+    maps = scenes.project(state, seat)
+    project_portraits(state, seat, maps)
+    return any(_used(scene, ref) or any(t.get("portrait") == ref for t in scene.get("tokens", ()))
+               for scene in maps["items"])
+
+
 def read(app, session, rid, ref):
     with app.db.transaction() as con:
         state, seat = _room(app, con, session, rid)
         item = _assets(state).get(ref)
         # A projected token/legend authorizes only that exact graphic. A fogged
         # background projects as "masked", never as the original reference.
-        if not item or not (_manages(seat, item) or any(
-            _used(scene, ref) for scene in scenes.project(state, seat)["items"]
-        )):
+        if not item or not (_manages(seat, item) or _visible_art(state, seat, ref)):
             raise LookupError("素材不可用")
         return _body(con, rid, ref), item["mime"]
 

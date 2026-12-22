@@ -207,7 +207,9 @@ def receipts(view, job):
 def previous(context, job):
     """Carry first-step evidence across a lookup and a move, even in a fresh model."""
     earlier = context.get("_previous_player_receipts")
-    if job.get("step") != 2 or not earlier:
+    if job.get("step") != 2 and not (job.get("encounterRequest") and job.get("step") == 3):
+        return []
+    if not earlier:
         return []
     view = context["snapshot"]
     rows = receipts(view, dict(job, action_receipts=earlier))

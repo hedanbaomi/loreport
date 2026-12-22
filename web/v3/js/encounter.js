@@ -214,16 +214,16 @@ export function createEncounterPanel(act) {
       const key = JSON.stringify([data, view.game.cards.map(c => [c.id,c.name,c.npc,c.seat])]);
       if (key === digest) return;
       digest = key;
-      root.hidden = !data.canRequest && !data.reviews?.length && !ownerCleanup;
+      root.hidden = !data.canRequest && !data.reviews?.length && !requests.length && !ownerCleanup;
       root.replaceChildren();
       if (root.hidden) return;
       root.append(el("h3", { class: "tool-card-title" }, "战斗准备"));
       if (data.canRequest && !data.starting) {
         root.append(btn("交给 AI 生成", () => { modal = requestAI(view, act); }, "ai", "btn-room-accent btn-sm"));
-        for (const req of requests) {
-          const cancel = btn("取消请求", () => send(cancel, act, "cancel", { id: req.id }, "已取消请求"), "cancel-request");
-          root.append(row(hint("等待 AI 主持生成 · " + req.cards.length + " 张卡"), cancel));
-        }
+      }
+      for (const req of requests) {
+        const cancel = btn("取消请求", () => send(cancel, act, "cancel", { id: req.id }, "已取消请求"), "cancel-request");
+        root.append(row(hint(req.regeneration ? "等待 AI 主持按私下意见重做" : "等待 AI 主持生成 · " + req.cards.length + " 张卡"), cancel));
       }
       appendStorage();
       if (data.starting) root.append(hint(waitingText));

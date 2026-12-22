@@ -20,7 +20,7 @@ function bindRoster(layout, units) {
   if (units.length > spots.length) throw new Error("可用空格不足，请先扩大地图。");
   layout.tokens = units.map((u, index) => ({
     at: spots[index], initiative: u.id,
-    art: "pin", side: u.seat ? "party" : "neutral",
+    side: u.seat ? "party" : "neutral",
   }));
 }
 

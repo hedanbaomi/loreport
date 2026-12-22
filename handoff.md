@@ -2,7 +2,18 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（PR #28 退场、生命值与模板清理）
+## 当前交接点 · 2026-12-22（私下重做、立绘、怪物图鉴与手机聊天）
+
+- 分支 `codex/private-encounter-revision` 基于已合并的 #28（`6879a7d`）。本轮只提交草稿 PR 待审。未改公网和正式战役，未替换正在使用的桥接。要启用建模纠错和完整重做上下文，后续发布需同时更新服务端与桥接。
+- `encounter_reviews.py`、`scheduler.py`、`encounters.py`、`room.py` 和 `web/v3/js/encounter-review.js` 处理私下重做。仅 AI 主持的团里，本人核卡或房主核图时可按意见触发或显式选择重做。原 AI 忙时排队，发起人可取消。只给原主持旧稿和意见，保留临时 NPC 名单与隐藏状态，原确认失效。`battle_rules.py` 忽略无伤害控制的空骰式。`bridge/client.py`、`bridge/encounter_guide.py` 等对区域、效果和公式校验给出定向提示，仅单条建模明确返回 400 时允许一次修正。
+- `tactical_assets.py`、`web/v3/js/portrait.js` 使用本团棋子素材绑定角色，按当前可见范围投影。`tactical.py` 和前端共用 `web/v3/media/monsters.json` 的 105 种公开插画编号，按名称匹配，按页加载，失败有内置棋子。仓库不含外站原图。来源和授权见[图鉴说明](docs/tactical-maps.md#角色立绘与公开怪物图鉴)。
+- `web/v3/table.js`、`web/v3/desk.css`、`web/v3/js/timeline.js` 将移动端频道、私聊、终端和背景折入顶部菜单，保留当前频道、未读、搜索及输入快捷键。以相同对话对比 `6879a7d`，390 × 844 下正文仍为 15 px，记录区 465 → 687 px，完整可见 5 → 8 条。320 × 568 下 1 → 5 条，1440 × 900 高度不变。均为浏览器模拟，未测试真机输入法。
+- **本地回归**　将 `BYOH_PREVIOUS_SOURCE` 指到 `6879a7d` 干净源码，运行 `py -3.11 -B -m unittest discover -s tests -v`，按 82 个模块加 `-k test_模块名.` 分四组执行。各组 308、210、335、209 项。逐项比对发现结果，1,062 个用例无遗漏重复，1,054 通过、8 跳过、0 失败。跳过项为 QQ 实机 3 项，符号链接及 Linux 或 POSIX 平台条件 5 项。 改动的 27 份 Python 文件编译与 `py -3.11 -B -m ruff check <改动文件>`、11 份 JavaScript 的 `node --input-type=module --check`、JSON 解析及 `git diff --cached --check` 通过。全仓 Ruff 另报 `tests/test_deepseek_qq.py:229` 的既有 E731，已在基线源码复现。
+- **浏览器**　运行 `py -3.11 -B tests/<脚本>.py`，14 个脚本通过、0 跳过。`phone_table_browser`（8 个视口）、`portrait_browser`、`bestiary_browser`（加 `--live-art`）、`tactical_browser`、`tactical_art_browser`、`encounter_browser`、`encounter_roll_browser`、`encounter_review_browser` 使用 `--out <临时目录>`。`v3_browser_acceptance`、`media_features_browser` 使用 `--screenshots <临时目录>`。另跑 `media_composer_browser`、`table_notifications_browser`、`browser_acceptance`、`frontend_render_acceptance`。独立检查 105/105 个图源的 HTTP、跨域响应和图片解码通过，后续可用性取决于图源。
+- **获授权的真实模型**　临时回环站点和合成卡，运行 `py -3.11 -B tests/encounter_revision_probe.py --model gpt-6.3-astra --codex-bin <low 启动器>`，另加 `--exercise-refusal` 注入一次不完整提交。两种场景均通过。私下重做、三项法术、四人送审和重新批准后布阵通过。随后显式开战，固定测试骰验证三次自动豁免和一次共享伤害，三名目标生命值均从 35 降至 27。重放无重复扣血，未自动结束回合。
+- **打包**　`py -3.11 -B tests/pack_colab.py --output <新文件>` 分别使用默认、`--campaign`、`--open-table`，56、57、58 项与 notebook 及运行器清单一致。解压后隔离导入服务和图鉴通过。按 Dockerfile 与 .dockerignore 复制到空目录，桥接包 25 项和辅助客户端包 17 项的 CRC、源码比对及 `--help` 通过。未启动 Docker 容器或托管 Colab。
+
+## 上一交接点 · 2026-12-22（PR #28 退场、生命值与模板清理）
 
 - 基于 `ad293be` 更新 [PR #28](https://github.com/hedanbaomi/loreport/pull/28)。本轮范围是修复三项审查问题并允许房主管理旧模板。未合并、未部署、未动正式战役及桥接。测试使用合成数据和回环服务，未调用真实模型。
 - `room.py`、`encounter_runtime.py` 按先攻单位清理永久退场的状态及持续区域，先拿走地图棋子再删先攻也能正确解除。单独移除棋子保留效果。`game.py`、`encounters.py` 保留原卡生命值和上限的实际映射，同值别名去重，冲突拒绝。复查旧草案及临时数值，避免重定向伤害和治疗。

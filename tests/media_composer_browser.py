@@ -16,6 +16,9 @@ def composer(page, base, room):
     send = page.get_by_test_id("composer-send")
 
     def channel(name):
+        toggle = page.get_by_test_id("table-channel-toggle")
+        if toggle.is_visible() and toggle.get_attribute("aria-expanded") == "false":
+            toggle.click()
         labels = {"ic": "场内", "ooc": "场外"}
         return page.get_by_role("button", name=labels[name], exact=True)
 

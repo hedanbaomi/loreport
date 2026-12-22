@@ -1,6 +1,8 @@
 """Declarative tactical maps. Coordinates are zero-based internally, A1 on the wire."""
 
 import heapq
+import json
+from pathlib import Path
 import re
 
 KINDS = {".": "floor", "#": "wall", "+": "cover", "~": "difficult", "!": "hazard", "-": "void"}
@@ -10,6 +12,25 @@ ART = ("pin", "warden", "knight", "detective", "beast", "archer", "mage", "cleri
        "civilian", "nurse", "officer", "cultist")
 PROPS = ("desk", "chairs", "electric", "rubble")
 BUILTINS = {"background": THEMES, "token": ART, "terrain": PROPS}
+_MONSTERS = json.loads(
+    (Path(__file__).resolve().parent / "web/v3/media/monsters.json").read_text("utf-8")
+)["monsters"]
+MONSTER_IDS = frozenset(row["id"] for row in _MONSTERS)
+_MONSTER_NAMES = {
+    name.casefold(): row["id"]
+    for row in _MONSTERS for name in (row["name"], row["en"], *row["aliases"])
+}
+
+
+def default_art(name):
+    """Use an exact catalog alias, optionally followed by a troop number or letter."""
+    label = name.casefold().strip()
+    if label in _MONSTER_NAMES:
+        return _MONSTER_NAMES[label]
+    plain = re.sub(r"[\s#·_-]*[（(]?(?:[0-9]{1,3}|[a-z甲乙丙丁戊己庚辛壬癸])[)）]?$", "", label)
+    return _MONSTER_NAMES.get(plain.strip(), "pin")
+
+
 MAX_TOKENS = 64
 MAP_FIELDS = {
     "version", "name", "visibility", "activate", "fog", "scale", "unit", "theme",
@@ -31,7 +52,7 @@ def fields(value, allowed, label):
 def artwork(value, category, assets):
     """Only the current room's catalog can authorize an uploaded reference."""
     if isinstance(value, str):
-        if value in BUILTINS[category]:
+        if value in BUILTINS[category] or (category == "token" and value in MONSTER_IDS):
             return value
         if re.fullmatch(r"room:[0-9a-f]{24}", value) and (assets or {}).get(value, {}).get("kind") == category:
             return value
@@ -139,7 +160,10 @@ def place(scene, data, token, values, assets=None):
     pos = parse(data["at"]) if "at" in data else point(scene, values)
     size = data.get("size", prev.get("size", 1))
     side = data.get("side", prev.get("side", "neutral"))
-    art = artwork(data.get("art", prev.get("art", "pin")), "token", assets)
+    default = prev.get("art", "pin")
+    if token is None and not values.get("seat") and side != "party" and "art" not in data:
+        default = default_art(values.get("name", ""))
+    art = artwork(data.get("art", default), "token", assets)
     if type(size) is not int or not 1 <= size <= 4:
         raise ValueError("size 应为 1 至 4 的整数")
     if side not in ("party", "hostile", "neutral"):

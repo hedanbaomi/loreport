@@ -35,7 +35,11 @@ function review(view, act, r, part) {
   const cards = part === "cards";
   const { id, revision, map } = r;
   const reason = el("textarea", { rows: 2, maxlength: 400, "data-testid": "encounter-review-reason",
-    placeholder: "选填，指出需要修改的地方（最多 400 字）" });
+    placeholder: "例如：蛛网术缺少范围，请重新生成（最多 400 字）" });
+  const handling = el("select", { "aria-label": "打回后的处理", "data-testid": "encounter-review-handling" },
+    el("option", { value: "auto" }, "按打回意见处理"),
+    el("option", { value: "redo" }, "请 AI 主持重新生成"),
+    el("option", { value: "stop" }, "仅打回，不重新生成"));
   let board, blocked = r.blocked;
   const modal = openModal({
     title: cards ? "核对我的参战角色" : "核对公开地图", wide: true,
@@ -63,7 +67,8 @@ function review(view, act, r, part) {
       }
       if (blocked) body.append(el("div", { class: "banner-alert warn" }, blocked));
       body.append(el("label", { class: "field" }, "打回原因（仅发给 AI 主持）", reason),
-        el("span", { class: "field-hint" }, "打回会撤销本轮全部确认。所有人通过后自动布阵，战斗仍由主持开启。"));
+        handling,
+        el("span", { class: "field-hint" }, "写明「重新生成」或「重做」，会私下交给原 AI 主持，不用在场内再说。打回会撤销本轮全部确认。"));
     },
     buildFooter(footer, close) {
       const approve = btn("确认无误", "approve", () => decide("accept"), "btn-primary btn-sm");
@@ -74,9 +79,12 @@ function review(view, act, r, part) {
         approve.disabled = reject.disabled = true;
         try {
           const reply = await act("game.encounter_review", { id, revision, part, decision,
+            ...(decision === "reject" && handling.value !== "auto" ? { regenerate: handling.value === "redo" } : {}),
             ...(decision === "reject" && reason.value.trim() ? { reason: reason.value.trim() } : {}) });
           toast(reply?.status === "confirmed" ? "已布阵，等待主持开启战斗" :
-            reply?.status === "rejected" ? "已私下打回给 AI 主持" :
+            reply?.regeneration === "queued" ? "已私下打回，AI 主持忙完后会重新生成" :
+            reply?.regeneration === "requested" ? "已私下打回，AI 主持正在重新生成" :
+            reply?.status === "rejected" ? "已打回，未请求重新生成" :
             reply?.stage === "initiative" ? "等待参战玩家投先攻" : "已确认，等待其余复查", "ok");
           if (footer.isConnected) close();
         } catch (e) {

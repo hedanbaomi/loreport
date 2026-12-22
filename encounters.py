@@ -1,6 +1,7 @@
 """Room-local encounter proposals, approved battlefields and turn-bound execution."""
 
 import copy
+from collections import Counter
 import json
 import time
 
@@ -388,7 +389,12 @@ def _unit(room, raw, ruleset, stamps):
     row.update(
         at=tactical.label(tactical.parse(raw.get("at"))),
         size=raw.get("size", 1),
-        art=raw.get("art", "pin"),
+        art=raw.get(
+            "art",
+            tactical.default_art(row["name"])
+            if "card" not in row or card.get("npc")
+            else "pin",
+        ),
         side=raw.get("side", "neutral"),
     )
     return row
@@ -433,7 +439,12 @@ def _prepare(room, seat, data, plans, ruleset, job):
         request = plans["requests"].get(_id(data, "request"))
         requester = room["seats"].get(request["owner"]) if request else None
         _require(
-            request and (manages(requester) or reviews.owner(room, requester)),
+            request
+            and (
+                reviews.revision_allowed(room, request)
+                if "_revision" in request
+                else (manages(requester) or reviews.owner(room, requester))
+            ),
             "建模请求不存在或已失效",
         )
         if seat["kind"] == "ai":
@@ -454,6 +465,25 @@ def _prepare(room, seat, data, plans, ruleset, job):
     units = [_unit(room, row, ruleset, stamps) for row in raw]
     if request and set(stamps) != set(request["cards"]):
         raise ValueError("请在模板中逐一绑定选中的本团角色卡，不要添加其他角色卡")
+    if request and "_previous" in request:
+        # Reusing terrain does not inherit any tokens. A retry must resubmit the
+        # full roster, including duplicate names, and keep hidden NPCs private.
+        def roster(rows):
+            return Counter(
+                (row["name"].strip().casefold(), row["hidden"])
+                for row in rows
+                if "card" not in row
+            )
+
+        previous = request["_previous"]["units"]
+        if not roster(previous) <= roster(units):
+            raise ValueError("重做时需保留原草案全部临时 NPC 的名称、数量及隐藏状态")
+        hidden_cards = {
+            row["card"] for row in previous if "card" in row and row["hidden"]
+        }
+        for row in units:
+            if row.get("card") in hidden_cards:
+                row["hidden"] = True
     _validate_placement(room, layout, units)
     draft = dict(
         id=uid(),
@@ -472,6 +502,11 @@ def _prepare(room, seat, data, plans, ruleset, job):
     )
     if seat["kind"] == "ai":
         reviews.assign(room, draft)
+        if "_review" in draft:
+            if request and request.get("brief"):
+                draft["_brief"] = request["brief"]
+            if "scene" in data:
+                draft["_scene"] = data["scene"]
     if len(encode(draft).encode()) > MAX_DRAFT_BYTES:
         raise ValueError("战斗模板超过 128 KiB，请只保留本次遭遇的相关能力")
     if request:
@@ -715,11 +750,22 @@ def project(room, seat, maps):
             _public(req)
             for req in plans.get("requests", {}).values()
             if seat["id"] in (req["host"], req["owner"])
+            and (
+                "_revision" not in req
+                or (
+                    seat["id"] == req["host"]
+                    and reviews.revision_allowed(room, req)
+                    and req["_job"] in room.get("scheduler", {}).get("jobs", {})
+                )
+            )
         ]
         for req in result["requests"]:
             stored = plans["requests"][req["id"]]
             if req["host"] == seat["id"] and stored.get("_feedback"):
                 req["feedback"] = stored["_feedback"]
+            if "_revision" in stored:
+                req["previous"] = copy.deepcopy(stored["_previous"])
+                req["reviewPart"] = stored["_revision"]["part"]
         for group in ("drafts", "templates"):
             result[group] = [
                 _public(row)
@@ -920,8 +966,10 @@ def apply(con, room, seat, op, data, emit, *, job=None):
         raise ValueError("当前战斗模板支持 D&D 和 CoC")
     if op not in OPS or not isinstance(data, dict):
         raise ValueError("战斗模板操作无效")
-    if op in ("game.encounter_request", "game.encounter_cancel"):
+    if op == "game.encounter_request":
         _require(manages(seat) or reviews.owner(room, seat))
+    elif op == "game.encounter_cancel":
+        _require(rooms.human(seat) and seat["role"] != "observer")
     elif op not in (
         "game.encounter_act",
         "game.encounter_review",
@@ -943,7 +991,7 @@ def apply(con, room, seat, op, data, emit, *, job=None):
     ):
         return runtime.roll_command(room, seat, op, data, plans, emit, ruleset)
     if op == "game.encounter_review":
-        return reviews.decide(room, seat, data, plans, ruleset, emit)
+        return reviews.decide(room, seat, data, plans, ruleset, emit, con=con)
     if op == "game.encounter_act":
         if (
             plans.get("active")
@@ -957,7 +1005,14 @@ def apply(con, room, seat, op, data, emit, *, job=None):
         tactical.fields(data, {"id"}, "取消请求")
         request = plans["requests"].get(_id(data))
         _require(
-            request and request["owner"] == seat["id"] and rooms.human(seat),
+            request
+            and request["owner"] == seat["id"]
+            and rooms.human(seat)
+            and (
+                reviews.revision_allowed(room, request)
+                if "_revision" in request
+                else manages(seat) or reviews.owner(room, seat)
+            ),
             "只能取消本人请求",
         )
         if request.get("_job"):

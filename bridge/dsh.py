@@ -1277,7 +1277,9 @@ def _instructions(prompt, *, retry_hint=None, has_images=False, has_image_tool=F
         return TURN_INSTRUCTIONS + document_instructions + media_note + PRIVATE_REPLY + hint
     snapshot = prompt["context"]["snapshot"]
     step_note = (
-        FINAL_STEP_NOTE if job.get("step", 0) >= client.MAX_STEPS - 1 else ""
+        "Correction only. Submit a single complete private draft without further lookups.\n"
+        if job.get("encounterRequest") and job.get("step", 0) >= client.MAX_STEPS
+        else FINAL_STEP_NOTE if job.get("step", 0) >= client.MAX_STEPS - 1 else ""
     )
     if snapshot.get("archived") or snapshot.get("kind") == "lounge":
         return (

@@ -259,6 +259,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       updateDockBadges();
     },
     onChannelChange: (channel) => {
+      foldChannels(true);
       if (view) {
         markChannelRead(view, channel);
         syncChannel();
@@ -280,17 +281,35 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   const quick =
     stage.el.querySelector('[data-testid="composer-quick-dice"]') ||
     stage.el.querySelector(".composer-toolbar-right button");
-  if (quick) quick.replaceChildren(glyph("die", 18), "检定");
+  if (quick) {
+    quick.setAttribute("aria-label", "检定");
+    quick.title = "检定";
+    quick.replaceChildren(glyph("die", 18), el("span", null, "检定"));
+  }
+  const attach = stage.el.querySelector('[data-testid="composer-image-btn"]');
+  attach.setAttribute("aria-label", "图片");
+  attach.replaceChildren(glyph("photo", 18), el("span", null, "图片"));
+  const mention = stage.el.querySelector('[data-testid="composer-mention-select"]');
+  const mentionIcon = el("label", { class: "compact-mention", title: "点名席位" },
+    el("span", { "aria-hidden": "true" }, "@"));
+  mention.before(mentionIcon);
+  mentionIcon.append(mention);
 
   const icUnread = el("span", { class: "channel-badge", "aria-hidden": "true", hidden: true }, "0");
   const oocUnread = el("span", { class: "channel-badge", "aria-hidden": "true", hidden: true }, "0");
   const dmUnread = el("span", { class: "channel-badge", "aria-hidden": "true", hidden: true }, "0");
 
-  const ic = action("场内", () => { if (view) stage.setChannel("ic"); }, "quiet");
+  function chooseChannel(name) {
+    if (!view) return;
+    stage.setChannel(name);
+    // Re-selecting the current channel does not fire onChannelChange.
+    foldChannels(true);
+  }
+  const ic = action("场内", () => chooseChannel("ic"), "quiet");
   ic.append(icUnread);
   ic.disabled = true;
 
-  const ooc = action("场外", () => { if (view) stage.setChannel("ooc"); }, "quiet");
+  const ooc = action("场外", () => chooseChannel("ooc"), "quiet");
   ooc.append(oocUnread);
   ooc.disabled = true;
 
@@ -298,7 +317,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     "aria-label": "私聊和终端",
     disabled: true,
     onChange: () => {
-      if (view && privateChannel.value) stage.setChannel(privateChannel.value);
+      if (privateChannel.value) chooseChannel(privateChannel.value);
     },
   });
   const privateWrap = el("div", { class: "channel-select-wrap" }, privateChannel, dmUnread);
@@ -377,6 +396,46 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     sound.resume,
     sound.controls,
   );
+  // Keep the current destination and unread count visible even when all the
+  // channel controls are folded. Use the same controls across breakpoints.
+  controls.id = "table-channels";
+  const destination = el("span", { class: "channel-current" });
+  const otherUnread = el("span", { class: "channel-badge", "aria-hidden": "true", hidden: true });
+  const switcher = el("button", {
+    type: "button", class: "channel-switcher", hidden: true,
+    "data-testid": "table-channel-toggle", "aria-controls": controls.id, "aria-expanded": "false",
+    onClick: () => foldChannels(!controls.hidden),
+  }, destination, otherUnread);
+  const searchHome = search.parentNode;
+  const compactTools = el("div", { class: "table-quick", hidden: true }, switcher);
+  nav.before(compactTools);
+  function foldChannels(fold) {
+    controls.hidden = compact.matches && fold;
+    switcher.setAttribute("aria-expanded", String(!controls.hidden));
+  }
+  function collapseOnOutside(event) {
+    if (compact.matches && !controls.hidden && !controls.contains(event.target) && !switcher.contains(event.target)) {
+      foldChannels(true);
+    }
+  }
+  function escapeChannels(event) {
+    if (event.key === "Escape" && compact.matches && !controls.hidden && !bar.inert &&
+        (controls.contains(event.target) || switcher.contains(event.target))) {
+      foldChannels(true);
+      switcher.focus({ preventScroll: true });
+    }
+  }
+  function syncCompactTools() {
+    const onTable = compact.matches && tool === "messages";
+    compactTools.hidden = switcher.hidden = !onTable;
+    const home = compact.matches ? compactTools : searchHome;
+    if (searchButton.parentNode !== home) home.append(searchButton);
+    if (!onTable) foldChannels(true);
+  }
+  foldChannels(true);
+  syncCompactTools();
+  document.addEventListener("pointerdown", collapseOnOutside);
+  document.addEventListener("keydown", escapeChannels);
   const journal = el("section", { class: "journal-pane", "aria-label": "桌面记录" }, controls, stage.el);
   const backdropCtrl = createBackdropController(journal, {
     onLoadError: (msg) => {
@@ -496,6 +555,13 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     ooc.setAttribute("aria-pressed", String(channel === "ooc"));
     privateChannel.value = /^(dm|terminal)\//.test(channel) ? channel : "";
     privateChannel.classList.toggle("chosen", Boolean(privateChannel.value));
+    const label = channel === "ic" ? "场内" : channel === "ooc" ? "场外" :
+      privateChannel.selectedOptions[0]?.textContent || "私聊";
+    destination.textContent = label;
+    switcher.title = label;
+    switcher.classList.toggle("is-private", Boolean(privateChannel.value));
+    switcher.setAttribute("aria-label", "频道与设置，当前" + label +
+      (otherUnread.hidden ? "" : "，其他频道未读 " + otherUnread.textContent + " 条"));
   }
 
   function syncChannel() {
@@ -535,6 +601,9 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     ];
     dmUnread.hidden = privUnreadTotal === 0;
     dmUnread.textContent = formatBadgeCount(privUnreadTotal);
+    const other = icCount + oocCount + privUnreadTotal;
+    otherUnread.hidden = other === 0;
+    otherUnread.textContent = formatBadgeCount(other);
 
     const key = JSON.stringify(entries);
     if (lastBindings !== key) {
@@ -597,6 +666,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     const people = tool === "party";
     const reading = tool === "messages";
     desk.dataset.tool = tool;
+    syncCompactTools();
     const wasInert = journal.inert;
     journal.inert = bigMap || (compact.matches && !reading);
     if (wasInert && !journal.inert) stage.checkMentions();
@@ -708,7 +778,12 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   });
   const onAvatarUpdated = () => refreshRoomView();
   window.addEventListener("loreport:avatar-updated", onAvatarUpdated);
-  compact.addEventListener("change", syncDock);
+  compact.addEventListener("change", resizeChannels);
+  function resizeChannels() {
+    foldChannels(true);
+    syncCompactTools();
+    syncDock();
+  }
   collapsed.addEventListener("change", syncDock);
   poller.start();
   return () => {
@@ -722,7 +797,10 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     panels.sheet.destroy?.();
     panels.studio.destroy?.();
     stage.destroy?.();
-    compact.removeEventListener("change", syncDock);
+    document.removeEventListener("pointerdown", collapseOnOutside);
+    document.removeEventListener("keydown", escapeChannels);
+    compactTools.remove();
+    compact.removeEventListener("change", resizeChannels);
     collapsed.removeEventListener("change", syncDock);
     sound.close();
     unfocus();

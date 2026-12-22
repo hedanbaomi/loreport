@@ -420,6 +420,7 @@ AI 主持只在有效任务的 `GET /api/bridge/state` 收到有界目录和摘�
 | `game.card_create` | `{name?,id?,seat?,npc?}`。普通席位只能建 `id` 与 `seat` 均为自身席位 ID 的非 NPC 卡，这也是默认值。`name` 默认席位名（≤100 字）。创建 NPC、指定其他席位或自定义 ID 均需 `cards`。NPC 默认生成 ID；`seat:null` 创建无卡主卡，现有 NPC 表单会显式传它。重复 ID 会失败。 |
 | `game.card_rename` | 可写卡，`{card?,name}`，新名称去空白后 1–100 字。`cardApproval:true` 时普通卡主生成 `card_rename` 待审申请并返回 `{status:"pending",pending:true,requestId}`；生效时记入 `ledger`。 |
 | `game.card_delete` | 可写卡，`{card}`。删除角色卡（同步清理先攻卡片关联）。`cardApproval:true` 时普通卡主生成 `card_delete` 待审申请并返回 `{status:"pending",pending:true,requestId}`；直接删除返回 `{deleted:cardId}` 并记入 `ledger`。 |
+| `game.card_portrait` | 真人非旁观者可为自己的玩家卡设置立绘。具备 `cards` 的真人主持也能管理本团角色。提交 `{card,art}`，art 为本团本人可管理的 `room:` 棋子素材编号，传空字符串解除。绑定不改卡片数据，仍被使用的素材不能删除。 |
 | `game.card_visibility` | `cards`，`{card,public:boolean}`，仅设置 NPC 卡公开状态。隐藏先攻关系仍会遮蔽公开卡。 |
 | `game.spawn_template` | `modules` + `cards`，`{template,name?,initiative?,hidden?,score?}`，仅接受 `npc` / `monster` 模板。继承结构字段，模组文字写入私密「模板备注」栏目。省略名称使用模板名；`initiative:false`、`hidden:true`、`score:0`。`initiative:true` 另需 `combat`，创建与角色卡同 ID 的先攻单位。返回 `{card,unit}`，未加先攻时 `unit:null`。入口在资料面板。 |
 | `game.st` | 可写卡，`{card?,text}`，1–100 个不重名数值，文本≤4,000 字，支持紧贴/冒号/空格混写、含空格与连字符属性名及负值（如 `.st 力量60敏捷:50 First-Aid 50 HP-2`）。待审核时合并为单条原子 `st_batch` 申请并返回 `{status:"pending",pending:true,requestId}`。 |
@@ -515,10 +516,10 @@ await act("game.card_sync", {
 | 操作 | data 与结果 |
 | --- | --- |
 | `game.encounter_request` | 真人管理员选择 `{host,brief?,cards,scene?}`。host 为本团在线 AI 管理员席位 ID 或 `helper:授权ID`，仅一个可用助手时也可用 `helper`。cards 为去重的本团卡 ID 数组，最多 32 项，brief 最多 2000 字。无授权真人管理员且由 AI 主持时，非旁观房主也可请求 AI 处理本团玩家卡。返回 `{id,status:"requested"}`。 |
-| `game.encounter_cancel` | 请求者本人用 `{id}` 取消未完成请求。 |
+| `game.encounter_cancel` | 请求者本人用 `{id}` 取消未完成请求，包括自己发起的排队中或处理中的重做请求。 |
 | `game.encounter_prepare` | 管理员提交 `{version:1,name,map?,scene?,units,notes?,request?}`。map 复用 `scene.tactical` 布局，省略 tokens、visibility 和 activate。也可用 scene 复制本团公开战棋地形。二选一。申请限定接单者、卡片清单与版本。返回 `{id,revision,status:"pending"}`，没有布阵或改卡。草案与已保存模板各最多 12 份，单份至多 128 KiB。 |
 | `game.encounter_confirm` | 仅真人管理员提交 `{id,revision}`，复核规则、卡片版本、地形和站位。在自由模式且没有先攻收集或待裁定时布阵。返回 `{id,status:"confirmed",scene}` 或等待手动先攻的 `{id,status:"waiting",stage:"initiative"}`。 |
-| `game.encounter_review` | 没有授权真人主持且主 KP 是 AI 时，参战真人逐席确认自己的卡，房主单独确认公开地图。`{id,revision,part:"cards"或"map",decision:"accept"或"reject",reason?}`。退回理由最多 400 字，仅供指定 AI 下次同组选卡时参考。状态为 waiting、confirmed 或 rejected。 |
+| `game.encounter_review` | 没有授权真人主持且主 KP 是 AI 时，参战真人核对自己的卡，房主核对公开地图。提交 `{id,revision,part:"cards"或"map",decision:"accept"或"reject",reason?,regenerate?}`。仅打回可传布尔值 regenerate，省略时根据意见中「重新生成」「重做」等明确要求决定。意见最多 400 字。返回状态 waiting、confirmed 或 rejected，重做时另有 `regeneration:"requested"` 或 `"queued"`。原 AI 主持离线或无权接收时重做会被拒绝，保留旧草案。 |
 | `game.encounter_discard` | 真人管理员用 `{id,revision}` 丢弃草案或移除闲置模板。非旁观的真人房主可用同一操作只移除本团闲置模板。AI 主 KP 提前清理须持有当前任务的 `templateCleanup`。均不能移除当前模板。不会删除原卡、原图和骰点。 |
 | `game.encounter_act` | 当前可行动的持卡玩家或控制 NPC 的管理员提交 `{id,scene,turn,actor,action,target?,to?}`。actor、target 是棋子 ID，action 为原始动作数组的零起下标。单体指定 target，附带的 to 要仍在目标占格内。区域只传 to 落点。结果状态 resolved、miss、waiting 或 manual。等待与人工裁定都不表示已经扣款。 |
 | `game.encounter_auto` | 真人 PL 提交 `{enabled:boolean}` 切换本人的全部模板骰。默认为 true，AI 和主持没有此权限。 |
@@ -537,17 +538,22 @@ await act("game.card_sync", {
 
 动作最多 80 项，省略 actions 时可沿用卡片 `archive["战棋动作"]` 的 JSON 数组，显式空数组表示未预设动作。必填 name、kind、check。kind 可选 damage、heal、check、buff、debuff、cover、control、zone。check 可选 dnd、coc、save、none、manual。可选项包括 `origin,slot,range,attribute,adjustment,advantage,bonus,dc,dcKey,onSave,formula,area,effect,resource,cost,manual,notes`。精确字段和限制见 [battle_rules.py](../battle_rules.py)。已自动结算的记录带 `autoSettled:true`，禁止再用 game.settle 落账。可见骰点明细仍走 game.rolls。
 
+私下请求重新生成只交给原 AI 主持。发起人仅收到 `{id,regeneration:true}`，不能自己指定接收者、追加卡片或读取隐藏名单。重做任务通过 `context.encounter.request.feedback`、`reviewPart` 和 `context.encounter.previous` 取得意见和原案。须用新 request 完整提交，不可遗漏临时 NPC 或公开原先隐藏的单位。原确认作废，需逐席复核。仅打回时意见留给指定主持下一次同组选卡的请求。无伤害的控制、区域、增益、减益和掩护可省略 formula 或留空，自动结算蛛网仍要求提供区域、效果和豁免依据。
+
 `view.game.encounters` 按席位裁剪。请求者与指定 AI 可读相应 requests。真人管理员可读 drafts、templates 和可用 hosts。真人兜底只读分配给自己的 reviews、复核进度和阻塞原因，房主的 map 仅含公开棋子和可见地形。普通玩家只看到己方有权操作的 actors、已揭示的效果和区域，不会得到对手动作表。真人 PL 另有 `autoRoll` 与仅本人的 `rollRequests`。starting 含待投先攻的 id、turn 与 waiting。active 含 id、scene、turn、current、actors、effects、zones 与 waiting，管理员另有 pending。actors 含 token、actions、used、canAct 及可选 localCore。localCore 只补足无真人持卡人复核的临时战斗数值。任何席位均拿不到内部骰点队列和其他玩家的点击凭证。权限变化后旧操作 ID 只能重放仍获授权的结果。
 
 `rollRequests[]` 的 `id` 用于点击。可选的 `rollId` 是服务端预留的骰点记录编号，只有获准点击时才会生成点数。浏览器在当前房间的 `view.game.rolls` 中按 `id === rollId`、`seat === view.me.id` 和 `autoSettled === true` 匹配本次结果，使用 `detail` 绘制骰面、`total` 显示总计。旧版待投项缺少 `rollId` 时仍可按原流程提交，跳过动画结果展示。客户端不得用最近一条骰点推断本次结果。
 
 ### 可选战棋扩展
 
-- `scene.tactical` 可以使用内置素材或本团同类别的上传编号，拒绝外链。首个场景默认激活，也可显式指定 `activate`。`scene.settings` 可传 `tiles:{"C3":"."}` 更新地形。也可使用 `{scene,theme}` 换战棋背景，或 `{scene,terrain:{at,name,kind,art}}` 给单格设定图例。不能同时传 `terrain` 和 `tiles`。网格类型与格长保持固定。`scene.token` 支持 `at,size,side,art`，管理员可调整位置和先攻绑定。
+- `scene.tactical` 可以使用内置素材、公开图鉴编号或本团同类别的上传编号，拒绝自定义外链。首个场景默认激活，也可显式指定 `activate`。`scene.settings` 可传 `tiles:{"C3":"."}` 更新地形。也可使用 `{scene,theme}` 换战棋背景，或 `{scene,terrain:{at,name,kind,art}}` 给单格设定图例。不能同时传 `terrain` 和 `tiles`。网格类型与格长保持固定。`scene.token` 支持 `at,size,side,art`，管理员可调整位置和先攻绑定。
 - `game.roll` 可选 `data.tactical:{scene,actor,mode,to,target?,radius?}`。单体使用 `target` 棋子 ID，范围使用 `radius`。仅当前场景的合法行动者或战斗主持可附带演出。地图 `effects[]` 最多 8 条，含 `roll,actor,from,to,mode,target?,radius?`。只消费可见棋子、位置和已获授权的骰点交集，按 `roll` 去重，不重复结算。
 - `scene.move` 的 `data` 可传 `{scene,id,to:"C3"}`。`to` 与连续坐标及路径互斥。旧客户端在战棋图上给出的坐标按格吸附，服务端统一计算路径和占格。玩家开战后须在当前场景行动。移动返回 `{ok:true,to,cost,pending}`，`pending` 为真时必须等 `scene.approve`。服务端重验回合、路径与占地。
 - `scenes.items[].tactical` 含 `version,theme,rows,legend,diagonal`。迷雾下的未知格返回 `?`，图例只列可见符号。棋子额外含 `at,size,side,art,canAct`。`canAct` 表示当前玩家可以用此棋子执行战棋行动，主持权限另外核验。代理不继承原玩家视野，已隐藏的棋子不会继续探索。申请额外含 `to,cost`。俯视 PNG 与战棋菱形视图共享坐标和席位权限。战棋不创建第二份先攻表、角色卡或骰点记录。
 - 普通地图的命令和响应保持不变。完整 [字段结构](tactical-map.schema.json) 与 [示例、错误和重试](tactical-maps.md)。
+
+- `GET /v3/media/monsters.json` 返回公开图鉴索引、署名和插画链接。棋子 art 使用 `monster:<id>`，省略时按名称匹配。浏览器只按索引加载受限图源，详见[图鉴说明](tactical-maps.md#角色立绘与公开怪物图鉴)。
+- 允许设置的真人可在角色卡上读取 `portrait`。可见战棋棋子可选带 `portrait`，优先于 `art`，引用本团棋子素材。隐藏卡和迷雾仍按原权限处理。
 
 ### 战役战棋素材
 

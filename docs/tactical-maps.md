@@ -7,6 +7,22 @@
 - [字段结构 JSON Schema](tactical-map.schema.json) 适用于 `data`。服务端还会校验等宽、图例、占格和房间引用。
 - 五份可直接导入的完整 `data` 分别是 [雾港 · 旧码头](../web/v3/media/tactical/harbor.json)、[芦苇荡 · 断桥](../web/v3/media/tactical/marsh.json)、[暮钟堡 · 守夜厅](../web/v3/media/tactical/keep.json)、[金菊救济院 · 前厅](../web/v3/media/tactical/hall.json) 和 [旧城 · 雨夜街口](../web/v3/media/tactical/street.json)。示例面向全桌公开，使用演示棋子，不会改写房间的先攻表。
 
+## 角色立绘与公开怪物图鉴
+
+在「角色」选择自己的卡，点「设置战棋立绘」。可以选择本团已有的棋子素材，也可以预览后点「上传并使用」。有角色卡管理权限的真人主持也能为相应角色设置立绘。上传和绑定分两步完成，若绑定失败，可在本团素材中重新选择。点「恢复默认」会解除绑定，保留已上传的素材。绑定跟随本团的角色卡，不会随 JSON 导出或个人卡库带到其他团。
+
+显示顺序为角色专属立绘、当前棋子的素材、默认头像或姓名。怪物图源不可用时回退到内置巨兽。私有立绘只随可见棋子展示，房间素材不进入公开图鉴。
+
+「战斗 → 战棋素材 → 怪物图鉴」支持按规则、中文名、英文名和别名查找。主持可给目标棋子换图，其他成员可以浏览并把名称告诉主持。新建怪物棋子时省略 `art`，系统按标准名称和常见编号自动匹配，例如「熊地精甲」「Bugbear 2」「深潜者」。指定 `art: "monster:bugbear"` 会直接选中图鉴插画。选图不改变属性、尺寸、移动和结算。
+
+[图鉴索引](../web/v3/media/monsters.json) 共 105 项。D&D 92 项，CoC 45 项，其中 32 项两边都能使用。分类用于检索。插画取自有公开使用许可的图源，包含圆形棋子和角色插画。图鉴不提供规则书原页或怪物数据。
+
+- [Oozejar 的 Illustrated Bestiary](https://gourdin-konbo-club.itch.io/illustrated-bestiary)，Gourdin Konbo Club 发布。[Atlas VTT 与 Kettlewright 的棋子版及修改说明](https://github.com/yochaigal/kettlewright/blob/92790da4a1d59b965ce96aa2db20379a597dc8dc/app/static/images/portraits/oozejar/LICENSE.md)包含裁切、着色和缩放，许可为 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。
+- [The Battle for Wesnoth 1.12.6](https://github.com/wesnoth/wesnoth/tree/1.12.6/data/core/images) 的美术贡献者，沿用[项目许可说明](https://wiki.wesnoth.org/Wesnoth:Copyrights)和 [GPL v2 或更高版本](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)。
+- Wikimedia Commons 的神话插画按图标出作者、来源页和对应许可。选中图片即可打开署名与原始出处。
+
+仓库只记录索引。浏览器按页直接向 jsDelivr 或 Wikimedia 请求图片，使用匿名跨域加载并禁发来源页。外部图源会收到常规网络请求信息，例如 IP 地址和图片路径。服务端不代理下载图片，不接受自定义外链。部署时如果另有反向代理的图片来源限制，需与主页面的 `img-src` 路径保持一致。
+
 ## 战棋素材
 
 进入「战斗 → 战棋素材」，选「背景」「棋子」或「地形」，再点「上传图片」。文件限静态 PNG、JPEG 或 WebP，每张最多 4 MiB、1600 万像素。背景最长边缩至 1920，棋子与地形最长边缩至 768，透明像素保留。本团最多 32 件、总计 48 MiB，每个无地图管理权的席位最多 12 件。同一席位重复提交内容、名称和类别相同的图片会复用原编号。
@@ -119,7 +135,7 @@ python -m loreport_cli scene map-download "雾港 · 旧码头" --out harbor.png
 | `legend` | 可选对象，最多 8 个大写字母 `A`–`Z`，每项含 `kind` 和非空 `name`（最多 32 字），可加 `art` 指定地形图案。通行规则由 `kind` 决定。 |
 | `tokens` | 可选数组，至多 64 枚。允许只创建地图，后续用 `scene.token` 放置棋子。 |
 
-行从上往下数，列从左往右数。`A1` 对应 `rows[0][0]`。战棋界面将同一方格投影为菱形，格号与手机屏幕方向无关。建图指令只接收内置素材名称或当前战役有效的素材编号，拒绝外链、脚本、HTML、图片字节和任意骰点结果。
+行从上往下数，列从左往右数。`A1` 对应 `rows[0][0]`。战棋界面将同一方格投影为菱形，格号与手机屏幕方向无关。建图指令只接收内置素材名、公开图鉴编号或当前战役有效的素材编号，拒绝外链、脚本、HTML、图片字节和任意骰点结果。
 
 | 字符 | `kind` | 移动与预览 |
 | --- | --- | --- |
@@ -140,7 +156,7 @@ python -m loreport_cli scene map-download "雾港 · 旧码头" --out harbor.png
 | `seat` | 控制席位 ID 或 `null`。建图时省略则取绑定的非隐藏单位的所属席位。`side` 不授予控制权。隐藏单位不能通过棋子向无权查看的控制者泄露身份。 |
 | `size` | 1–4 的整数，默认 1。例如 `at:"F2", size:2` 占用 F2、G2、F3、G3。所有占格必须在界内、可通行且互不重叠。 |
 | `side` | `party`、`hostile`、`neutral`（默认）。仅用于阵营提示和范围预览。 |
-| `art` | `pin`（默认使用本席可见的房间头像，无头像时用姓名棋）、`archer`、`mage`、`cleric`、`warden`、`knight`、`beast`、`detective`、`civilian`、`nurse`、`officer`、`cultist` 或本团棋子素材编号。头像地址不会进入桥接提示。 |
+| `art` | `pin`（默认使用本席可见的房间头像，无头像时用姓名棋）、`archer`、`mage`、`cleric`、`warden`、`knight`、`beast`、`detective`、`civilian`、`nurse`、`officer`、`cultist`、图鉴编号 `monster:<id>` 或本团棋子素材编号。省略时按怪物名匹配，无匹配时用 `pin`。可见角色的专属立绘优先。头像地址不会进入桥接提示。 |
 | `visibility`、`sight` | 可见范围同地图。视野半径为 0–1000 的场景坐标单位，默认 0。半径两格可填 `2 × grid_size`，上限 1000。 |
 | `hp`、`max_hp`、`status` | 地图上独立显示的数值和说明，默认 0、0、空串。HP 为 −100000 至 100000，上限为 0–100000，说明至多 100 字。可见棋子会公开这些字段，切勿复制私密角色卡内容。绑定角色卡时，优先显示该席位获准看到的血量或伤势与有效状态。 |
 
