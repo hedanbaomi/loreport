@@ -2,7 +2,15 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（按任务更新主持参考，独立草稿）
+## 当前交接点 · 2026-12-22（PR #34 真实 Codex 热更新验收）
+
+- **范围**　对 [PR #34](https://github.com/hedanbaomi/loreport/pull/34) 的 `f546718` 归档核对 400 个文件。仅用临时数据库、合成资料和从该版本下载的 `byoh-agent.pyz`。按用户授权使用 `gpt-6.3-astra / low`。两种规则各自使用一个独立的常驻桥接。每次换站保留原端口、数据库、桥接进程、席位和授权代次，核验座席及辅助包摘要。没有替模型补写或改写操作。
+- **D&D**　在验收目录运行 `py -3.11 -B -I -u -X utf8 live.py --model gpt-6.3-astra --codex-bin <low 启动器> --out <报告> --shots`。脚本沿用 `tests/test_portable_bridge.py` 的托管进程和 `tests/site_guide_restart.py` 的临时站点切换方法。完整复测 6 项场内任务，12 次模型调用，1 条 Codex 会话。掷骰思考期间切站，原任务继续使用旧说明，一次掷骰和一次回复。批量上限由 50 调至 2 再调至 3，实际登记批次为 3、2+2+1、3+1，共 12 个单位。两次按同一组中文名称建图，实际提交了两组不同的随机编号。玩家端 Chrome 两次验证背景、B2 棋子与先攻绑定、D3 困难地形。没有启动战斗或推进回合。
+- **CoC**　同一临时验收目录用 `coc2.py` 和上述模型参数加 `--ruleset coc` 执行。完整复测 2 项任务，3 次模型调用，公开骰点和私下建模使用不同会话。原卡攻击匹配新增来源枚举、振鸣检定、12 米、`1d6+1` 及铃能消耗 1 点。新背景、棋子和地形均正确，恰有 1 份含 2 个单位的待审草案，未发到公频、未自动批准。
+- **边界**　首次 D&D 测试在首张地图落库后等待浏览器网络空闲超时，改为检查实际资源加载。首次 CoC 测试在重启后立即提交申请时被拒。在 `33af446` 与本 PR 均用临时站点运行 `py -3.11 -B -I -X utf8 <验收目录>/offline_window.py`，首次同步前主持不在可选列表，直接提交返回 403 且没有登记申请。原租约完成同步后提交返回 200，仅产生一项申请。临时验收脚本仅用于本次实测。两个提前结束的流程共 10 次调用，加上两组完整流程共 25 次真实调用。没有向正式团发消息或更新公网及在用桥接。
+- **合并前复查**　设置 `BYOH_PREVIOUS_SOURCE` 指向 `33af446` 归档，在 `PYTHONPATH=.;tests` 运行 `py -3.11 -B -m unittest -v test_site_guides test_previous_release test_encounter_helpers test_tactical_art_context test_helper_encounter_cli`，30 通过，0 跳过。另跑 `py -3.11 -B tests/site_guide_restart.py`，1 组通过，0 跳过，包含 43 个单位整批拒绝、42 个单位正确写入。
+
+## 上一交接点 · 2026-12-22（按任务更新主持参考，独立草稿）
 
 - **范围**　基于主分支素材版 `33af446`。`site_guides.py` 从服务器实际使用的 `tactical.CATALOG` 及 `tactical.py`、`encounters.py`、`battle_rules.py` 和 `game.py` 的校验定义收集内置短编号、字段名、枚举与上限。`server.py` 只在已鉴权的领单或指定辅助建模读取中响应 `X-BYOH-Guides: 1`。协议见 [站点主持参考](docs/frontend-api.md#site-guides)。没有增加远程执行、额外轮询或数据库迁移。
 - **兼容**　`bridge/site_guide.py` 校验版本、摘要、大小及类别。`bridge/client.py` 按首步任务键固定所选说明，沿用原权限失效和回执机制。`bridge/wake_transports.py`、`bridge/turn_context.py`、`bridge/encounter_guide.py` 和 `bridge/diagnostics.py` 在本机组装提示。`loreport_cli/encounter.py` 仅首次申请参考，每步仍校验真实授权与资料。旧站点、无效或过大的参考回退到包内说明。下载包、Dockerfile 及三种 Colab 清单已同步。
