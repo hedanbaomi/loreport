@@ -4327,7 +4327,8 @@ def process_once(
             ):
                 result["continue"] = False
         querying = _has_lookup(intents)
-        if not isinstance(intents, list) or len(intents) > 20:
+        malformed = not isinstance(intents, list) or len(intents) > 20
+        if malformed:
             print("invalid intents rejected", file=sys.stderr)
             intents = []
         if querying:
@@ -4351,7 +4352,7 @@ def process_once(
         receipts = deliver_intents(server, job, memory, result, intents)
         # A narrative made before a refusal must not turn it into a public
         # success or reach campaign memory. Keep existing continuation budgets.
-        if not querying and any(r.get("httpStatus") and not r.get("ok") for r in receipts):
+        if not querying and (malformed or any(not r.get("ok") for r in receipts)):
             result.pop("memory", None)
             if not result.get("continue") or job["step"] >= MAX_STEPS - 1:
                 result["text"] = "有操作未获确认，请以当前记录为准，先不要重复提交。"

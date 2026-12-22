@@ -1,5 +1,6 @@
 """Private HTTP diagnostics with the real turn pipeline and a temporary campaign."""
 
+from contextlib import contextmanager
 import io
 import json
 import http.client
@@ -22,6 +23,26 @@ SECRET = "NEVER_FORWARD_PRIVATE_RESPONSE"
 def response(message, status=400, **extra):
     raw = json.dumps(dict(error=message, **extra), ensure_ascii=False).encode()
     return diagnostics.read_code(io.BytesIO(raw), status)
+
+
+@contextmanager
+def lose_first_reply(op):
+    """Let the test application commit before replacing its reply with a 502."""
+    route = Handler.route
+    seen = []
+
+    def lose_first_response(handler, post, path, *args):
+        answer = route(handler, post, path, *args)
+        if post and path == "/api/bridge/action":
+            data = json.loads(handler.request.body)
+            if data.get("op") == op:
+                seen.append(data)
+                if len(seen) == 1:
+                    return handler.send(502, dict(error=SECRET))
+        return answer
+
+    with patch.object(Handler, "route", lose_first_response):
+        yield seen
 
 
 class Diagnostics(unittest.TestCase):
@@ -228,6 +249,39 @@ class Diagnostics(unittest.TestCase):
         ):
             self.assertNotIn(token, str(public))
 
+    def test_private_recovery_notice_for_chat_never_includes_message_or_audience(self):
+        expected = [
+            dict(
+                index=0,
+                op="chat.send",
+                ok=True,
+                deliveryNotice=diagnostics.recovery(502, True),
+            ),
+            dict(
+                index=1,
+                op="chat.send",
+                ok=False,
+                **diagnostics.describe(403, op="chat.send"),
+            ),
+        ]
+        raw = [dict(r, result={"text": SECRET, "audience": [SECRET]}) for r in expected]
+        turn = dict(
+            job=dict(id="job", channel="ic", seat="kp", step=1, action_receipts=raw),
+            context=dict(
+                snapshot=dict(me=dict(id="kp", role="kp"), game={}, events=[])
+            ),
+        )
+        for projected in (
+            json.loads(wake._prompt(turn)),
+            turn_context.project(turn, {}),
+        ):
+            self.assertEqual(projected["job"]["action_receipts"], expected)
+            self.assertNotIn(SECRET, str(projected))
+        public = json.loads(wake._prompt(turn, public_only=True))
+        self.assertFalse(public["job"]["action_receipts"])
+        self.assertNotIn("receiptGuide", public["context"])
+        self.assertNotIn(SECRET, str(public))
+
     def test_lookup_projection_recreates_only_safe_diagnostics(self):
         def refusal(op):
             return dict(
@@ -358,15 +412,21 @@ class CampaignHTTP(unittest.TestCase):
     def test_refusal_without_continuation_does_not_publish_success_or_private_details(
         self,
     ):
+        self._reject_unconfirmed(
+            dict(op="game.encounter_rule", data=dict(self.save, damage=99))
+        )
+
+    def test_local_refusal_does_not_publish_success_or_private_details(self):
+        self._reject_unconfirmed(dict(op="game.combat.start", data={}))
+
+    def _reject_unconfirmed(self, intent):
         self.sync()
         turn = mcp_stdio.next_wake(self.adapter.root)
         client.atomic_json(
             self.adapter.root / (turn["key"] + ".response.json"),
             {
                 "text": SECRET,
-                "intents": [
-                    dict(op="game.encounter_rule", data=dict(self.save, damage=99))
-                ],
+                "intents": [intent],
             },
         )
         self.sync()
@@ -422,20 +482,7 @@ class CampaignHTTP(unittest.TestCase):
 
     def test_gateway_after_commit_reuses_exact_id_without_extra_roll_or_charge(self):
         self.submit([dict(op="game.encounter_rule", data=self.save)])
-        route = Handler.route
-        seen = []
-
-        def lose_first_response(handler, post, path, *args):
-            answer = route(handler, post, path, *args)
-            if post and path == "/api/bridge/action":
-                data = json.loads(handler.request.body)
-                if data.get("op") == "game.encounter_rule":
-                    seen.append(data)
-                    if len(seen) == 1:
-                        return handler.send(502, dict(error=SECRET))
-            return answer
-
-        with patch.object(Handler, "route", lose_first_response):
+        with lose_first_reply("game.encounter_rule") as seen:
             with self.assertRaises(client.HTTPFailure) as raised:
                 self.sync()
             self.assertIn("未确认", str(raised.exception))
@@ -485,7 +532,35 @@ class CampaignHTTP(unittest.TestCase):
         self.assertEqual(len(t.view()["game"]["rolls"]), 2)
 
 
-class LibraryHTTP(unittest.TestCase):
+class OtherHTTP(unittest.TestCase):
+    def test_chat_recovery_confirms_once_and_only_shares_private_status(self):
+        t = live.LiveBridgeTests()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        job = dict(t.wake(), step=0)
+        intents = [dict(op="chat.send", data=dict(channel="ooc", text="回环代发一次"))]
+        with lose_first_reply("chat.send") as seen:
+            with self.assertRaises(client.HTTPFailure):
+                client.deliver_intents(
+                    t.server, job, t.memory, dict(intents=intents), intents
+                )
+            restart = client._read_turn(t.memory, job)
+            rows = client.deliver_intents(t.server, job, t.memory, restart, intents)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0], seen[1])
+        snapshot = t.server.state()["view"]
+        self.assertEqual(
+            sum(e["text"] == "回环代发一次" for e in snapshot["events"]), 1
+        )
+        turn = dict(
+            job=dict(job, step=1, action_receipts=rows), context=dict(snapshot=snapshot)
+        )
+        for view in (json.loads(wake._prompt(turn)), turn_context.project(turn, {})):
+            (row,) = view["job"]["action_receipts"]
+            self.assertEqual(set(row), {"index", "op", "ok", "deliveryNotice"})
+            self.assertTrue(row["ok"])
+            self.assertIn("勿重复", row["deliveryNotice"])
+
     def test_missing_file_bad_offset_and_page_size_with_real_library(self):
         t = live.LiveBridgeTests()
         self.addCleanup(t.doCleanups)

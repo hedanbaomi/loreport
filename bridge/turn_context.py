@@ -270,9 +270,10 @@ def _receipts(receipts, game, audience, detail, *, me=None, seat=None):
     for receipt in receipts:
         if receipt.get("op") in client.LOOKUPS:
             continue
-        row = wake._fields(receipt, (
-            "index", "op", "ok", "error", "httpStatus", "errorCode", "deliveryNotice"
-        ))
+        row = diagnostics.receipt_summary(receipt)
+        if row.get("ok") is False or (row.get("op") == "chat.send" and row.get("deliveryNotice")):
+            selected.append(row)
+            continue
         answer = receipt.get("result")
         if isinstance(answer, dict) and answer.get("staged") is True:
             row["result"] = {"staged": True}

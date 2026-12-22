@@ -597,6 +597,14 @@ def lookup_error(row):
     return local(code or _QUERIES[op])
 
 
+def receipt_summary(receipt):
+    """Allow a private disposition and delivery note, never the response body."""
+    keys = ("index", "op", "ok", "deliveryNotice")
+    if receipt.get("ok") is False:
+        keys += ("error", "httpStatus", "errorCode")
+    return {k: receipt[k] for k in keys if k in receipt}
+
+
 def guide(job, context):
     """Explain a failed or recovered action only within the private turn."""
     if any(

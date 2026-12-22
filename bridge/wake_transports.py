@@ -1113,15 +1113,14 @@ def _public_receipts(
     for receipt in receipts:
         if not isinstance(receipt, dict):
             continue
-        private_error = not public_only and receipt.get("ok") is False and receipt.get("op") == "chat.send"
-        if not private_error and not _game_intent(receipt.get("op")):
+        if receipt.get("op") == "chat.send":
+            if not public_only and (receipt.get("ok") is False or receipt.get("deliveryNotice")):
+                result.append(diagnostics.receipt_summary(receipt))
             continue
-        safe = _fields(
-            receipt,
-            ("index", "op", "ok") if public_only else (
-                "index", "op", "ok", "error", "httpStatus", "errorCode", "deliveryNotice"
-            ),
-        )
+        if not _game_intent(receipt.get("op")):
+            continue
+        safe = (_fields(receipt, ("index", "op", "ok"))
+                if public_only else diagnostics.receipt_summary(receipt))
         answer = receipt.get("result")
         if isinstance(answer, dict):
             if receipt["op"] == "game.roll":
