@@ -2,7 +2,12 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（PR #35 独立复审与真实 Codex 验收）
+## 当前交接点 · 2026-12-22（热更新模块 Docker 构建清单）
+
+- **原因与修复**　包含 #34、#35 的 Git 归档在隔离镜像构建时找不到 `site_guides.py`。`Dockerfile` 已声明所需模块，`.dockerignore` 的默认排除清单漏掉了文件。补上服务端 `site_guides.py` 和桥接端 `bridge/site_guide.py`，并显式列出已有的 `bridge/diagnostics.py`。业务代码、桥接包和数据库结构不变。
+- **验收**　`py -3.11 -B -m unittest discover -s tests -p test_docker_context.py -v` 在修复前报告 3 个缺项，修复后 1 项通过。`py -3.11 -m ruff check --no-cache tests/test_docker_context.py` 和 `git diff --check` 通过。Linux 上复跑清单测试 1 项通过，用修复后的 Git 归档运行 `docker build --pull=false` 成功。新镜像在断网、只读文件系统和临时数据库下执行 `python -B -m unittest -v test_site_guides test_host_handoff.CombatHostHandoffTests test_initiative_cleanup.InitiativeCleanupTests test_auto_host.AutoHostTests`，93 项通过，无跳过。原应用保持运行，切换结果另记在站点运维记录。
+
+## 上一交接点 · 2026-12-22（PR #35 独立复审与真实 Codex 验收）
 
 - **版本**　[PR #35](https://github.com/hedanbaomi/loreport/pull/35) 以 #34 合并点 `9ebd308` 为基线。下文所述本地功能已提交。原始审查对象为 `2a2b837`，复核的代码提交为 `71f0e54`，后续仅补交接说明。部署时须同时包含 `site_guides.py`、`bridge/site_guide.py` 和新版战棋资源，实际发布结果见站点运维记录。
 - **独立审查**　空白审查者复现了自由探索主持草稿在换权后仍能执行、重复结束临时响应时连带结束基础回合、手动唤醒后缺少席位绑定的玩家卡被跳过。`scheduler.py`、`game.py`、`bridge/diagnostics.py` 修正，`tests/test_host_handoff.py` 新增 4 项回归，修复前均失败，修复后均通过。复审另核验同号重试、连续换权和审批前改绑，5 项定向测试和 3 个临时库场景通过。
