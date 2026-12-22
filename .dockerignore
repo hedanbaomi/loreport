@@ -2,6 +2,7 @@
 !requirements.txt
 !Dockerfile
 !server.py
+!site_guides.py
 !async_http.py
 !runtime_bus.py
 !room_runtime.py
@@ -36,6 +37,8 @@
 !bridge/
 !bridge/__init__.py
 !bridge/client.py
+!bridge/diagnostics.py
+!bridge/site_guide.py
 !bridge/media.py
 !bridge/agent_setup.py
 !bridge/portable.py

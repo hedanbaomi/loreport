@@ -131,6 +131,7 @@
 | AI 建图与战棋联机 | `py -3.11 -B -m unittest discover -s tests -k test_tactical. -k test_initiative_cleanup.` 和 `py -3.11 -B tests/tactical_browser.py`。后者用 Playwright 连接临时战役，可传 `--out` 保存截图。 |
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
 | 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
+| Docker 构建清单 | 新增 `COPY` 来源时同步更新 `.dockerignore` 的显式清单，运行 `py -3.11 -B -m unittest discover -s tests -p test_docker_context.py -v`，发布前再用 Git 归档实际构建。 |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 个人卡库、战役带入和编辑器 | `py -3.11 -B -m unittest discover -s tests -p test_character_library.py -v`、`py -3.11 -B tests/personal_cards_browser.py`、`py -3.11 -B tests/vault_editor_browser.py` |
 | 删除账号与房主交接 | `py -3.11 -B -m unittest discover -s tests -p test_account_deletion.py -v` 和 `py -3.11 -B tests/admin_browser_acceptance.py`，仅用临时站点 |
