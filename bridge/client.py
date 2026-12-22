@@ -4136,6 +4136,18 @@ def process_once(
                         game = snapshot.get("game", {})
                         if "rolls" in game:
                             game["rolls"] = [roll for roll in game["rolls"] if "eventId" not in roll]
+                    if job["step"] == 2 and job.get("channel") == "ic" and any(
+                        r.get("op") in ("game.change", "game.settle") and r.get("httpStatus") in (400, 422)
+                        and not r.get("deliveryNotice") for r in job.get("action_receipts", ())
+                    ):
+                        # Only references cross the correction boundary. Re-check
+                        # visibility against this step's snapshot before projecting.
+                        first = _read_turn(memory, dict(job, step=0)) or {}
+                        ctx["_previous_roll_ids"] = [
+                            r["result"]["id"] for r in first.get("_bridge_next", ())
+                            if r.get("op") == "game.roll" and r.get("ok")
+                            and isinstance(r.get("result"), dict) and r["result"].get("id")
+                        ]
                     if job["step"] >= 2 and (job.get("encounterRequest")
                             or ctx.get("snapshot", {}).get("me", {}).get("role") == "pl"):
                         first = _read_turn(memory, dict(job, step=0)) or {}
@@ -4416,15 +4428,14 @@ def process_once(
                 result["text"] = ("战棋行动正在等待玩家掷骰，尚未结算。" if state=="waiting"
                                   else "本次战棋行动等待主持裁定，尚未结算。")
                 break
-            if row.get("op")=="game.encounter_act":
-                result.pop("memory",None)
-                if not row.get("ok") or not isinstance(answer,dict) or answer.get("staged"):
-                    result["continue"] = False
-                    result["text"] = ("战棋行动已提交审核，尚未生效。" if row.get("ok")
-                                      else "战棋行动未获确认，请核对当前回合、距离和动作。")
-                elif not result.get("continue") or job["step"] >= MAX_STEPS - 1:
-                    result["text"] = ("战棋行动未命中或已被豁免。" if state=="miss"
-                                      else "战棋行动已结算，请查看战斗记录。")
+        else:
+            if not querying:
+                _settlement_feedback(job, result, intents, receipts)
+        if _unverified_write(receipts):
+            result.pop("memory", None)
+            correction = False
+            result["continue"] = False
+            result["text"] = "暂时无法核实原操作结果，已停止后续操作。请查看记录，勿重复提交。"
         try:
             # Direct files and cached replies need the same check as MCP, on
             # the latest seat view. Reject a bad proposal without stalling play.
@@ -4608,6 +4619,70 @@ def _prepare_hint(data):
     )
 
 
+def _unverified_write(receipts):
+    """A failed replay cannot establish whether the original write committed."""
+    return any(row.get("deliveryNotice") and not row.get("ok") for row in receipts)
+
+
+def _settlement_feedback(job, result, intents, receipts):
+    """Never let pre-action text stand in for a final settlement receipt."""
+    states = []
+    for intent, row in zip(intents, receipts):
+        op = row.get("op")
+        data = intent.get("data") if isinstance(intent, dict) else None
+        if not isinstance(data, dict):
+            continue
+        change = data.get("change")
+        if op == "game.change":
+            if not isinstance(change, dict) or change.get("kind") != "core":
+                continue
+        elif op not in ("game.settle", "game.encounter_act", "game.encounter_rule"):
+            continue
+        result.pop("memory", None)
+        answer = row.get("result")
+        if not row.get("ok"):
+            if op == "game.encounter_act":
+                result["continue"] = False
+            states.append("unknown")
+            continue
+        if not isinstance(answer, dict) or answer.get("accepted") or answer.get("omitted"):
+            states.append("unknown")
+            continue
+        status = answer.get("status")
+        if answer.get("staged") or answer.get("pending") or status == "pending":
+            states.append("pending")
+        elif op in ("game.change", "game.settle"):
+            states.append("card" if status == "applied" else "unknown")
+        elif op == "game.encounter_rule" and data.get("decision") != "save":
+            states.append("handled" if status in ("resolved", "cancel") else "unknown")
+        elif status in ("resolved", "miss", "saved"):
+            states.append(status)
+        else:
+            states.append("unknown")
+    if not states:
+        return
+    failed = any(not row.get("ok") for row in receipts)
+    if not failed and ("pending" in states or "unknown" in states):
+        # Do not ask the model to replace a draft or an unverifiable receipt.
+        result["continue"] = False
+    if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
+        return
+    if failed or "unknown" in states:
+        result["text"] = "有操作未获确认，请以当前记录为准，先不要重复提交。"
+    elif "pending" in states:
+        result["text"] = "有操作已提交审核，尚未生效。请勿重复提交。"
+    elif "saved" in states:
+        result["text"] = "豁免已掷，后续效果仍需主持裁定。"
+    elif all(state == "handled" for state in states):
+        result["text"] = "主持已处理本次裁定。"
+    elif all(state == "card" for state in states):
+        result["text"] = "本次数值变更已结算，角色卡已更新。"
+    elif all(state == "miss" for state in states):
+        result["text"] = "战棋行动未命中或已被豁免。"
+    else:
+        result["text"] = "战棋行动已结算，请查看战斗记录。"
+
+
 def _map_change(intent):
     if not isinstance(intent, dict):
         return False
@@ -4640,7 +4715,9 @@ def deliver_intents(server, job, memory, result, intents):
             and result.get("continue") is not True
             and valid_reply(result.get("text"))
         )
-        if any(row.get("result",{}).get("status") in ("waiting","manual")
+        if _unverified_write(receipts):
+            receipt.update(diagnostics.local("unverified_write"))
+        elif any(row.get("result",{}).get("status") in ("waiting","manual")
                for row in receipts if isinstance(row.get("result"),dict)
                and row.get("op") in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve","game.next","game.focus")):
             receipt.update(errorCode="waiting", error="本轮尚在等待手动掷骰或主持裁定，后续操作未执行。")

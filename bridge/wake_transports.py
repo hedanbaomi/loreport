@@ -79,6 +79,8 @@ def _codex_instructions(turn, *, has_images=False, media_failure_warning=None):
                  "as a JSON string in the outer text field.\n")
     if "combatGuide" in turn["context"]:
         base += "Follow context.combatGuide for combat intents.\n"
+    if "settlementGuide" in turn["context"]:
+        base += "Use context.settlementGuide for ordinary rolls and card adjustments.\n"
     if "tacticalGuide" in turn["context"]:
         base += (
             "Follow context.tacticalGuide for actual map actions. Use authorized intents, not just narration. "
@@ -105,7 +107,7 @@ def _codex_instructions(turn, *, has_images=False, media_failure_warning=None):
     snapshot = turn["context"]["snapshot"]
     instructions = base + (
         'Optional inner "intents" [{op,data}]. Use "continue":true only to await '
-        "action_receipts before your final reply. "
+        "action_receipts before your final reply. Give brief nonempty text even on an intermediate step. "
     )
     if snapshot.get("archived") or snapshot.get("kind") == "lounge":
         return (
@@ -1289,6 +1291,39 @@ def tactical_instructions(turn):
     return guide
 
 
+def previous_rolls(context, job, snapshot):
+    if job.get("step") != 2 or job.get("channel") != "ic" or job.get("encounterRequest"):
+        return []
+    me = snapshot.get("me")
+    ids = context.get("_previous_roll_ids") or []
+    return [
+        _fields(roll, ("id", "total", "expression"))
+        for roll in snapshot.get("game", {}).get("rolls", [])
+        if roll.get("id") in ids and not roll.get("autoSettled")
+        and _roll_visible(roll, None, me=me, seat=job.get("seat"))
+    ]
+
+
+def settlement_instructions(turn):
+    job = turn["job"]
+    snapshot = turn["context"].get("snapshot", {})
+    if (job.get("channel") != "ic" or job.get("encounterRequest") or snapshot.get("archived")
+            or snapshot.get("kind") == "lounge" or not _has_perm(snapshot.get("me"), "cards")):
+        return ""
+    return (
+        "战棋动作和豁免按 encounterGuide 执行，禁止再用普通骰或手动扣值。"
+        "仅对战棋动作以外、确需普通骰的独立伤害或治疗，用 game.roll 投一次并 continue=true。"
+        "核对成功回执 result.id 和 total。"
+        + diagnostics.ROLL_SETTLEMENT
+        + ' 例如 {"op":"game.settle","data":{"card":"CARD_ID","roll":"ROLL_ID","key":"HP","direction":"damage"}}。'
+        "只在明确需要不同于原骰值的调整或无骰变更时，" + diagnostics.CARD_DELTA
+        + " 同一效果只选一种写法。等待回执，applied 表示已生效，pending 或 staged 要等审核。"
+        "如卡号或变更格式明确被拒，核对当前 cards 与 previousRolls。目标唯一且原因已修正时，"
+        "即使是最后一步也要提交修正后的失败项，桥接会按最终回执告知结果。"
+        "结果不明、需审核或目标不确定时停下核实。不要公开私密数值。"
+    )
+
+
 def combat_instructions(turn):
     snapshot = turn.get("context", {}).get("snapshot", {})
     if (turn["job"].get("channel") == "ic" and not snapshot.get("archived")
@@ -1454,6 +1489,10 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
     if not public_only:
         if guide := combat_instructions(turn):
             prompt["context"]["combatGuide"] = guide
+        if guide := settlement_instructions(turn):
+            prompt["context"]["settlementGuide"] = guide
+            if earlier := previous_rolls(context, job, snapshot):
+                prompt["context"]["previousRolls"] = earlier
         digest = story.attach(context, job, prompt["context"], prompt["job"])
         diagnostics.guide(prompt["job"], prompt["context"])
         if "action_receipts" in prompt["job"]:
@@ -2196,6 +2235,31 @@ def _codex_error(code, stdout, stderr):
     return f"Codex CLI 推理失败（退出码 {code}）。"
 
 
+def _silent_action(response):
+    """Accept only an action-only continuation, never empty final speech."""
+    from . import client
+
+    if (not isinstance(response, dict) or set(response) != {"text", "continue", "intents"}
+            or not isinstance(response["text"], str) or response["text"].strip()
+            or response["continue"] is not True):
+        return False
+    rows = response["intents"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 20:
+        return False
+    if not all(isinstance(row, dict) and set(row) == {"op", "data"}
+               and isinstance(row["data"], dict) and row["data"] for row in rows):
+        return False
+    if client._has_lookup(rows):
+        return len(rows) <= 3 and all(row["op"] in client.LOOKUPS for row in rows)
+    return all(
+        (row["op"] == "game.roll" and client.valid_reply(row["data"].get("expression")))
+        or row["op"] in ("game.settle", "game.encounter_act", "game.encounter_rule")
+        or (row["op"] == "game.change" and isinstance(row["data"].get("change"), dict)
+            and row["data"]["change"].get("kind") == "core")
+        for row in rows
+    )
+
+
 def _read_reply(stdout, result_path):
     from . import client, persona
 
@@ -2238,6 +2302,8 @@ def _read_reply(stdout, result_path):
             raise WakeTransportError(str(exc)) from exc
         response = {"text": candidate}
     if not isinstance(response.get("text"), str) or not response["text"].strip():
+        if _silent_action(response):
+            return response
         raise WakeTransportError("Codex CLI 产生了空白或无效的游戏回复。")
     return {
         k: v
@@ -2251,7 +2317,20 @@ def _read_reply(stdout, result_path):
 def _scope_reply(response, prompt):
     from . import client
 
-    preparing = prompt["job"].get("encounterRequest")
+    job = prompt["job"]
+    preparing = job.get("encounterRequest")
+    if not str(response.get("text", "")).strip():
+        snapshot = prompt["context"].get("snapshot", {})
+        if (not _silent_action(response) or preparing or job.get("channel") != "ic"
+                or snapshot.get("archived") or snapshot.get("kind") == "lounge"):
+            raise WakeTransportError("空白回复不能作为最终发言。")
+        # The exchange requires nonempty text. This stays private: there is
+        # either another model step or a receipt-derived settlement message.
+        if job.get("step", 0) >= client.MAX_STEPS - 1 and any(
+            row["op"] == "game.roll" or row["op"] in client.LOOKUPS for row in response["intents"]
+        ):
+            raise WakeTransportError("最后一步需要有效回复。")
+        response = dict(response, text="请以本次操作记录为准。")
     if preparing:
         intents = response.get("intents") or []
         if not isinstance(intents, list) or not all(isinstance(i, dict) for i in intents):

@@ -1358,7 +1358,9 @@ def _answer(
         if looks_structured or not client.valid_reply(candidate):
             raise Error("DSH 未返回有效的结构化游戏回复。") from None
         result = {"text": candidate}
-    if not isinstance(result, dict) or not client.valid_reply(result.get("text")):
+    if not isinstance(result, dict) or not (
+        client.valid_reply(result.get("text")) or transport._silent_action(result)
+    ):
         raise Error("DSH 回复为空或无效。")
     if document_material is not None:
         from . import persona

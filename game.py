@@ -1110,6 +1110,39 @@ def _enqueue_requests(g, new_requests):
         g["requests"] = [r for r in g["requests"] if r["id"] not in drop]
 
 
+def _settlement_roll(g, seat, roll_id):
+    roll = next((r for r in g.get("rolls", ()) if r["id"] == roll_id), None)
+    if not roll or not _visible_roll(roll, seat):
+        raise ValueError("骰点不存在或不可见")
+    if roll.get("autoSettled"):
+        raise ValueError("战棋动作已结算，不能重复应用骰点")
+    return roll
+
+
+def reserve_ai_settlement(room, seat, work, op, data):
+    """One application per job, die, target and resource, even across model steps.
+
+    Same-ID replays return the stored receipt before reaching here. Reservations
+    include drafts and pending approvals and roll back on transaction failure.
+    """
+    if op == "game.settle":
+        roll_id = data.get("roll")
+        resource = data.get("key", "HP")
+    elif op == "game.change":
+        change = data.get("change")
+        if not isinstance(change, dict) or change.get("kind") != "core" or "roll" not in change:
+            return
+        roll_id = _settlement_roll(room.get("game", {}), seat, change["roll"])["id"]
+        resource = change.get("key")
+    else:
+        return
+    key = archive_hash([roll_id, str(data.get("card", seat["id"])), str(resource).strip()])
+    submitted = work.setdefault("settlements", [])
+    if key in submitted:
+        raise ValueError("本次任务已提交该骰点的结算")
+    submitted.append(key)
+
+
 def _validate_change(card, change):
     if not isinstance(change, dict):
         raise ValueError("缺少变更内容")
@@ -2347,6 +2380,8 @@ def apply(room, seat, op, data, emit):
             return {"status": "pending", "pending": True, "requestId": request["id"]}
         else:
             _change(room, g, card, seat, change, emit)
+            if change["kind"] == "core":
+                return {"status": "applied"}
     elif op == "game.card_import":
         change = data.get("change")
         _validate_library_import(change)
@@ -2556,11 +2591,7 @@ def apply(room, seat, op, data, emit):
         card = _card(g, data.get("card", sid))
         if not _read_card(seat, card):
             raise PermissionError("无权结算该角色")
-        roll = next((r for r in g["rolls"] if r["id"] == data.get("roll")), None)
-        if not roll or not _visible_roll(roll, seat):
-            raise ValueError("骰点不存在或不可见")
-        if roll.get("autoSettled"):
-            raise ValueError("战棋动作已结算，不能重复应用骰点")
+        roll = _settlement_roll(g, seat, data.get("roll"))
         if roll["total"] < 0:
             raise ValueError("结算骰点不能为负数")
         amount = roll["total"] * (
