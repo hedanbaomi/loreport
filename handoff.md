@@ -2,7 +2,23 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（战棋内置素材扩充）
+## 当前交接点 · 2026-12-22（PR #34 真实 Codex 热更新验收）
+
+- **范围**　对 [PR #34](https://github.com/hedanbaomi/loreport/pull/34) 的 `f546718` 归档核对 400 个文件。仅用临时数据库、合成资料和从该版本下载的 `byoh-agent.pyz`。按用户授权使用 `gpt-6.3-astra / low`。两种规则各自使用一个独立的常驻桥接。每次换站保留原端口、数据库、桥接进程、席位和授权代次，核验座席及辅助包摘要。没有替模型补写或改写操作。
+- **D&D**　在验收目录运行 `py -3.11 -B -I -u -X utf8 live.py --model gpt-6.3-astra --codex-bin <low 启动器> --out <报告> --shots`。脚本沿用 `tests/test_portable_bridge.py` 的托管进程和 `tests/site_guide_restart.py` 的临时站点切换方法。完整复测 6 项场内任务，12 次模型调用，1 条 Codex 会话。掷骰思考期间切站，原任务继续使用旧说明，一次掷骰和一次回复。批量上限由 50 调至 2 再调至 3，实际登记批次为 3、2+2+1、3+1，共 12 个单位。两次按同一组中文名称建图，实际提交了两组不同的随机编号。玩家端 Chrome 两次验证背景、B2 棋子与先攻绑定、D3 困难地形。没有启动战斗或推进回合。
+- **CoC**　同一临时验收目录用 `coc2.py` 和上述模型参数加 `--ruleset coc` 执行。完整复测 2 项任务，3 次模型调用，公开骰点和私下建模使用不同会话。原卡攻击匹配新增来源枚举、振鸣检定、12 米、`1d6+1` 及铃能消耗 1 点。新背景、棋子和地形均正确，恰有 1 份含 2 个单位的待审草案，未发到公频、未自动批准。
+- **边界**　首次 D&D 测试在首张地图落库后等待浏览器网络空闲超时，改为检查实际资源加载。首次 CoC 测试在重启后立即提交申请时被拒。在 `33af446` 与本 PR 均用临时站点运行 `py -3.11 -B -I -X utf8 <验收目录>/offline_window.py`，首次同步前主持不在可选列表，直接提交返回 403 且没有登记申请。原租约完成同步后提交返回 200，仅产生一项申请。临时验收脚本仅用于本次实测。两个提前结束的流程共 10 次调用，加上两组完整流程共 25 次真实调用。没有向正式团发消息或更新公网及在用桥接。
+- **合并前复查**　设置 `BYOH_PREVIOUS_SOURCE` 指向 `33af446` 归档，在 `PYTHONPATH=.;tests` 运行 `py -3.11 -B -m unittest -v test_site_guides test_previous_release test_encounter_helpers test_tactical_art_context test_helper_encounter_cli`，30 通过，0 跳过。另跑 `py -3.11 -B tests/site_guide_restart.py`，1 组通过，0 跳过，包含 43 个单位整批拒绝、42 个单位正确写入。
+
+## 上一交接点 · 2026-12-22（按任务更新主持参考，独立草稿）
+
+- **范围**　基于主分支素材版 `33af446`。`site_guides.py` 从服务器实际使用的 `tactical.CATALOG` 及 `tactical.py`、`encounters.py`、`battle_rules.py` 和 `game.py` 的校验定义收集内置短编号、字段名、枚举与上限。`server.py` 只在已鉴权的领单或指定辅助建模读取中响应 `X-BYOH-Guides: 1`。协议见 [站点主持参考](docs/frontend-api.md#site-guides)。没有增加远程执行、额外轮询或数据库迁移。
+- **兼容**　`bridge/site_guide.py` 校验版本、摘要、大小及类别。`bridge/client.py` 按首步任务键固定所选说明，沿用原权限失效和回执机制。`bridge/wake_transports.py`、`bridge/turn_context.py`、`bridge/encounter_guide.py` 和 `bridge/diagnostics.py` 在本机组装提示。`loreport_cli/encounter.py` 仅首次申请参考，每步仍校验真实授权与资料。旧站点、无效或过大的参考回退到包内说明。下载包、Dockerfile 及三种 Colab 清单已同步。
+- **独立复核**　初审发现示例仍可推荐已移除素材，另有私下退回重做字段表漏掉 `previousIndex`。`tests/test_site_guides.py` 两个新用例修复前有 3 处断言失败。移除固定编号，仅在原稿存在时列出复用字段，两个用例通过。复审 9 项参考测试及重启验收通过，未发现剩余阻断。
+- **回归**　`BYOH_PREVIOUS_SOURCE` 指向 `33af446` 发布归档。将 `py -3.11 -B -m unittest discover -s tests -v` 用 `-k` 按模块及 CLI 测试类分八组。初版 1,165 项中 1,157 通过，修复后 1,167 项中 1,159 通过，两次各 8 项因 Windows 特性、Linux 沙箱或 QQ 环境跳过。按测试 ID 核对无遗漏或重复。修复后在 `PYTHONPATH=.;tests` 运行 `py -3.11 -B -m unittest -v test_site_guides test_encounter_guide test_encounter_revisions test_tactical_art_context test_tactical test_wake_transports test_turn_context test_helper_encounter_cli test_encounter_helpers test_ai_diagnostics`，133 通过。文档同步后运行 `test_agent_download test_tactical test_site_guides test_helper_encounter_cli test_encounter_helpers`，56 通过。三种 Colab 包分别 61、62、63 项，和收包定义一致。改动 Python 文件的 Ruff 和 `git diff --check` 通过。
+- **临时站点**　实际下载两份新包，隔离导入后座席侧 22 项、辅助侧 21 项通过。另验证新版桥接连旧站点和旧版桥接连新版站点。`py -3.11 -B tests/site_guide_restart.py` 通过，使用临时数据库、同一端口和同一桥接，掷骰后重启临时服务并改动内置清单与先攻批量上限。两份下载包摘要均不变。旧任务只投一次，新任务用新图成功建图，43 个单位被整批拒绝，42 个提交成功。另有写入后模拟 502 的同号重试、跨任务切换、共享 QQ 投影排除、撤权和辅助指派测试。未调用真实跑团模型。本次按要求只提交草稿待审，未将该机制发布到公网。
+
+## 上一交接点 · 2026-12-22（战棋内置素材扩充）
 
 - **内容**　保留原有素材，`web/v3/media/tactical/` 增加 22 个角色造型、12 种地形、8 张优先展示的背景及圣堂、车站两个示例。`tactical.py` 与浏览器使用 `web/v3/media/tactical-art.json`。`docs/tactical-map.schema.json`、两个建图入口、Colab 打包和 `bridge/encounter_guide.py`、`bridge/wake_transports.py` 的素材提示已同步。本次不改桥接协议。地形图例仍按 `kind` 判定，换图本身不触发伤害或状态。
 - **本地验证**　设置 `PYTHONPATH=.;tests` 后运行 `py -3.11 -B -m unittest -v test_tactical test_tactical_assets test_tactical_art_context test_encounter_guide test_monster_art test_character_portraits test_encounters test_wake_transports test_turn_context test_agent_download test_helper_client`，113 项通过，0 跳过。最初新目录挤占小预算任务的角色卡上下文，现于卡片和参战名单之后按余量添加。运行 `py -3.11 -B tests/pack_colab.py --open-table --output <新ZIP>`，同步修正 `tests/colab_acceptance.ipynb` 的收包清单。以 `pack_colab.pack` 分别生成普通、战役和开放团包，逐项核对两处接收清单、两份索引及 ZIP 完整性，3 组通过（59、60、61 个文件）。改动 Python 文件的 `py -3.11 -m ruff check` 和 `git diff --check` 通过。

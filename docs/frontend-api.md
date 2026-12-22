@@ -308,6 +308,29 @@ Codex 和独立 DSH 的复制文字要求首次配对、新增监听或主动配
 
 前端把当前站点的绝对 `/agent/setup.md` 地址与一次性配对码组成可复制的文字。配对码放在独立文本中，仅供目标 Agent 使用。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
 
+<a id="site-guides"></a>
+### 站点主持参考 v1
+
+`GET /api/bridge/state` 和 `GET /api/helper/read` 可带请求头 `X-BYOH-Guides: 1`。不支持、未请求或无适用任务时不返回附加字段。沿用现有鉴权、限流和任务投影，不加轮询、长轮询唤醒、回合、房间事件或权限。按当前站点进程加载的内置元数据生成，随服务端版本发布。
+
+| 入口 | 返回位置 | 范围 |
+| --- | --- | --- |
+| 座席桥接 | 顶层 `siteGuides[job.id]` | 未封存且未冻结的战役、有权限的 AI 主持或副主持、当前场内任务。纯交接、清理旧模板和已完成的私下准备不下发。建模申请只带草案说明。 |
+| 辅助客户端 | 本人 `views[].siteGuide` | 仅限具有建模授权、能看到本人名下指派给这个助手的申请的真人主持或副主持。只提供草案说明。默认 `read` 命令不索取。 |
+
+每份参考含 `version=1`、`revision` 和 `data`。`revision` 是 `data` 按键排序、无多余空格、保留 Unicode 的 UTF-8 JSON 的 SHA-256 前 16 个小写十六进制字符，只用于识别版本。`data` 最多 16 KiB。`data.commands` 是以下已知操作的非空子集。
+
+| 操作 | 所需席位能力 | 内容 |
+| --- | --- | --- |
+| `scene.tactical` | 地图 | `fields`、`tokens` 两组字段名，`maxTokens` 和 `maxLegend` 数量上限 |
+| `game.encounter_prepare` | 地图、战斗、角色卡 | `fields`、`map`、`units` 字段名，`maxUnits`、`maxLegend` 和 `actions` 的 `fields`、`options`、`maxActions`。仅在私下退回重做时，桥接根据原稿补充 `previousIndex`。 |
+| `game.unit_batch` | 战斗 | `maxUnits`，主持正在裁定战斗输入时不下发此操作 |
+| `game.settle` | 角色卡 | `directions`，普通骰结算方向 |
+
+建图或建模参考同时带 `data.art`，只来自[站点内置清单](#战役战棋素材)，分类为 `background`、`token`、`terrain`。不携带图片、网址、私有上传、角色卡或模组内容。本团 `tacticalAssets` 仍单独授权。模型只收到本机按权限整理的说明。共享 QQ 和非场内频道不获得这份参考。
+
+桥接对版本、操作、结构、限额、标识符和摘要做校验。任一不支持时整份退回本机说明。任务首次领取时固定选用的版本，原任务的多步查询、私下修正及同号重试不因站点更新而改变。权限、资料或任务本身变更时沿用原有失效规则。当前站点始终重新校验实际写入。新增执行逻辑或未知操作须升级客户端。
+
 <a id="library"></a>
 ### 战役资料库
 

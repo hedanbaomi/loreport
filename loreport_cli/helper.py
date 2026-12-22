@@ -82,7 +82,7 @@ class _RequestError(CLIError):
         self.diagnostic = diagnostic
 
 
-def _request(origin, endpoint, payload=None, token=None):
+def _request(origin, endpoint, payload=None, token=None, *, guides=False):
     url = urlsplit(origin)
     connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     client = connection(url.hostname, url.port, timeout=20)
@@ -92,6 +92,10 @@ def _request(origin, endpoint, payload=None, token=None):
     }
     if token:
         headers["Authorization"] = "Bearer " + token
+        if endpoint == "read" and guides:
+            from bridge import site_guide
+
+            headers[site_guide.HEADER] = str(site_guide.VERSION)
     body = None
     if payload is not None:
         headers.update({"Origin": origin, "Content-Type": "application/json"})
@@ -298,8 +302,14 @@ def main(argv=None):
             if args.command == "encounter":
                 from . import encounter
 
+                first_read = True
+
                 def api(endpoint, payload=None):
+                    nonlocal first_read
                     try:
+                        if first_read and endpoint == "read":
+                            first_read = False
+                            return _request(origin, endpoint, payload, token, guides=True)
                         return _request(origin, endpoint, payload, token)
                     except _RequestError as exc:
                         if endpoint == "action" and payload.get("op") == "game.encounter_prepare":

@@ -35,7 +35,7 @@ from pathlib import Path
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bridge import diagnostics
+from bridge import diagnostics, site_guide
 
 MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
@@ -2127,6 +2127,8 @@ def request_data(
         host = parts.hostname
         if token and parts.path.endswith(("/api/bridge/state", "/api/bridge/events")):
             headers["X-BYOH-Media"] = "1"
+            if parts.path.endswith("/api/bridge/state"):
+                headers[site_guide.HEADER] = str(site_guide.VERSION)
         if scheme not in ("http", "https") or not host:
             raise ValueError("invalid URL")
         port = parts.port or (443 if scheme == "https" else 80)
@@ -2684,7 +2686,20 @@ def job_scope(view, job):
     )
 
 
-def scoped_turn(memory, view, job):
+def _reference_path(memory, job):
+    return memory.root / "jobs" / (turn_key(dict(job, step=0)) + ".guide.json")
+
+
+def _reference(memory, job):
+    if job.get("channel") == "ic":
+        try:
+            return site_guide.accept(load_json(_reference_path(memory, job), limit=64 * 1024))
+        except (BridgeError, OSError, ValueError, RecursionError):
+            # This optional sidecar is never used as authority or as a receipt.
+            return None
+
+
+def scoped_turn(memory, view, job, references=None):
     root = memory.root / "jobs"
     path = root / (turn_key(dict(job, step=0)) + ".scope.json")
     expected = job_scope(view, job)
@@ -2693,11 +2708,17 @@ def scoped_turn(memory, view, job):
         discard_turn(memory, job)
         return None
     if previous is None:
+        # Pin once before starting. A revision change is NOT a reason to abandon
+        # pending work, invalidate receipts or change any idempotency key.
+        if job.get("channel") == "ic" and isinstance(references, dict):
+            if wire := site_guide.accept(references.get(job["id"])):
+                atomic_json(_reference_path(memory, job), wire)
         atomic_json(path, expected)
     return active_turn(memory, job)
 
 
 def discard_turn(memory, job):
+    remove_file(_reference_path(memory, job))
     for step in range(_turn_slots(job)):
         memory.terminal_turns.pop(turn_key(dict(job, step=step)), None)
         remove_file(turn_cache(memory, dict(job, step=step)))
@@ -2715,7 +2736,7 @@ def prune_job_cache(memory, jobs):
         key = cached.name.split(".", 1)[0]
         if (
             key not in keep
-            and cached.name in (key + ".json", key + ".scope.json")
+            and cached.name in (key + ".json", key + ".scope.json", key + ".guide.json")
             and len(key) == 64
             and all(c in "0123456789abcdef" for c in key)
         ):
@@ -3975,7 +3996,7 @@ def process_once(
         turn
         for job in jobs
         if not memory.completed("job:" + str(job["id"]))
-        if (turn := scoped_turn(memory, view, job)) is not None
+        if (turn := scoped_turn(memory, view, job, state.get("siteGuides"))) is not None
     ]
     if isinstance(adapter, FileAdapter):
         adapter.access_revision = synced_access
@@ -4125,6 +4146,8 @@ def process_once(
                     from bridge import story
 
                     ctx = memory.context()
+                    if reference := _reference(memory, job):
+                        ctx["_siteGuide"] = reference
                     if not isinstance(adapter, FileAdapter):
                         if material := story.prepare(memory._load_snapshot(), job):
                             ctx["_story"] = material
@@ -4585,17 +4608,20 @@ def _review_complete(receipt):
 _PREPARE_INVALID = "战斗模板未通过校验。"
 
 
-def _prepare_hint(data):
+def _prepare_hint(data, draft=None):
     """Return bounded local diagnostics, never server text or untrusted field values."""
     units = data.get("units")
     hints = {}
-    for i, unit in enumerate(units[:32] if isinstance(units, list) else []):
+    max_units = draft["maxUnits"] if draft else 32
+    max_actions = draft["actions"]["maxActions"] if draft else 80
+    options = draft["actions"]["options"] if draft else None
+    for i, unit in enumerate(units[:max_units] if isinstance(units, list) else []):
         actions = unit.get("actions") if isinstance(unit, dict) else None
-        for j, action in enumerate(actions[:80] if isinstance(actions, list) else []):
+        for j, action in enumerate(actions[:max_actions] if isinstance(actions, list) else []):
             if not isinstance(action, dict):
                 continue
             path = f"units[{i}].actions[{j}]"
-            if option := diagnostics.action_option_hint(action):
+            if option := diagnostics.action_option_hint(action, options):
                 hints.setdefault("option", path + " " + option)
             formula = action.get("formula")
             if "formula" in action and (not isinstance(formula, str) or not formula.strip()):
@@ -4826,10 +4852,16 @@ def deliver_intents(server, job, memory, result, intents):
                         _save_turn(memory, job, result)
                     raise
                 receipt.update(exc.diagnostic(op))
-                print("intent rejected by server: " + receipt["error"], file=sys.stderr)
                 if exc.status == 400 and op == "game.encounter_prepare":
                     result["_bridge_prepare_invalid"] = True
-                    receipt["error"] += " " + _prepare_hint(data)
+                    wire = _reference(memory, job)
+                    draft = wire["data"]["commands"].get(site_guide.DRAFT) if wire else None
+                    field = receipt["errorCode"].removeprefix("action_")
+                    if draft and receipt["errorCode"].startswith("action_") and field in diagnostics.FALLBACK_OPTIONS:
+                        advice = diagnostics.option_advice(field, draft["actions"]["options"])
+                        receipt["error"] = "HTTP 400 · " + advice
+                    receipt["error"] += " " + _prepare_hint(data, draft)
+                print("intent rejected by server: " + receipt["error"], file=sys.stderr)
                 if exc.status == 400 and _map_change(intent):
                     if op == "scene.tactical":
                         receipt["error"] += (

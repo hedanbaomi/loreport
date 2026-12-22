@@ -15,6 +15,7 @@ _TEXT = {
     "notes": 600,
     "dcKey": 80,
 }
+MAX_ACTIONS = 80
 _OPTIONS = {
     "kind": ("damage", "heal", "control", "buff", "debuff", "cover", "zone", "check"),
     "check": ("dnd", "coc", "none", "manual", "save"),
@@ -28,6 +29,15 @@ _FIELDS = (
     | set(_OPTIONS)
     | {"manual", "cost", "range", "bonus", "area", "effect", "dc"}
 )
+
+
+def action_reference():
+    """Expose data from the same definitions that validate a submitted action."""
+    return {
+        "fields": sorted(_FIELDS),
+        "options": {key: list(choices) for key, choices in _OPTIONS.items()},
+        "maxActions": MAX_ACTIONS,
+    }
 
 
 def _extra(value):
@@ -107,8 +117,8 @@ def _critical(formula):
 
 
 def normalize_actions(actions, ruleset):
-    if not isinstance(actions, list) or len(actions) > 80:
-        raise ValueError("战棋动作必须是最多 80 项的数组")
+    if not isinstance(actions, list) or len(actions) > MAX_ACTIONS:
+        raise ValueError(f"战棋动作必须是最多 {MAX_ACTIONS} 项的数组")
     result = []
     for raw in actions:
         if (

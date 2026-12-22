@@ -457,11 +457,12 @@ def _project_event_fields(item, delivery_map=None, *, include_media_paths=False)
 
 def project(turn, args, *, local_documents=False, include_media_paths=True):
     """Return a fresh view; never mutate the authority used by next_wake or reply."""
-    from . import encounter_guide, player_cards
+    from . import encounter_guide, player_cards, site_guide
 
     history, detail = options(args)
     if "job" not in turn:
         return turn
+    reference = site_guide.for_turn(turn)
     if turn["job"].get("encounterRequest"):
         import json
 
@@ -584,7 +585,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
         view["events"] = list(reversed(recent))
     compact = {"snapshot": view} if "snapshot" in context else {}
     if turn["job"].get("combatHost") != "advance" or turn["job"].get("rulingRequests"):
-        compact.update(encounter_guide.build(snapshot, turn["job"]))
+        compact.update(encounter_guide.build(snapshot, turn["job"], reference=reference))
     if player:
         if previous := player_cards.previous(context, turn["job"]):
             compact["previousPlayerReceipts"] = previous
@@ -613,13 +614,13 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     result.update(job=job, context=compact)
     if "hostBatch" in job:
         compact["hostGuide"] = wake.HOST_GUIDE
-    if guide := wake.combat_instructions(result):
+    if guide := wake.combat_instructions(result, reference=reference):
         compact["combatGuide"] = guide
-    if guide := wake.settlement_instructions(result):
+    if guide := wake.settlement_instructions(result, reference=reference):
         compact["settlementGuide"] = guide
         if earlier := wake.previous_rolls(context, job, snapshot):
             compact["previousRolls"] = earlier
-    if guide := wake.tactical_instructions(result):
+    if guide := wake.tactical_instructions(result, reference=reference):
         compact["tacticalGuide"] = guide
         if assets := wake._tactical_assets(snapshot):
             view["tacticalAssets"] = assets

@@ -6,7 +6,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from bridge import wake_transports as wake
+import site_guides
+from bridge import site_guide, wake_transports as wake
 from loreport_cli import helper
 
 
@@ -63,6 +64,7 @@ class LocalDraft(unittest.TestCase):
         )
         self.version = "v1"
         self.actions = []
+        self.guide_requests = []
         self.enterContext(
             patch.object(helper, "_credential", return_value=("https://unused.invalid", "EXCLUDED BEARER"))
         )
@@ -70,9 +72,10 @@ class LocalDraft(unittest.TestCase):
         self.check = self.enterContext(patch.object(wake, "preflight", side_effect=lambda config: config))
         self.model = self.enterContext(patch.object(wake, "dispatch"))
 
-    def api(self, origin, endpoint, payload, token):
+    def api(self, origin, endpoint, payload, token, *, guides=False):
         self.assertEqual(token, "EXCLUDED BEARER")
         if endpoint == "read":
+            self.guide_requests.append(guides)
             return deepcopy(self.payload)
         self.assertEqual(endpoint, "action")
         if payload["op"] == "library.query":
@@ -116,6 +119,32 @@ class LocalDraft(unittest.TestCase):
             self.assertNotIn("EXCLUDED", str(prompt))
         self.assertEqual(prompt["context"]["previousPlayerReceipts"][0]["result"]["text"], "PRIVATE CARD")
         self.assertEqual(prompt["job"]["action_receipts"][0]["result"]["text"], "PRIVATE FILE")
+
+    def test_site_reference_pinned_without_skipping_authorization_reads(self):
+        data = deepcopy(site_guides.reference({site_guide.DRAFT})["data"])
+        data["art"]["token"]["mage-dusk"] = "暮光法师"
+        self.view["siteGuide"] = site_guide.pack(data)
+        prompts = []
+
+        def draft(_config, turn):
+            prompts.append(json.loads(wake._prompt(turn))["context"])
+            if len(prompts) == 1:
+                del self.view["siteGuide"]
+                return answer({"op": "card.query", "data": {
+                    "op": "read", "card": "card", "section": "刀法"
+                }}, lookup=True)
+            return self.final
+
+        self.model.side_effect = draft
+        self.assertEqual(self.invoke()["status"], "pending")
+        self.assertEqual(self.guide_requests, [True, False, False, False, False])
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(len(self.actions), 1)
+        for prompt in prompts:
+            self.assertIn("mage-dusk", prompt["encounterGuide"])
+            self.assertNotIn("_siteGuide", str(prompt))
+            self.assertNotIn("EXCLUDED", str(prompt))
+            self.assertNotIn("tacticalGuide", prompt)
 
     def test_missing_or_multiple_requests_require_selection(self):
         requests = self.view["game"]["encounters"]["requests"]

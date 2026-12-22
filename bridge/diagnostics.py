@@ -424,8 +424,8 @@ _RULES = {
 }
 
 # The server names these fields, but their actual values may be private.
-# Check their permitted values against battle_rules in the server-side tests.
-_ACTION_OPTIONS = {
+# Older sites without a play reference use this frozen vocabulary.
+FALLBACK_OPTIONS = {
     "kind": ("damage", "heal", "control", "buff", "debuff", "cover", "zone", "check"),
     "check": ("dnd", "coc", "none", "manual", "save"),
     "onSave": ("half", "negate"),
@@ -442,7 +442,7 @@ _ACTION_TEXT = {
     "notes": 600,
     "dcKey": 80,
 }
-for _key, _options in _ACTION_OPTIONS.items():
+for _key, _options in FALLBACK_OPTIONS.items():
     _RULES["action_" + _key] = (
         f"动作字段 {_key} 无效。请从 {'、'.join(_options)} 中选择。",
         f"动作字段 {_key} 无效",
@@ -555,11 +555,18 @@ def review_reason(code):
     return _RULES[code][0] if any(code == key for _, key in _REVIEW) else None
 
 
-def action_option_hint(action):
+def option_advice(key, options):
+    """Keep receipt language local even when the site has newer enum values."""
+    if options and tuple(options[key]) != FALLBACK_OPTIONS[key]:
+        return f"动作字段 {key} 无效。请按本次 encounterGuide 的可选值修正。"
+    return _RULES["action_" + key][0]
+
+
+def action_option_hint(action, options=None):
     """Only name known enum fields, even when an invalid value is not a string."""
-    for key, values in _ACTION_OPTIONS.items():
-        if key in action and action[key] not in values:
-            return _RULES["action_" + key][0]
+    for key in FALLBACK_OPTIONS:
+        if key in action and action[key] not in (options or FALLBACK_OPTIONS)[key]:
+            return option_advice(key, options)
     return None
 
 
