@@ -229,7 +229,7 @@ def helper_download():
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
         # The opt-in local drafting command reuses the same isolated model
         # transport as a seat. The helper still has only its scoped credential.
-        for module in ("__init__", "client", "media", "wake_transports", "player_cards",
+        for module in ("__init__", "client", "diagnostics", "media", "wake_transports", "player_cards",
                        "encounter_guide", "story", "story_digest", "turn_context", "persona", "persona_files"):
             path = f"bridge/{module}.py"
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
@@ -251,6 +251,7 @@ def agent_download():
         "bridge/wake.py",
         "bridge/wake_transports.py",
         "bridge/turn_context.py",
+        "bridge/diagnostics.py",
         "bridge/encounter_guide.py",
         "bridge/player_cards.py",
         "bridge/story.py",

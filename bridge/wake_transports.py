@@ -20,6 +20,8 @@ from ctypes import wintypes
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import diagnostics
+
 
 class WakeTransportError(RuntimeError):
     """A wake failed with a message safe for local status display."""
@@ -356,7 +358,7 @@ def _webhook(url, turn, cancel):
         if not finished:
             raise WakeTransportError("无法连接本机唤醒 Webhook。")
         if not 200 <= finished[0] < 300:
-            raise WakeTransportError(f"本机唤醒 Webhook 返回 HTTP {finished[0]}。")
+            raise WakeTransportError("本机唤醒 Webhook 返回 " + diagnostics.endpoint(finished[0], webhook=True))
     finally:
         sock = connection.sock
         if not done.is_set() and sock is not None:
@@ -538,7 +540,7 @@ def _library_receipts(receipts, snapshot, library):
             continue
         safe = _fields(row, ("index", "op", "ok"))
         if row.get("ok") is False:
-            safe["error"] = "library query rejected"
+            safe.update(diagnostics.lookup_error(row))
         elif row.get("ok") is True and _library_result(row.get("result"), snapshot, library):
             safe["result"] = row["result"]
         else:
@@ -1109,11 +1111,16 @@ def _public_receipts(
     }
     result = []
     for receipt in receipts:
-        if not isinstance(receipt, dict) or not _game_intent(receipt.get("op")):
+        if not isinstance(receipt, dict):
+            continue
+        private_error = not public_only and receipt.get("ok") is False and receipt.get("op") == "chat.send"
+        if not private_error and not _game_intent(receipt.get("op")):
             continue
         safe = _fields(
             receipt,
-            ("index", "op", "ok") if public_only else ("index", "op", "ok", "error"),
+            ("index", "op", "ok") if public_only else (
+                "index", "op", "ok", "error", "httpStatus", "errorCode", "deliveryNotice"
+            ),
         )
         answer = receipt.get("result")
         if isinstance(answer, dict):
@@ -1433,6 +1440,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
                     **_fields(layout, ("id", "name", "scale", "unit", "fog")),
                     **_fields(layout["tactical"], ("rows", "legend", "diagonal", "theme")),
                 })
+        diagnostics.guide(prompt["job"], prompt["context"])
         payload = encounter_guide.build(snapshot, job, budget=PROMPT_BUDGET - len(_encode(prompt)) - 512)
         if not payload.get("encounter", {}).get("request"):
             raise WakeTransportError("本次战斗模板申请不可用，请核对当前席位及所选卡片。")
@@ -1448,6 +1456,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
         if guide := combat_instructions(turn):
             prompt["context"]["combatGuide"] = guide
         digest = story.attach(context, job, prompt["context"], prompt["job"])
+        diagnostics.guide(prompt["job"], prompt["context"])
         if "action_receipts" in prompt["job"]:
             prompt["job"]["action_receipts"].sort(key=_receipt_index)
     if public_only and "hostBatch" in clean_job:
@@ -2172,19 +2181,17 @@ def preflight(config):
 
 def _codex_error(code, stdout, stderr):
     diagnostic = (stdout + b"\n" + stderr).lower()
-    if any(
-        term in diagnostic
-        for term in (b"401", b"unauthorized", b"not logged in", b"log in")
-    ):
+    if any(term in diagnostic for term in (b"context_length_exceeded", b"maximum context length", b"too many tokens")):
+        return "Codex 输入超过模型上下文限制，请缩减本轮内容。"
+    if any(term in diagnostic for term in (b"model_not_found", b"model is not supported")):
+        return "当前 Codex 账号无法使用所配置的模型，请核对模型名称与权限。"
+    status = diagnostics.upstream_status(diagnostic.decode("utf-8", errors="ignore"))
+    if status is not None:
+        return "Codex 推理服务返回 " + diagnostics.endpoint(status)
+    if any(term in diagnostic for term in (b"unauthorized", b"not logged in", b"log in")):
         return "Codex CLI 登录已失效，请在本机重新登录。"
-    if any(
-        term in diagnostic for term in (b"429", b"rate limit", b"usage limit", b"quota")
-    ):
+    if any(term in diagnostic for term in (b"rate limit", b"usage limit", b"quota")):
         return "Codex 已达到使用额度或速率限制。"
-    if any(
-        term in diagnostic for term in (b"model_not_found", b"model is not supported")
-    ):
-        return "当前 Codex 账号无法使用所配置的模型。"
     if any(term in diagnostic for term in (b"connect", b"disconnect", b"timeout")):
         return "Codex CLI 无法连接推理服务。"
     return f"Codex CLI 推理失败（退出码 {code}）。"

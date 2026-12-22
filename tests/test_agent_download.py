@@ -84,6 +84,7 @@ class AgentDownloadTest(unittest.TestCase):
                         "bridge/wake.py",
                         "bridge/wake_transports.py",
                         "bridge/turn_context.py",
+                        "bridge/diagnostics.py",
                         "bridge/encounter_guide.py",
                         "bridge/player_cards.py",
                         "bridge/story.py",

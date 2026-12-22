@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import os
@@ -65,6 +66,39 @@ class HelperClientTests(unittest.TestCase):
         self.response.status = 200
         self.response.read.return_value = b'{"name":"private_token"}'
         self.invoke("read", expected=1)
+
+    def test_helper_diagnostics_do_not_echo_server_errors(self):
+        for status, message, code, hint in [
+            (400, "骰式格式应为 2d6+3 或 1d20-1", "roll_expression", "expression"),
+            (403, "当前身份无权执行此操作", "helper_scope", "roll"),
+            (404, "private_token", "unavailable", "不可见"),
+            (409, "private_token", "state_changed", "版本"),
+            (429, "private_token", "rate_limited", "频繁"),
+            (502, "private_token", "bad_gateway", "未确认"),
+        ]:
+            with self.subTest(status=status):
+                self.response.status = status
+                self.response.headers = http.client.HTTPMessage()
+                self.response.headers["Content-Type"] = "application/json"
+                self.response.read.return_value = json.dumps(
+                    dict(error=message, trace="private_token")
+                ).encode()
+                result = self.invoke("roll", "1d20", "--action-id", "stable", expected=1)
+                self.assertEqual(result["httpStatus"], status)
+                self.assertEqual(result["errorCode"], code)
+                self.assertEqual(result["actionId"], "stable")
+                self.assertIn(hint, result["error"])
+                if status == 502:
+                    self.assertIn("--action-id", result["retry"])
+
+    def test_network_advice_distinguishes_reads_and_writes(self):
+        self.client.request.side_effect = TimeoutError("private_token")
+        read = self.invoke("read", expected=1)
+        self.assertEqual(read["errorCode"], "timeout")
+        self.assertNotIn("原回执", read["error"])
+        write = self.invoke("say", "确认", "--action-id", "stable", expected=1)
+        self.assertIn("原回执", write["error"])
+        self.assertEqual(write["actionId"], "stable")
 
     def test_actions(self):
         for args, op, data in [

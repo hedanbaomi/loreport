@@ -145,6 +145,7 @@ def cited_ids(digest, receipts=(), *, bound=None):
 
 def attach(context, job, compact, clean_job):
     """Gate both the digest and prior lookup receipts on the exact live seat and job."""
+    from . import diagnostics
     from .wake_transports import _game_material
 
     bound = scope(context.get("snapshot", {}), job)
@@ -155,7 +156,7 @@ def attach(context, job, compact, clean_job):
     for row in job.get("action_receipts", []):
         if row.get("op") != "story.query":
             continue
-        item = dict(index=row.get("index"), op="story.query", ok=False, error="story query rejected")
+        item = dict(index=row.get("index"), op="story.query", ok=False, **diagnostics.lookup_error(row))
         answer = row.get("result")
         if (row.get("ok") is True and isinstance(answer, dict)
                 and all(answer.get(k) == v for k, v in bound.items())

@@ -28,6 +28,7 @@
 | `bridge/media.py` | 标准库实现的聊天图片下载、校验、按回合选择、缓存清理和回查。服务端镜像和下载包均需包含本文件。 |
 | `character_library.py` | 真人账号的个人卡库、文本解析、版本及带入预检。前端使用 `web/character-vault.js` 和 `web/character-vault-ui.js`，战役副本和审核由 `game.py` 处理。 |
 | `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`/`delete`/`transfer-room`）与 `/api/admin/*` 后台接口 |
+| `bridge/diagnostics.py` | 座席桥接和辅助 Agent 共用的诊断词表。对拒绝原因只输出本地固定文案，不转发响应原文。未知提交结果保留原操作 ID。 |
 | `bridge/` | 纯标准库本机桥接。`client.py` 管理 HTTP/1.1 Keep-Alive 双连接池、可中断长轮询、文件交换、推理心跳和回执，`portable.py` 管理跨房授权、IPC 与单进程合并唤醒宿主（`LocalExchange` / `WakeHost`），`agent_setup.py` 负责本机检测、目录定位、预检与配对，`wake.py` / `wake_transports.py` 处理事件驱动点名与 Webhook/Codex，`dsh.py` 负责独立 DSH ACP，`deepseek_qq.py` / `qq_install.py` 仅用于主动选择的 QQ 共享会话。 |
 | `bridge/device.py`、`vault.py`、`login.py` | 大厅设备管理与上报、受限凭据存储、用户显式启用的登录恢复。管理 IPC 独立于模型接单工具。 |
 | `integrations/` | `mcp_stdio.py`（MCP stdio 适配）与 `deepseek_qq/`（DeepSeek QQ Bridge Node.js 宿主与测试） |
@@ -104,6 +105,12 @@
 收到辅助 Agent 授权时，只按接入文字运行 `loreport-helper.pyz`，不登录人类会话。专项回归用 `py -3.11 -B -m unittest discover -s tests -p "test_helper*.py"` 和 `py -3.11 -B tests/helpers_browser.py`。
 
 使用完整人类会话时，首先运行 `python -m loreport_cli auth status --json` 和 `ops --json`。房间选择可用 `--room ID`，写操作发生传输错误时用同一 `--action-id` 和原始参数重试。私密控制等待对应的请求回执。人类完整历史来自房间快照，桥接的 bearer、事件页游标和交换目录仅供席位桥接使用。[CLI 手册](docs/cli.md)
+
+## AI 错误回执
+
+- HTTP 校验失败用明确的操作上下文和固定词表生成私下诊断。仅从应用操作响应有界读取小型 JSON。网关、身份接口、本机模型和 Webhook 的原始响应不得转给模型、聊天或记忆。新业务错误需要补充对应词条与测试。
+- `job.action_receipts` 中的 `httpStatus`、`errorCode`、`error` 和 `deliveryNotice` 只供受权回合判断。共享频道只保留动作编号、名称和是否成功等原有公开字段。超时或网关错误不算明确拒绝，不得重新生成可能已结算的动作。沿用相同操作 ID 和参数核对原回执。
+- 离线回归使用 `py -3.11 -B -m unittest discover -s tests -p test_ai_diagnostics.py -v` 和上方辅助 Agent 用例。检查真实临时站点的错误分类、旧版返回、冷启动、作用域和在提交后丢失响应时只结算一次。
 
 ## 开发、测试与验收命令
 

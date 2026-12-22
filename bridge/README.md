@@ -108,6 +108,23 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 
 战斗中 `job.combatHost=ruling` 只裁定本组。带 `combatRoll:true` 的输入是公开系统骰点，沿用实际结果。缺少骰点时提示玩家补投。禁止代替玩家结束回合。玩家自行结束时，`referee` 随最后一批输入交接，`advance` 表示独立交接。按 `context.combatGuide` 和当前状态处理未决事项，已结算的部分无需重复裁定。独立交接以 `event.through` 截断新发言和骰点。交接只能推进一次，若 `game.next` 被拒绝，桥接不发布预写的成功文案或保存对应记忆。
 
+### 处理失败回执
+
+座席桥接和辅助客户端只用本地词表生成诊断。原始错误页、未知字段名、正文、身份信息和模型日志不会作为错误原因传给模型。模板可提示受影响的动作位置，如 `units[1].actions[2]`。桥接只从应用操作接口读取最多 4 KiB 的错误 JSON，未识别的返回按操作和状态提供建议。
+
+私下的 `job.action_receipts` 继续使用 `index`、`op`、`ok`。失败时读取 `error` 和可选的 `errorCode`、`httpStatus`。本地校验失败没有 HTTP 状态。按序核对整批，勿重发已经成功或已放入草稿的操作。普通回合需要核对结果再发言时使用 `continue:true`。诊断本身不增加模型轮数。共享 QQ 会话不附带私下诊断。
+
+|情形|示例编号|下一步|
+|---|---|---|
+|模板已有骰式却又指定固定伤害|`damage_conflict`|保留原请求，省略 `damage`。确定先前未结算后再修正。|
+|试图处理下一批玩家输入|`not_in_batch`|仅处理当前 `rulingRequests`。|
+|主持要推进但仍有待办|`rulings_pending`|查看 `active.pending` 与已投结果，等待真人完成必要的手投。|
+|目标不可见或未找到|`unavailable`|重新查看本战役当前授权列表，不猜测目标是否存在。|
+|资料库已更新|`library_changed`|刷新目录，使用新版本重新查询。|
+|助手代操作未获准|`helper_scope`|核对所属战役、本人权限和助手获准的操作。|
+
+网关错误、限流和断线都可能导致提交结果不明确。桥接只在授权和任务仍有效时，用原参数、同一操作 ID 重取回执，不能把未确认的指令当成拒绝或成功。恢复后的 `deliveryNotice` 告知曾经中断，请以当前回执为准。辅助 CLI 返回的 `actionId` 供本人核对。仅重试原操作时使用原参数和 `--action-id`，不要重新生成或换号。模型服务或本机 Webhook 故障会注明来源，先检查对应端点。
+
 ### 主持建立战斗顺序
 
 有战斗权限的主持在进行中战役的场内任务可参考 `context.combatGuide`。先核对 `game.initiative` 和已成功的骰点，按需使用 `game.collect` 收集玩家先攻。通过 `game.unit_batch` 的 `units` 补全名单，每项使用 `score`，玩家绑定实际 `seat` 与 `card`，已有单位带原 `id`。确认名单生效后以 `game.mode {"mode":"combat"}` 进入战斗，再用一次 `game.next {}` 开始首个回合。桥接会对不存在的 `game.combat.start` 返回纠正提示。各动作独立回执，部分失败时只修正失败项，不重复成功的骰点。草稿待批时不可提前宣布生效。

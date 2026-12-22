@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
+from bridge import diagnostics
 from . import transport as private
 from .errors import CLIError
 
@@ -75,6 +76,12 @@ def _credential(name, new=None):
         return origin, token
 
 
+class _RequestError(CLIError):
+    def __init__(self, diagnostic):
+        super().__init__(diagnostic["error"])
+        self.diagnostic = diagnostic
+
+
 def _request(origin, endpoint, payload=None, token=None):
     url = urlsplit(origin)
     connection = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
@@ -89,11 +96,16 @@ def _request(origin, endpoint, payload=None, token=None):
     if payload is not None:
         headers.update({"Origin": origin, "Content-Type": "application/json"})
         body = json.dumps(payload, allow_nan=False).encode()
+    op = payload.get("op") if endpoint == "action" and isinstance(payload, dict) else None
+    writing = endpoint == "action" and op != "library.query"
     try:
         client.request("POST" if body else "GET", "/api/helper/" + endpoint, body, headers)
         with client.getresponse() as response:
             if response.status != 200:
-                raise CLIError(f"助手请求失败（HTTP {response.status}）")
+                code = diagnostics.read_code(response, response.status) if endpoint == "action" else None
+                raise _RequestError(diagnostics.describe(
+                    response.status, code, op=op, helper=True, writing=writing, pairing=endpoint == "pair"
+                ))
             raw = response.read(private.RESPONSE_LIMIT + 1)
             if len(raw) > private.RESPONSE_LIMIT:
                 raise CLIError("响应过大")
@@ -112,6 +124,8 @@ def _request(origin, endpoint, payload=None, token=None):
             if token and token in json.dumps(result):
                 raise CLIError("响应包含凭证，已拒绝输出")
             return result
+    except (OSError, http.client.HTTPException) as exc:
+        raise _RequestError(diagnostics.network(exc, writing=writing)) from None
     finally:
         client.close()
 
@@ -285,7 +299,15 @@ def main(argv=None):
                 from . import encounter
 
                 def api(endpoint, payload=None):
-                    return _request(origin, endpoint, payload, token)
+                    try:
+                        return _request(origin, endpoint, payload, token)
+                    except _RequestError as exc:
+                        if endpoint == "action" and payload.get("op") == "game.encounter_prepare":
+                            exc.diagnostic.update(
+                                actionId=payload["id"],
+                                retry="请先核对本团待审草案，结果不明时不要重新运行建模命令。",
+                            )
+                        raise
 
                 output = encounter.run(args, api)
             elif args.command == "read":
@@ -311,8 +333,10 @@ def main(argv=None):
         error = {
             "error": str(exc) if isinstance(exc, CLIError) else "请检查输入、网络、凭证目录和服务器响应"
         }
+        if isinstance(exc, _RequestError):
+            error.update(exc.diagnostic)
         if action_id is not None:
-            error.update(actionId=action_id, retry="请核对结果，重试同一操作时沿用 --action-id")
+            error.update(actionId=action_id, retry="请核对结果，仅重试原操作时沿用 --action-id 和原始参数")
         print(json.dumps(error, ensure_ascii=False), file=sys.stderr)
         return exc.code if isinstance(exc, CLIError) else 1
 

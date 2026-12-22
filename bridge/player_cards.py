@@ -186,11 +186,13 @@ def query(view, job, data):
 
 
 def receipts(view, job):
+    from . import diagnostics
+
     results = []
     for row in job.get("action_receipts", []):
         if not isinstance(row, dict) or row.get("op") != "card.query":
             continue
-        item = dict(index=row.get("index"), op="card.query", ok=False, error="card query rejected")
+        item = dict(index=row.get("index"), op="card.query", ok=False, **diagnostics.lookup_error(row))
         stored = row.get("result")
         if row.get("ok") is True and isinstance(stored, dict) and len(results) < 3:
             data = stored.get("request")

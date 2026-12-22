@@ -17,7 +17,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import client, media, wake_transports as transport
+from . import client, diagnostics, media, wake_transports as transport
 from .wake_transports import WakeTransportError as Error
 
 # ACP has no tool-allowlist negotiation. Only admit the audited composition.
@@ -705,6 +705,8 @@ class ACP:
             return "DSH 模型凭据无效或未获授权（401/403），请检查 DSH 登录或密钥配置。"
         if any(tok in lower for tok in ("context length", "maximum context", "too many tokens", "token limit", "context_length_exceeded")):
             return "DSH 请求超出模型上下文长度上限。"
+        if status := diagnostics.upstream_status(lower):
+            return "DSH 推理服务返回 " + diagnostics.endpoint(status)
         if any(tok in lower for tok in ("timeout", "timed out", "econnrefused", "econnreset", "enotfound", "network", "fetch failed", "socket", "502", "503", "504")):
             return "DSH 连接模型服务超时或上游服务暂不可用，请检查网络或代理设置。"
         if any(tok in lower for tok in ("model_not_found", "unknown model", "unsupported model", "not available")):
