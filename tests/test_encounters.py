@@ -176,11 +176,75 @@ class Encounters(unittest.TestCase):
         self.assertEqual("manual", missing["status"])
         self.assertEqual(self.view()["game"]["cards"][0]["core"]["魔力"], 3)
         self.human("game.mode", {"mode": "free"})
-        self.rejected(400, self.browser, "scene.delete", {"scene": cmd["scene"]})
+        def deletion():
+            board = next(b for b in self.view()["scenes"]["items"] if b["id"] == cmd["scene"])
+            return {"scene": board["id"], "deleteRevision": board["deleteRevision"]}
+
+        self.assertNotIn("initiativeClear", self.view()["game"])
+        self.rejected(400, self.browser, "game.initiative_clear", {"revision": "stale", "scope": "all", "confirm": True})
+        self.rejected(400, self.browser, "scene.deactivate", {"scene": cmd["scene"]})
+        self.rejected(400, self.browser, "scene.delete", deletion())
         self.human("scene.tactical", dict(self.cmd["map"], activate=True))
         self.assertEqual(self.view()["game"]["encounters"]["active"]["pending"][0]["id"], missing["request"])
         self.human("game.encounter_rule", dict(rule, request=missing["request"], decision="resolved"))
-        self.human("scene.delete", {"scene": cmd["scene"]})
+        self.human("scene.delete", deletion())
+        self.assertNotIn("active", self.view()["game"]["encounters"])
+        self.assertEqual(len(self.view()["game"]["encounters"]["templates"]), 1)
+
+    def test_clear_finished_battle_keeps_cards_history_and_next_template_operational(self):
+        self.start()
+        self.human("game.roll", {"expression": "1d6"})
+        self.human("game.mode", {"mode": "free"})
+        before = self.view()["game"]
+        old_scene = before["encounters"]["active"]["scene"]
+        old_order = {u["id"] for u in before["initiative"]}
+        revision = before["initiativeClear"]["revision"]
+        self.human("game.initiative_clear", dict(scope="all", confirm=True, revision=revision))
+        after = self.view()["game"]
+        self.assertNotIn("active", after["encounters"])
+        self.assertEqual(after["encounters"]["templates"], before["encounters"]["templates"])
+        self.assertEqual(after["cards"], before["cards"])
+        self.assertEqual(after["rolls"], before["rolls"])
+        self.assertEqual((after["round"], after["initiative"]), (0, []))
+        self.human("scene.deactivate", {"scene": old_scene})
+        # The first approved supplement is now on the card. Reuse its real core.
+        self.cmd["units"][0].pop("supplement")
+        self.cmd["map"]["name"] = "山口"
+        next_draft = self.human("game.encounter_prepare", self.cmd)
+        self.human("game.encounter_confirm", pair(next_draft))
+        self.human("game.mode", {"mode": "combat"})
+        self.human("game.next", {})
+        current = self.view()
+        battle = current["game"]["encounters"]["active"]
+        self.assertEqual(battle["scene"], current["scenes"]["active"])
+        self.assertNotEqual(battle["scene"], old_scene)
+        self.assertTrue(battle["actors"])
+        self.assertNotIn(current["game"]["current"], old_order)
+        self.assertEqual(current["game"]["round"], 1)
+        self.assertEqual(len(current["game"]["initiative"]), 2)
+        self.assertEqual(len(current["game"]["encounters"]["templates"]), 2)
+        self.assertFalse(current["scenes"]["items"][0]["tokens"])
+        self.rejected(400, self.browser, "game.initiative_clear", dict(scope="all", confirm=True, revision=revision))
+
+    def test_only_inactive_rows_preserves_the_newly_deployed_encounter(self):
+        self.start()
+        self.human("game.mode", {"mode": "free"})
+        self.cmd["units"][0].pop("supplement")
+        next_draft = self.human("game.encounter_prepare", self.cmd)
+        self.human("game.encounter_confirm", pair(next_draft))
+        before = self.view()
+        self.assertEqual([u["active"] for u in before["game"]["initiative"]].count(False), 2)
+        self.human("game.initiative_clear", dict(
+            confirm=True, scope="inactive", **before["game"]["initiativeClear"]))
+        after = self.view()
+        self.assertEqual(len(after["game"]["initiative"]), 2)
+        self.assertEqual(before["game"]["encounters"]["active"], after["game"]["encounters"]["active"])
+        self.assertEqual(before["game"]["cards"], after["game"]["cards"])
+        self.assertFalse(after["scenes"]["items"][0]["tokens"])
+        self.assertEqual(len(after["scenes"]["items"][1]["tokens"]), 2)
+        self.human("game.mode", {"mode": "combat"})
+        self.human("game.next", {})
+        self.assertIn(self.view()["game"]["current"], {u["id"] for u in after["game"]["initiative"]})
 
     def test_reaction_and_ruleset_switch_never_replay(self):
         self.start()

@@ -517,7 +517,9 @@ class App:
                 or item.get("audience") is not None or item.get("acl")
                 or item.get("channel") != ref.get("channel")):
             return False
-        if item["channel"] == "system" and job.get("combatHost"):
+        # combatRoll is the existing wire marker for an authoritative die.
+        # Only combatHost grants combat context. Older combat queues lack the marker.
+        if item["channel"] == "system" and (ref.get("combatRoll") is True or job.get("combatHost")):
             item.update(channel="ic", combatRoll=True)
         return item["channel"] == "ic"
 
@@ -847,6 +849,9 @@ class App:
                     rooms.allow(type(body["accessRevision"]) is int
                                 and body["accessRevision"] == state.get("accessRevision", 0),
                                 "席位可见范围已变化")
+                if active.get("finishOnly"):
+                    rooms.allow(op in ("bridge.reply", "game.end_turn"),
+                                "已有操作执行，当前仅可由本人结束行动或回复")
                 if op == "game.encounter_discard":
                     rooms.allow(active.get("templateCleanup") == data, "仅房主明确要求时可清理最早的闲置模板")
                 if active.get("encounterRequest"):
@@ -932,7 +937,7 @@ class App:
                     rooms.allow(not state["scheduler"]["jobs"][job_id].get("encounterPause"),
                                 "本次战棋操作待处理，请先提交收尾回复")
                     scheduler.allow_after_wait(state, state["scheduler"]["jobs"][job_id], op)
-                    scheduler.check_intent(state, seat, op, data)
+                    scheduler.check_intent(state, seat, op, data, work_id=job_id)
                     work = state["scheduler"]["jobs"][job_id]
                     scheduler.check_ruling_scope(work, op, data)
                     rooms.game.reserve_ai_settlement(state, seat, work, op, data)
@@ -989,6 +994,7 @@ class App:
                     access_changed = after_hidden != access_before
         if access_changed:
             state["accessRevision"] = state["revision"] + 1
+            scheduler.refresh_access_jobs(state)
         if not isinstance(result, dict):
             result = {}
         if volatile:

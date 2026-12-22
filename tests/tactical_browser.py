@@ -329,6 +329,123 @@ def exercise_control(browser, base):
     print("PASS tactical control and retirement", flush=True)
 
 
+def exercise_cleanup(browser, base, out, phone=False):
+    """A shelved board is not the same as an erased board or a cleared roster."""
+    size = {"width": 390, "height": 844} if phone else {"width": 1440, "height": 900}
+    label = "phone" if phone else "desk"
+    kp = browser.new_page(viewport=size, has_touch=phone, is_mobile=phone)
+    pl = browser.new_page(viewport={"width": 1200, "height": 800})
+    errors = []
+    for page, name in ((kp, "主持"), (pl, "旅者")):
+        page.set_default_timeout(6500)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        api(page, base, "register", {"name": name + "验收" + label, "password": token_hex(16)})
+    rid = api(kp, base, "rooms", {"name": "渡口与山道", "ruleset": "coc" if phone else "dnd"})["id"]
+    path = "rooms/" + rid
+
+    def view():
+        return api(kp, base, path)
+
+    def act(op, **data):
+        return api(kp, base, path + "/action", {"id": uuid4().hex, "op": op, "data": data})
+
+    def shot(kind):
+        modal = kp.get_by_role("dialog")
+        expect(modal).to_be_visible()
+        assert modal.evaluate("el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().bottom <= innerHeight + 1")
+        if out:
+            expect(kp.locator("#toast-layer .toast")).to_have_count(0)
+            kp.screenshot(path=out / f"{kind}-{label}.png", animations="disabled")
+
+    api(pl, base, "join", {"invite": view()["invite"]})
+    act("game.unit_batch", units=[
+        dict(id="hero", name="旅者", score=18, active=False),
+        dict(id="guard", name="守卫", score=15, active=False),
+        dict(id="scout", name="斥候", score=12, active=False),
+        dict(id="hidden", name="伏兵", score=10, hidden=True, active=False),
+    ])
+    old = act("scene.tactical", name="石桥渡口", version=1, rows=["....."] * 4, fog=False,
+              tokens=[dict(at=at, initiative=unit) for at, unit in
+                      zip(("A2", "B2", "C3", "D3"), ("hero", "guard", "scout", "hidden"))]
+              + [dict(at="E1", name="马车")])["id"]
+    current = act("scene.tactical", name="北侧山道", version=1, rows=["...."] * 4, activate=True,
+                  tokens=[dict(at="A2", name="路人")])["id"]
+    for page in (kp, pl):
+        page.goto(base + "#room/" + rid)
+        choose_tool(page, "战斗")
+    expect(pl.get_by_test_id("initiative-clear")).to_have_count(0)
+    expect(pl.get_by_test_id("battlefield-manage")).to_have_count(0)
+    clear = kp.get_by_test_id("initiative-clear")
+    manage = kp.get_by_test_id("battlefield-manage")
+    dialog = kp.get_by_role("dialog")
+
+    def button(name):
+        return dialog.get_by_role("button", name=name, exact=True)
+
+    clear.click()
+    expect(dialog).to_contain_text("4 个先攻单位和 4 枚关联棋子")
+    expect(dialog).to_contain_text("石桥渡口")
+    expect(dialog).not_to_contain_text("马车")
+    shot("initiative")
+    button("取消").click()
+    assert len(view()["game"]["initiative"]) == 4
+    act("game.unit_batch", units=[dict(id=f"next-{i}", name=f"同行者 {i}", score=i) for i in range(11)])
+    expect(clear).to_have_text("清理先攻")
+    clear.click()
+    scope = dialog.get_by_label("清理范围")
+    expect(scope).to_have_value("inactive")
+    expect(dialog).to_contain_text("保留 11 个在场单位")
+    shot("mixed")
+    scope.select_option("all")
+    expect(dialog).to_contain_text("将移除 15 个先攻单位")
+    scope.select_option("inactive")
+    data, result = command(kp, "game.initiative_clear", kp.get_by_test_id("initiative-clear-confirm"))
+    assert data["confirm"] and result == {"status": "cleared", "scope": "inactive"}
+    assert len(view()["game"]["initiative"]) == 11
+    expect(clear).to_have_text("清空先攻")
+    clear.click()
+    data, result = command(kp, "game.initiative_clear", kp.get_by_test_id("initiative-clear-confirm"))
+    assert data["confirm"] and result == {"status": "cleared", "scope": "all"}
+    expect(clear).to_have_count(0)
+    assert [[p["name"] for p in m["tokens"]] for m in view()["scenes"]["items"]] == [["马车"], ["路人"]]
+    manage.click()
+    shot("maps")
+    command(kp, "scene.deactivate", button("撤下"))
+    expect(kp.get_by_test_id("tactical-open")).to_have_count(0)
+    assert view()["scenes"]["active"] is None and len(view()["scenes"]["items"]) == 2
+    manage.click()
+    oldrow = dialog.locator(".battle-map-line").filter(has_text="石桥渡口")
+    command(kp, "scene.activate", oldrow.get_by_role("button", name="启用"))
+    expect(kp.get_by_test_id("tactical-open")).to_contain_text("石桥渡口")
+    assert view()["scenes"]["active"] == old
+    manage.click()
+    command(kp, "scene.activate", button("替换当前地图"))
+    expect(kp.get_by_test_id("tactical-open")).to_contain_text("北侧山道")
+    assert view()["scenes"]["active"] == current
+    manage.click()
+    button("新建并替换").click()
+    editor = kp.get_by_test_id("tactical-json")
+    editor.fill(json.dumps(dict(version=1, name="山顶哨所", rows=["..."] * 3, activate=False)))
+    payload, reply = command(kp, "scene.tactical", button("创建并启用"))
+    assert payload["activate"] and view()["scenes"]["active"] == reply["id"]
+    expect(kp.get_by_test_id("tactical-open")).to_contain_text("山顶哨所")
+    manage.click()
+    delete = oldrow.get_by_role("button", name="删除")
+    kp.once("dialog", lambda d: d.dismiss())
+    delete.click()
+    assert len(view()["scenes"]["items"]) == 3
+    kp.once("dialog", lambda d: d.accept())
+    data, _ = command(kp, "scene.delete", delete)
+    assert data["scene"] == old and "deleteRevision" in data
+    state = view()
+    assert state["scenes"]["active"] == reply["id"]
+    assert [b["name"] for b in state["scenes"]["items"]] == ["北侧山道", "山顶哨所"]
+    assert not errors, errors
+    kp.close()
+    pl.close()
+    print("PASS between-battle maintenance", label, flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, help="Optional screenshot directory")
@@ -342,5 +459,7 @@ if __name__ == "__main__":
             for pair in [("dnd", "harbor"), ("coc", "marsh"), ("custom", "keep")]:
                 exercise(chromium, address, *pair, args.out)
             exercise_control(chromium, address)
+            exercise_cleanup(chromium, address, args.out)
+            exercise_cleanup(chromium, address, args.out, phone=True)
         finally:
             chromium.close()

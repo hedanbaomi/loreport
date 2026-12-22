@@ -484,6 +484,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
             "wakeReason",
             "wakeBy",
             "decision",
+            "finishOnly",
         ),
     )
     context = turn.get("context", {})
@@ -614,7 +615,10 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     result.update(job=job, context=compact)
     if "hostBatch" in job:
         compact["hostGuide"] = wake.HOST_GUIDE
-    if guide := wake.combat_instructions(result, reference=reference):
+    battlefield = wake.battlefield_context(snapshot, job)
+    if battlefield:
+        compact["battlefield"] = battlefield
+    if guide := wake.combat_instructions(result, reference=reference, battlefield=battlefield):
         compact["combatGuide"] = guide
     if guide := wake.settlement_instructions(result, reference=reference):
         compact["settlementGuide"] = guide

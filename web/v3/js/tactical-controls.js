@@ -24,7 +24,7 @@ function bindRoster(layout, units) {
   }));
 }
 
-export function designMap(view, act) {
+export function designMap(view, act, activate = false) {
   const units = (view.game?.initiative || []).filter(u => !u.hidden && u.active);
   const editor = el("textarea", {
     rows: "15", spellcheck: "false", "data-testid": "tactical-json", "aria-label": "战棋地图 JSON",
@@ -44,7 +44,7 @@ export function designMap(view, act) {
     if (!data || Array.isArray(data) || typeof data !== "object" || data.version !== 1) {
       throw new Error("请粘贴 version 为 1 的地图对象，或一条 scene.tactical 指令。");
     }
-    return theme.value ? { ...data, theme: theme.value } : data;
+    return { ...data, ...(theme.value ? { theme: theme.value } : {}), ...(activate ? { activate: true } : {}) };
   };
   const toggle = button("预览地图", () => {
     try {
@@ -89,7 +89,7 @@ export function designMap(view, act) {
     }
   }
   openModal({
-    title: "新建战棋地图", wide: true,
+    title: activate ? "新建并启用战棋地图" : "新建战棋地图", wide: true,
     onClose: () => board?.destroy(),
     buildBody(body) {
       body.append(form, preview);
@@ -104,7 +104,7 @@ export function designMap(view, act) {
       fill();
     },
     buildFooter(footer, close) {
-      const save = button("创建地图", async () => {
+      const save = button(activate ? "创建并启用" : "创建地图", async () => {
         save.disabled = true;
         try {
           await act("scene.tactical", read());

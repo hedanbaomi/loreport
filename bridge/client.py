@@ -4154,7 +4154,7 @@ def process_once(
                     if "hostBatch" in job or job.get("combatHost") == "advance":
                         snapshot = ctx["snapshot"]
                         snapshot["events"] = _turn_events(job, snapshot.get("events", []))
-                        # A combat roll already has a public event. The independent
+                        # A host-bound roll already has a public event. The independent
                         # roll log must not reintroduce later or retracted dice.
                         game = snapshot.get("game", {})
                         if "rolls" in game:
@@ -4738,7 +4738,8 @@ def _map_change(intent):
     if not isinstance(intent, dict):
         return False
     op, data = intent.get("op"), intent.get("data")
-    if op in ("scene.tactical", "game.unit_remove"):
+    if op in ("scene.tactical", "game.unit_remove", "game.initiative_clear",
+              "scene.activate", "scene.deactivate", "scene.delete"):
         return True
     return isinstance(data, dict) and (
         (op == "scene.create" and ("rows" in data or "tactical" in data or data.get("kind") == "tactical"))
@@ -4869,6 +4870,10 @@ def deliver_intents(server, job, memory, result, intents):
                             "核对等宽 rows、scale、unit 和先攻 ID。内置地形不用 legend，"
                             "自定义图例只用 A-Z。棋子不支持 hidden，绑定隐藏先攻单位来保密。"
                         )
+                    elif op == "game.initiative_clear":
+                        receipt["error"] += " 先攻未清空。核对战斗、收集与待裁定状态，刷新后只使用本团最新 clearRevision。"
+                    elif op in ("scene.activate", "scene.deactivate", "scene.delete"):
+                        receipt["error"] += " 地图操作未完成。核对战斗状态、地图 ID 及版本，勿改删其他地图。"
                     else:
                         receipt["error"] += " 退场未通过校验。核对当前地图、棋子、先攻及其他地图绑定，勿重复成功的操作。"
             else:

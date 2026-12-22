@@ -284,8 +284,13 @@ class LiveBridgeTests(unittest.TestCase):
         self.human("seat.update", {"seat": other, "role": "assistant", "permissions": ["modules"]})
         self.assertEqual(mcp_stdio.tool(adapter.root, "next_turn", {}), {"waiting": True})
         refreshed = sync()
-        self.assertEqual(refreshed["job"]["id"], initial["job"]["id"])
+        # A new exchange key alone is insufficient: the listener has already
+        # cancelled this job+step under the old access revision.
+        self.assertNotEqual(refreshed["job"]["id"], initial["job"]["id"])
+        self.assertEqual(refreshed["job"]["event"], initial["job"]["event"])
         self.assertNotEqual(refreshed["key"], initial["key"])
+        with self.assertRaises(HTTPFailure):
+            self.server.action("bridge.reply", {"job": initial["job"]["id"], "text": "过期回复"}, uuid.uuid4().hex)
         self.assertEqual(mcp_stdio.tool(adapter.root, "next_turn", {"key": initial["key"]}), {"waiting": True})
 
     def test_library_cached_query_rejects_revoked_lease(self):

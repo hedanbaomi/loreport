@@ -67,7 +67,15 @@ def hot_summary(state):
     current_unit = proxy_speaker = None
     for unit in state.get("initiative", []):
         if unit["id"] == current and current_unit is None:
+            # Only a genuinely unassigned unit can be advanced by a host ruling.
+            # A hand-entered unit may link a PC card without specifying its seat.
+            cid = unit.get("card")
+            player_card = bool((cid and cards.get(cid, {}).get("npc") is not True)
+                               or (unit["id"] in cards and cards[unit["id"]].get("npc") is not True))
+            npc = not (unit.get("seat") or unit.get("controller") or proxy or player_card)
             current_unit = {
+                "playerCard": player_card,
+                "npcControl": [cid, state.get("controlRevision", 0)] if npc else None,
                 "seat": unit.get("seat"),
                 "controller": unit.get("controller"),
                 "active": unit.get("active", True),
@@ -1075,6 +1083,8 @@ def _linked_units(game, card):
 def _hidden_card(game, card):
     if not card.get("npc"):
         return False
+    if card.get("_retiredHidden"):
+        return True
     units = _linked_units(game, card)
     return any(u["hidden"] for u in units) or (
         not card.get("public", False) and not any(not u["hidden"] for u in units)
@@ -1623,6 +1633,63 @@ def _spawn_template(room, g, seat, data, emit):
     return {"card": key, "unit": key if initiative else None}
 
 
+def _preserve_hidden_npcs(g, retiring):
+    """Removing a hidden binding must not republish a reused card under an alias."""
+    affected = {
+        key for u in g["initiative"] if u["id"] in retiring and u["hidden"]
+        for key in (u["id"], u.get("card")) if key
+    }
+    for cid in affected:
+        card = g["cards"].get(cid)
+        if not card or not card.get("npc"):
+            continue
+        survivors = [u for u in _linked_units(g, card) if u["id"] not in retiring]
+        if any(u["hidden"] for u in survivors):
+            continue
+        # A visible initiative alias normally reveals an unlisted NPC. Only
+        # explicit card management may re-publish this previously hidden one.
+        # This must persist even across a completely empty roster and a new binding.
+        card.update(public=False, _retiredHidden=True)
+
+
+def _clear_initiative(room, seat, g, data, emit):
+    """Retire the exact roster and its pieces together, retaining saved templates."""
+    import encounter_runtime
+    import scenes
+
+    _require_gm(seat, "combat")
+    scenes._require_manager(seat)
+    scope = data.get("scope")
+    if (set(data) != {"revision", "confirm", "scope"} or data["confirm"] is not True
+            or scope not in ("all", "inactive")):
+        raise ValueError("请明确确认清理全部或仅已退场的先攻单位，并移除关联棋子")
+    scenes.check_cleanup(room, data["revision"])
+    units = {u["id"]: u for u in g["initiative"] if scope == "all" or u.get("active") is False}
+    if not units:
+        raise ValueError("没有已退场的先攻单位")
+    for board, token in scenes.initiative_links(room, units):
+        scenes.remove_token(board, token)
+    for board in room.get("scenes", {}).get("items", ()):
+        if "_detached" in board:
+            board["_detached"] = [k for k in board["_detached"] if k not in units]
+    _preserve_hidden_npcs(g, units)
+    g["initiative"] = [u for u in g["initiative"] if u["id"] not in units]
+    if g["initiative"]:
+        # A newly deployed template can coexist with the previous inactive roster.
+        for unit_id in units:
+            encounter_runtime.retire(room, unit_id)
+    else:
+        g.get("encounters", {}).pop("active", None)
+        g.update(round=0, current=None, ended=False, collectedSeats=[])
+        for key in ("resumeAfter", "resumeSkip"):
+            g.pop(key, None)
+    g["_rosterRevision"] = _id()
+    private = all(unit["hidden"] for unit in units.values())
+    text = "已清空先攻列表并移除关联棋子" if scope == "all" else "已清理退场单位及关联棋子"
+    emit(text, _gm_ids(room) if private else None)
+    return {"status": "cleared", "scope": scope}
+
+
 def apply(room, seat, op, data, emit):
     """Apply a game.* operation; ``emit(text, audience=None)`` records events."""
     g = _state(room)
@@ -1918,7 +1985,7 @@ def apply(room, seat, op, data, emit):
             raise ValueError("角色卡不存在")
         # Regranting the same seat during a turn must not resurrect old move requests.
         if (existing and g.get("current") == uid
-                and any(existing.get(k) != unit[k] for k in ("controller", "seat", "hidden", "active"))):
+                and any(existing.get(k) != unit[k] for k in ("controller", "seat", "hidden", "active", "card"))):
             g["controlRevision"] = g.get("controlRevision", 0) + 1
         score_changed = existing is None or unit["score"] != existing["score"]
         if (
@@ -2095,6 +2162,8 @@ def apply(room, seat, op, data, emit):
                 sorted(recipients), direct=sorted(direct), permission=permission
             )
         emit("对抗检定：" + outcome, audience)
+    elif op == "game.initiative_clear":
+        return _clear_initiative(room, seat, g, data, emit)
     elif op == "game.unit_remove":
         _require_gm(seat, "combat")
         u = _unit(g, data.get("id"))
@@ -2112,6 +2181,7 @@ def apply(room, seat, op, data, emit):
             g["ended"] = False
         elif g.get("proxy") and g["proxy"].get("unit") == u["id"]:
             g["proxy"] = None
+        _preserve_hidden_npcs(g, {u["id"]})
         g["initiative"].remove(u)
         emit("先攻单位已移除", _gm_ids(room, "combat") if u["hidden"] else None)
     elif op == "game.order":
@@ -2239,6 +2309,7 @@ def apply(room, seat, op, data, emit):
             }
             emit("临时响应已点名")
     elif op == "game.proxy":
+        prior_proxy = g.get("proxy")
         uid = data.get("id")
         if uid is None:
             _require_gm(seat, "combat")
@@ -2252,6 +2323,8 @@ def apply(room, seat, op, data, emit):
             if g.get("ended"):
                 raise ValueError("该单位已结束行动")
             g["proxy"] = {"unit": uid, "seat": sid}
+        if prior_proxy != g.get("proxy"):
+            g["controlRevision"] = g.get("controlRevision", 0) + 1
         emit("主持代理状态已切换", _gm_ids(room, "combat"))
     elif op == "game.spawn_template":
         return _spawn_template(room, g, seat, data, emit)
@@ -2340,7 +2413,11 @@ def apply(room, seat, op, data, emit):
         card = _card(g, data.get("card"))
         if not card["npc"]:
             raise ValueError("只有 NPC 卡可设置公开状态")
-        card["public"] = bool(data.get("public"))
+        if type(data.get("public")) is not bool:
+            raise ValueError("NPC 卡公开状态必须为布尔值")
+        card["public"] = data["public"]
+        if card["public"]:
+            card.pop("_retiredHidden", None)
         emit("NPC 卡可见性已更新", _gm_ids(room, "cards"))
     elif op == "game.st":
         card = _card(g, data.get("card", sid))

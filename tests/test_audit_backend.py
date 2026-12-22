@@ -1474,10 +1474,19 @@ class SchedulerRoomAndAgentAuditTests(unittest.TestCase):
         self.assertEqual(len(initial_jobs), 1)
         active_job_id = initial_jobs[0]["id"]
 
-        # Removing non-current Bob MUST NOT cancel BotA's active combat job!
+        # Preserve the same turn but rotate the dispatch ID at the new access revision.
         self.kp.action(self.rid, "seat.remove", {"seat": bob_seat})
         after_non_current = self.kp.api("/api/bridge/state", token=lease_a)["jobs"]
-        self.assertEqual([j["id"] for j in after_non_current], [active_job_id])
+        renewed, = after_non_current
+        self.assertNotEqual(renewed["id"], active_job_id)
+        self.assertEqual({**initial_jobs[0], "id": renewed["id"]}, renewed)
+        self.assertEqual(renewed["decision"], "combat")
+        self.assertEqual(after_non_current, self.kp.api("/api/bridge/state", token=lease_a)["jobs"])
+        with self.assertRaises(HTTPError) as err:
+            self.kp.api("/api/bridge/action", {"id": uid(), "op": "game.end_turn",
+                                              "job": active_job_id, "data": {}}, token=lease_a)
+        self.assertEqual(err.exception.code, 403)
+        self.assertFalse(self.kp.api(f"/api/rooms/{self.rid}")["game"]["ended"])
 
         # Opening reaction for Alice cancels BotA; Alice leaving clears reaction and re-wakes BotA!
         self.kp.action(self.rid, "game.reaction", {"seat": pl_seat, "reason": "濒死豁免"})
@@ -1550,10 +1559,18 @@ class SchedulerRoomAndAgentAuditTests(unittest.TestCase):
         self.pl.action(self.rid, "game.end_turn", {})
         self.pl.action(self.rid, "room.leave", {})
 
-        # When BotA finishes its OOC reply, the deferred combat handoff MUST still wake BotA!
+        # The old prompt is invalid, but its OOC input still owns the handoff.
+        renewed, = self.kp.api("/api/bridge/state", token=lease_a)["jobs"]
+        self.assertEqual(renewed["channel"], "ooc")
+        self.assertNotEqual(renewed["id"], ooc["job"])
+        with self.assertRaises(HTTPError) as err:
+            self.kp.api("/api/bridge/action", {"id": uid(), "op": "bridge.reply",
+                                              "data": {"job": ooc["job"], "text": "stale"}}, token=lease_a)
+        self.assertEqual(err.exception.code, 403)
+        self.assertEqual([renewed], self.kp.api("/api/bridge/state", token=lease_a)["jobs"])
         self.kp.api(
             "/api/bridge/action",
-            {"id": uid(), "op": "bridge.reply", "data": {"job": ooc["job"], "text": "OOC结束"}},
+            {"id": uid(), "op": "bridge.reply", "data": {"job": renewed["id"], "text": "OOC结束"}},
             token=lease_a,
         )
         resumed1 = self.kp.api("/api/bridge/state", token=lease_a)["jobs"]

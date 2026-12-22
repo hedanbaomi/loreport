@@ -2,7 +2,7 @@
 export function bindHostWake(view, seat, role, wake, hint) {
   if (!wake || seat.kind !== "ai") return;
   const host = new Option("自动主持（主 KP/DM）", "host");
-  hint.textContent = "自动主持会合并真人场内发言和战斗中的公开掷骰。思考期间的新消息会排队，玩家自行结束回合。场外消息需 @点名。";
+  hint.textContent = "自动主持会合并真人场内发言和公开掷骰，探索和战斗都适用。暗骰、先攻骰和 AI 掷骰不唤醒主持。思考期间的新消息会排队，玩家自行结束回合。场外消息需 @点名。";
   let choice;
   function refresh() {
     const kp = view.kind !== "lounge" && (role?.value || seat.role) === "kp";

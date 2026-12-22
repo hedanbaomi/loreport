@@ -434,6 +434,86 @@ class AutoHostTests(unittest.TestCase):
         t.send("重启", mentions=[self.sid])
         self.assertEqual(self.jobs()[0]["hostBatch"], [])
 
+    def test_free_public_roll_alone_releases_host_on_long_poll_once(self):
+        t = self.site
+        t.act("room.settings", ruleset="dnd")
+        pl = player(t.user, t.rid)
+        data = {"system": "dnd", "expression": "1d20", "visibility": "public"}
+        with patch("game.secrets.randbelow", return_value=10):
+            roll = pl.action(t.rid, "game.roll", data, key="one-roll")
+        self.assertEqual(roll["total"], 11)
+        self.assertEqual(pl.action(t.rid, "game.roll", data, key="one-roll"), roll)
+        state = t.user.api("/api/bridge/state", token=self.lease)
+        if not state["jobs"]:
+            state = t.user.api(f"/api/bridge/state?since={state['cursor']}&wait=4", token=self.lease)
+        self.assertEqual(len(state["jobs"]), 1, "a public roll must not require a follow-up chat")
+        job, = state["jobs"]
+        self.assertEqual((job["channel"], job["wakeBy"], job["hostBatch"]), ("ic", "human", []))
+        self.assertNotIn("combatHost", job)
+        self.assertNotIn("decision", job)
+        self.assertTrue(job["event"]["combatRoll"])
+        self.assertIn(" = 11", job["text"])
+        self.assertEqual(self.jobs()[0]["id"], job["id"])
+        t.reply(self.lease, job["id"], "已收到 11 点")
+        self.assertFalse(self.jobs())
+        view = pl.api("/api/rooms/" + t.rid)
+        self.assertEqual(view["game"]["mode"], "free")
+        recorded, = view["game"]["rolls"]
+        self.assertEqual(recorded["eventId"], job["event"]["id"])
+        event, = [e for e in view["events"] if e["id"] == recorded["eventId"]]
+        self.assertEqual((event["channel"], event["text"]), ("system", job["text"]))
+        self.assertEqual([e["text"] for e in view["events"] if e["channel"] == "ic"], ["已收到 11 点"])
+
+    def test_free_rolls_merge_with_chat_without_inviting_ai_players_to_rolls(self):
+        t = self.site
+        guest = player(t.user, t.rid)
+        ai = t.connect(t.seat("同伴", wake="free"))
+        with patch.object(scheduler, "HOST_PAUSE", 5):
+            roll = guest.action(t.rid, "game.roll", {"expression": "1d100", "system": "coc"})
+            self.assertFalse(t.jobs(ai))
+            phrase = t.send("我去看门口", mentions=[self.sid])
+            partner, = t.jobs(ai)
+            self.assertEqual(partner["event"]["id"], phrase)
+            self.assertFalse(self.jobs())
+            t.reply(ai, partner["id"], "我守在窗边")
+        job, = self.jobs()
+        prior, = job["hostBatch"]
+        self.assertTrue(prior["combatRoll"])
+        self.assertIn(" = " + str(roll["total"]), prior["text"])
+        self.assertLess(prior["id"], phrase)
+        self.assertNotEqual(prior["seat"], job["event"]["seat"])
+        self.assertNotIn("combatHost", job)
+        t.bridge(self.lease, "game.roll", job["id"], expression="1d6")
+        t.reply(self.lease, job["id"], "守卫没有发现你们")
+        self.assertFalse(self.jobs())
+        self.assertFalse(t.jobs(ai))
+
+    def test_free_rolls_respect_privacy_wake_mode_and_retraction(self):
+        t = self.site
+        pl = player(t.user, t.rid)
+        with patch.object(scheduler, "HOST_PAUSE", 0):
+            pl.action(t.rid, "game.roll", {"expression": "1d8", "visibility": "self_gm"})
+            pl.action(t.rid, "game.roll", {"expression": "1d20", "initiative": True})
+            t.act("game.collect", enabled=True)
+            self.assertFalse(self.jobs())
+            for mode in ("mention", "manual", "free"):
+                t.act("seat.update", seat=self.sid, wake=mode)
+                pl.action(t.rid, "game.roll", {"expression": "1d10"})
+                self.assertFalse(self.jobs())
+            t.act("seat.update", seat=self.sid, wake="host")
+            t.act("room.settings", frozen=True)
+            pl.action(t.rid, "game.roll", {"expression": "1d6"})
+            t.act("room.settings", frozen=False)
+            self.assertFalse(self.jobs())
+            pl.action(t.rid, "game.roll", {"expression": "1d4"})
+            active, = self.jobs()
+            self.assertIn("1d4", active["text"])
+            self.assertFalse(active["hostBatch"])
+            t.act("timeline.edit", event=active["event"]["id"], hide=True)
+            self.assertFalse(self.jobs())
+            with self.assertRaises(HTTPError):
+                t.reply(self.lease, active["id"], "过期裁定")
+
     def start_combat(self):
         t = self.site
         pl = player(t.user, t.rid)
@@ -956,6 +1036,40 @@ class AutoHostTests(unittest.TestCase):
 
 
 class PackagedHostTests(unittest.TestCase):
+    def test_downloaded_worker_free_roll_is_a_standalone_host_input(self):
+        from test_portable_bridge import PortableBridgeTests
+
+        site = PortableBridgeTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        guest = player(site.owner, site.a)
+        agent = site.owner.api("/api/agents", {"name": "探索主持", "requestId": uid()})
+        site.start(agent)
+        sid = site.owner.api(site.agent + "/room", {"room": site.a, "role": "kp"})["activeSeat"]
+        site.ready(site.a)
+        exchange = wake.Exchange(site.exchange)
+        url = "/api/rooms/" + site.a
+        with patch("game.secrets.randbelow", return_value=10):
+            guest.action(site.a, "game.roll", {"expression": "1d20", "system": "dnd"})
+        turn = site.eventually(exchange.poll)
+        for prompt in (turn_context.project(turn, {"history": 0}),
+                       json.loads(wake_transports._prompt(turn, omit_trigger=True))):
+            job = prompt["job"]
+            self.assertTrue(job["event"]["combatRoll"])
+            self.assertNotIn("combatHost", job)
+            self.assertEqual(job["hostBatch"], [])
+            self.assertIn(" = 11", job["text"])
+            self.assertEqual(json.dumps(prompt, ensure_ascii=False).count(job["text"]), 1)
+            self.assertFalse(prompt["context"]["snapshot"]["game"].get("rolls"))
+        exchange.reply(turn, {"text": "收到检定 11 点"})
+
+        def published():
+            return [e for e in guest.api(url)["events"] if e["channel"] == "ic"]
+
+        reply, = site.eventually(published)
+        self.assertEqual((reply["seat"], reply["text"]), (sid, "收到检定 11 点"))
+        self.assertIsNone(exchange.poll())
+
     def test_downloaded_worker_combat_inputs_and_slow_reply(self):
         from test_portable_bridge import PortableBridgeTests
 
@@ -1101,6 +1215,12 @@ class HostInferenceTests(unittest.TestCase):
         self.assertEqual(site.server.state()["view"]["game"]["current"], "npc")
 
     def test_later_combat_roll_is_not_in_earlier_prompt_or_retry(self):
+        self._assert_later_roll_is_queued("combat")
+
+    def test_later_free_roll_is_not_in_earlier_prompt_or_retry(self):
+        self._assert_later_roll_is_queued("free")
+
+    def _assert_later_roll_is_queued(self, mode):
         from bridge.client import HTTPAdapter, process_once
         from test_bridge_live import LiveBridgeTests
 
@@ -1108,7 +1228,7 @@ class HostInferenceTests(unittest.TestCase):
         self.addCleanup(site.doCleanups)
         site.setUp()
         site.human("seat.update", {"seat": site.seat, "role": "kp"})
-        site.human("game.mode", {"mode": "combat"})
+        site.human("game.mode", {"mode": mode})
         site.human("chat.send", {"channel": "ic", "text": "火球术", "mentions": [site.seat]})
         with patch.object(scheduler, "HOST_PAUSE", 0):
             site.human("game.roll", {"expression": "8d6", "label": "后续伤害"})

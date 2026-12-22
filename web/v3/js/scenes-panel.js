@@ -1579,7 +1579,7 @@ export function createScenesPanel({ roomId, act }) {
 
     // 1. Header section (scene switcher & admin activate/delete)
     const headerDigest = JSON.stringify({
-      items: items.map((s) => `${s.id}:${s.kind}:${s.name}`),
+      items: items.map(s => [s.id, s.kind, s.name, s.deleteRevision]),
       activeId,
       localSceneId,
       followActive,
@@ -1690,9 +1690,11 @@ export function createScenesPanel({ roomId, act }) {
                   type: "button",
                   class: "btn-xs btn-danger",
                   onClick: async () => {
-                    if (!window.confirm(`确定删除场景「${activeScene.name}」吗？`)) return;
+                    if (!window.confirm(`确定删除场景「${activeScene.name}」并解除指向它的场景和白板链接吗？`)) return;
                     try {
-                      await act("scene.delete", { scene: activeScene.id });
+                      const data = { scene: activeScene.id };
+                      if (activeScene.tactical) data.deleteRevision = activeScene.deleteRevision;
+                      await act("scene.delete", data);
                       localSceneId = null;
                       followActive = true;
                       toast("场景已删除", "info");

@@ -6,11 +6,12 @@
 import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
 import { clear, el, openModal, toast } from "./dom.js";
 import { rollSetting, waitingControl } from "./encounter-rolls.js";
+import { reviewInitiative } from "./battlefield-controls.js";
 import { createEncounterPanel } from "./encounter.js";
 import { confirmUnitRemoval, createTacticalPanel } from "./tactical.js";
 
-export function createCombatPanel({ act }) {
-  const tactical = createTacticalPanel({ act });
+export function createCombatPanel({ act, stage }) {
+  const tactical = createTacticalPanel({ act, stage });
   const encounters = createEncounterPanel(act);
   let currentView = null;
   let lastDigest = "";
@@ -443,6 +444,12 @@ export function createCombatPanel({ act }) {
         el("button", { type: "button", class: "btn-xs btn-soft", onClick: () => openUnitModal(null) }, "+ 单位"),
         el("button", { type: "button", class: "btn-xs", onClick: openBatchUnitsModal }, "批量")
       );
+      if (game.initiativeClear && hasPerm(currentView, "map")) {
+        initHeaderActions.append(el("button", {
+          type: "button", class: "btn-xs btn-danger", "data-testid": "initiative-clear",
+          onClick: () => reviewInitiative(currentView, act),
+        }, units.some(u => u.active === false) && units.some(u => u.active) ? "清理先攻" : "清空先攻"));
+      }
       if (units.length && rolls.length) {
         initHeaderActions.append(
           el("button", { type: "button", class: "btn-xs", onClick: openImportInitRollModal }, "导入骰点")
@@ -650,6 +657,7 @@ export function createCombatPanel({ act }) {
         ended: g.ended,
         collecting: g.collecting,
         initiative: g.initiative,
+        initiativeClear: g.initiativeClear,
         reaction: g.reaction,
         proxy: g.proxy,
         macros: g.macros,

@@ -6,6 +6,8 @@ import { canUploadArt, openArtLibrary } from "./tactical-assets.js";
 import { personalTheme, proposalPath, sideNames, vitals } from "./tactical-grid.js";
 import { button, cardControls, designMap, diceControls } from "./tactical-controls.js";
 
+import { mountTacticalChat } from "./tactical-chat.js";
+import { manageBattlefields } from "./battlefield-controls.js";
 import { waitingControl } from "./encounter-rolls.js";
 import { activeEffects, actionReceipt, actionText, manualOnly, rulings } from "./encounter-actions.js";
 
@@ -18,27 +20,33 @@ const activeMap = view => view.scenes?.items?.find(s => s.id === view.scenes.act
 const box = (cls, ...children) => el("div", { class: "tac-" + cls }, children);
 const chip = text => el("span", { class: "tac-tag" }, text);
 
-// Recheck the binding on the server with all three IDs, even if the map
-// changes while the confirmation is open. No character sheet is deleted.
+// Keep an exact binding list for single-unit retirement, even if its map was shelved.
 export function confirmUnitRemoval(view, unit, token = null) {
-  const scene = activeMap(view);
-  const linked = hasPerm(view, "map") &&
-    (token || scene?.tokens.find(t => t.initiative === unit.id));
-  if (!linked) {
+  const current = activeMap(view);
+  const links = hasPerm(view, "map") ? view.scenes.items.filter(s => s.tactical)
+    .flatMap(s => s.tokens.filter(t => t.initiative === unit.id).map(t => ({
+      scene: s.id, token: t.id, name: s.name, piece: t.name,
+    }))) : [];
+  if (!links.length) {
     return window.confirm(`确定从先攻表移除「${unit.name}」吗？`) ? { id: unit.id } : null;
   }
-  const others = view.scenes.items.filter(s => s.tactical && s.id !== scene.id)
-    .flatMap(s => s.tokens.filter(t => t.initiative === unit.id).map(t => ({ scene: s.id, token: t.id, name: s.name })));
-  const message = `将「${linked.name}」移出当前地图，并从先攻表移除「${unit.name}」？角色卡会保留。` +
-    (others.length ? `
-还会移除以下 ${others.length} 张地图中绑定同一先攻单位的棋子：${others.map(o => o.name).join("、")}` : "");
-  if (!window.confirm(message)) return null;
-  const data = { id: unit.id, scene: scene.id, token: linked.id };
-  if (others.length) data.also = others.map(({ scene, token }) => ({ scene, token }));
-  return data;
+  const first = links.find(l => l.scene === current?.id && (!token || token.id === l.token)) || links[0];
+  const data = { id: unit.id, scene: first.scene, token: first.token };
+  if (first.scene !== current?.id) {
+    const revision = view.game.initiativeClear?.revision;
+    if (!revision) {
+      toast("请在绑定棋子所在的地图确认退场，或等战斗结束后清理", "error");
+      return null;
+    }
+    data.cleanupRevision = revision;
+  }
+  if (links.length > 1) data.also = links.filter(l => l !== first).map(({ scene, token }) => ({ scene, token }));
+  const names = links.map(l => `${l.name} · ${l.piece}`).join("、");
+  return window.confirm(`确定移除先攻单位「${unit.name}」和以下棋子吗？角色卡会保留。\n${names}`) ? data : null;
 }
 
-export function createTacticalPanel({ act }) {
+export function createTacticalPanel({ act, stage }) {
+  const chatPlacement = {}; // Shared by maps at this table only.
   const root = el("div", { class: "tool-card", hidden: true });
   let dialog, current, digest, library;
   function open() {
@@ -51,7 +59,7 @@ export function createTacticalPanel({ act }) {
       },
     });
     modal.card.classList.add("tac-modal");
-    dialog = mountBattle(modal, act, scene.id);
+    dialog = mountBattle(modal, act, scene.id, stage, chatPlacement);
     dialog.update(current, scene);
   }
   return {
@@ -61,7 +69,8 @@ export function createTacticalPanel({ act }) {
       const scene = activeMap(view);
       const create = hasPerm(view, "map") && isRoomWritable(view);
       const upload = canUploadArt(view);
-      const key = JSON.stringify([scene?.id, scene?.name, scene?.tokens.length, create, upload]);
+      const boards = create && view.scenes?.items?.some(s => s.tactical);
+      const key = JSON.stringify([scene?.id, scene?.name, scene?.tokens.length, create, upload, boards]);
       if (key !== digest) {
         digest = key;
         root.hidden = !scene && !create && !upload;
@@ -71,6 +80,8 @@ export function createTacticalPanel({ act }) {
             el("h3", { class: "tool-card-title" }, "战棋地图"),
             upload ? button("战棋素材", () => { library = openArtLibrary(current, act); },
               { class: "btn-xs", "data-testid": "tactical-assets" }) : null,
+            boards ? button("管理地图", () => manageBattlefields(() => current, act),
+              { class: "btn-xs", "data-testid": "battlefield-manage" }) : null,
             create ? button("新建战棋", () => designMap(current, act),
               { class: "btn-xs", "data-testid": "tactical-design" }) : null);
           root.replaceChildren(heading, scene ?
@@ -86,7 +97,7 @@ export function createTacticalPanel({ act }) {
   };
 }
 
-function mountBattle(modal, act, id) {
+function mountBattle(modal, act, id, stage, chatPlacement) {
   const { card, body, close } = modal;
   const title = card.querySelector(".modal-title");
   const round = box("round");
@@ -110,6 +121,7 @@ function mountBattle(modal, act, id) {
   const panel = box("panel", profile, skills, modes, manualModes, hint, options, confirm, result, rulingsBox, record, queue, removal);
   main.append(panel);
   body.append(roster, main);
+  const chat = stage && mountTacticalChat(body, panel, stage, act, chatPlacement);
   let view, scene, game, system, grid, actor, target, routes, aim, dice;
   let mode = "inspect", digest, turnKey, settleKey, pending = false;
   let seen, choice = "", drawing = false, stroke = [], compactSkills;
@@ -290,6 +302,7 @@ function mountBattle(modal, act, id) {
   function setMode(next) {
     mode = next;
     panel.dataset.actionMode = next;
+    chat?.setMode(mode);
     board.setDrawing(false);
     drawing = false;
     stroke = [];
@@ -532,6 +545,7 @@ function mountBattle(modal, act, id) {
       return;
     }
     view = next;
+    chat?.update(next);
     game = view.game;
     system = normalizeRuleset(view);
     const key = JSON.stringify([map, personalTheme(view, map), system, game.initiative, game.current,
@@ -608,5 +622,5 @@ function mountBattle(modal, act, id) {
     seen = new Set(rolls.keys());
   }
 
-  return { update, destroy: board.destroy };
+  return { update, destroy() { chat?.destroy(); board.destroy(); } };
 }

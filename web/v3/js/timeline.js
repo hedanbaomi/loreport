@@ -56,6 +56,7 @@ export function createStageTimeline({
   let destroyed = false;
   let composerWritable = false;
   let activeNpcDialog = null;
+  let battleHost = null;
   const pendingByChannel = new Map();
   let selectedMentions = []; // seatIds
   const draftByChannel = new Map(); // channel -> unsent textarea text
@@ -1167,6 +1168,12 @@ export function createStageTimeline({
     }
     if ((channel === "ic" || channel.startsWith("dm/")) && !portrayalCtrl.el.hidden) {
       Object.assign(data, portrayalCtrl.getPayload());
+      // Make a stale NPC identity fail closed if the turn changed before delivery.
+      const game = currentView.game;
+      if (battleHost && game?.mode === "combat" && game.proxy?.seat === currentView.me.id) {
+        const speaker = game.initiative.find(u => u.id === game.proxy.unit && !u.hidden);
+        if (speaker) data.as = speaker.name;
+      }
     }
     if (!channel.startsWith("terminal/") && selectedMentions.length > 0) {
       data.mentions = [...selectedMentions];
@@ -1224,7 +1231,7 @@ export function createStageTimeline({
   }
 
   function setChannel(nextChannel) {
-    if (activeChannel === nextChannel) return;
+    if (activeChannel === nextChannel || (battleHost && nextChannel !== "ic")) return;
     saveStoredDraft(activeChannel, composerTextarea.value);
     activeChannel = nextChannel;
     portrayalCtrl.resetToSelf();
@@ -1255,8 +1262,61 @@ export function createStageTimeline({
     if (onChannelChange) onChannelChange(activeChannel);
   }
 
+  function allowedChannels(view) {
+    const allowed = new Set(["ic", "ooc", ...(view.threads || []).map(thread => "dm/" + thread.id)]);
+    for (const seat of view.seats || []) {
+      if (seat.kind === "ai" && seat.admin === view.me?.owner) allowed.add("terminal/" + seat.id);
+    }
+    return allowed;
+  }
+
+  // Move the live controls. A second composer would have separate upload,
+  // IME and retry state and could resend a successful but unacknowledged line.
+  function mountBattleChat(host) {
+    const prior = {
+      channel: activeChannel, searchFilter, searchOpen, query: searchInput.value,
+      mentionIds: [...selectedMentions], identity: portrayalCtrl.getValue(),
+      scrollTop: timelineList.scrollTop, nearBottom: isNearBottom,
+    };
+    setChannel("ic");
+    battleHost = host;
+    searchFilter = "";
+    applySearchFilter();
+    host.append(timelineWrap, stageComposer);
+    autoResizeTextarea();
+    scrollToBottom();
+    return () => {
+      if (battleHost !== host) return;
+      battleHost = null;
+      root.insertBefore(timelineWrap, draftDock);
+      root.append(stageComposer);
+      if (destroyed || !currentView) return;
+      if (prior.channel !== "ic" && allowedChannels(currentView).has(prior.channel)) {
+        setChannel(prior.channel);
+        selectedMentions = prior.mentionIds.filter(id => currentView.seats.some(s => s.id === id));
+        renderMentionChips();
+        if (!portrayalCtrl.el.hidden) portrayalCtrl.setValue(prior.identity);
+      }
+      if (activeChannel === prior.channel) {
+        searchFilter = prior.searchFilter;
+        searchInput.value = prior.query;
+        searchOpen = prior.searchOpen;
+        searchInput.hidden = !searchOpen;
+        applySearchFilter();
+        if (!prior.nearBottom) {
+          cancelAutoScroll();
+          timelineList.scrollTop = prior.scrollTop;
+          updateJumpButtonVisibility();
+        } else scrollToBottom();
+      }
+      autoResizeTextarea();
+    };
+  }
+
   return {
     el: root,
+    mountBattleChat,
+    battleReading: () => battleHost ? !battleHost.hidden : null,
     getChannel: () => activeChannel,
     setChannel,
     addMention,
@@ -1300,10 +1360,7 @@ export function createStageTimeline({
           autoResizeTextarea();
         }
       }
-      const allowed = new Set(["ic", "ooc", ...(view.threads || []).map(thread => "dm/" + thread.id)]);
-      for (const seat of view.seats || []) {
-        if (seat.kind === "ai" && seat.admin === view.me?.owner) allowed.add("terminal/" + seat.id);
-      }
+      const allowed = allowedChannels(view);
       if (!allowed.has(activeChannel)) {
         setChannel(view.kind === "lounge" ? "ooc" : "ic");
       }

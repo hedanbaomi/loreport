@@ -95,6 +95,8 @@ python -m loreport_cli scene move "雾港 · 旧码头" 逐风者 B5 --json
 
 确认退场时，`combat remove` 支持通过 `--data-file` 传入先攻 ID、当前地图和棋子 ID。存在其他战棋绑定时须确认全部关联地图，详见[棋子控制和退场](tactical-maps.md#棋子控制和退场)。该操作保留角色卡，仍需确认。
 
+战后可通过通用操作 `action game.initiative_clear` 提交 `{"revision":"当前 game.initiativeClear.revision","scope":"inactive","confirm":true}`，清除已退场的单位和各图的关联棋子。重置全表用 `scope:"all"`。`action scene.deactivate` 传 `{"scene":"当前战棋 ID"}` 撤下地图。`action scene.delete` 删除战棋需带该图最新的 `deleteRevision`。清表、删图都需确认，使用 `--yes` 前先核对本团最新投影。
+
 移动回执的 `cost` 是本次格数，`pending: true` 表示等待主持审批。传输失败时重试复用原来的 `--action-id`。只需更新地形时，用 `scene settings` 的 JSON 参数传 `tiles`，例如 `{"tiles":{"B3":"."}}`。
 
 ## 完整人类会话的调用手册

@@ -519,6 +519,21 @@
 /* Player uploads stay in the current campaign. */
 .tac-heading { flex-wrap: wrap; gap: 6px; }
 .tac-heading h3 { margin-right: auto; }
+.battle-maintenance { overflow-wrap: anywhere; }
+.battle-maintenance .badge { white-space: normal; }
+.battle-cleanup-preview { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.battle-map-line {
+  display: grid; gap: 7px; padding: 12px;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md);
+  background: var(--bg-surface-card);
+}
+.battle-map-name { display: flex; gap: 8px; align-items: center; }
+.battle-map-line .quick-chips { margin-top: 3px; }
+@media (pointer: coarse), (max-width: 640px) {
+  .battle-map-line button, .battle-maintenance + .modal-footer button { min-height: 40px; padding-inline: 14px; }
+  .battle-map-line .quick-chips { gap: 12px; }
+}
+
 .modal-card.tac-library { width: min(840px, 100%); max-height: min(92dvh, 880px); }
 .tac-library .modal-body { gap: 14px; display: block; }
 .tac-library .modal-body > :not([hidden]) + *:not([hidden]) { margin-top: 12px; }
