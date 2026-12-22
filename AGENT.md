@@ -110,7 +110,8 @@
 
 - HTTP 校验失败用明确的操作上下文和固定词表生成私下诊断。仅从应用操作响应有界读取小型 JSON。网关、身份接口、本机模型和 Webhook 的原始响应不得转给模型、聊天或记忆。新业务错误需要补充对应词条与测试。
 - `job.action_receipts` 中的 `httpStatus`、`errorCode`、`error` 和 `deliveryNotice` 只供受权回合判断。共享频道只保留动作编号、名称和是否成功等原有公开字段。超时或网关错误不算明确拒绝，不得重新生成可能已结算的动作。沿用相同操作 ID 和参数核对原回执。
-- 离线回归使用 `py -3.11 -B -m unittest discover -s tests -p test_ai_diagnostics.py -v` 和上方辅助 Agent 用例。检查真实临时站点的错误分类、旧版返回、冷启动、作用域和在提交后丢失响应时只结算一次。
+- 普通骰结算沿用原骰点，按任务、骰点、角色卡和资源去重。按规则调整和主动送审均把原骰点 ID 放进 `change.roll`。恢复请求被拒或回执只剩收件确认时，停止本批后续动作与模型续轮。自动结算的战棋骰不再应用。末步只根据明确生效的回执确认结果，待审、待掷和部分失败分别处理。
+- 离线回归使用 `py -3.11 -B -m unittest discover -s tests -p test_ai_diagnostics.py -v`、`py -3.11 -B -m unittest discover -s tests -p test_settlement_receipts.py -v` 和上方辅助 Agent 用例。检查真实临时站点的错误分类、旧版返回、冷启动、作用域和在提交后丢失响应时只结算一次。
 
 ## 开发、测试与验收命令
 
@@ -153,6 +154,7 @@
 | 战斗模板与手动掷骰 | `py -3.11 -B -m unittest discover -s tests -p "test_encounter*.py"`、`test_battle*.py`、`test_roll_modes.py`、`test_compound_dice.py`。Chrome 验收运行 `tests/encounter_browser.py`、`tests/encounter_roll_browser.py`、`tests/dice_animation_browser.py`、`tests/encounter_review_browser.py`、`tests/card_actions_browser.py`。 |
 | 可选合成战斗实测 | `tests/encounter_probe.py`、`tests/encounter_spell_probe.py`、`tests/encounter_player_probe.py` 默认只做本地检查。用户明确授权后才可指定 `--model` 调用真实模型。私下重做用 `tests/encounter_revision_probe.py --model MODEL`，同样需明确授权，追加 `--exercise-refusal` 验证提交被拒后的修正。 |
 | 主持战役记忆 | `py -3.11 -B -m unittest discover -s tests -p "test_story*.py"`。仅在用户明确授权后运行真实模型验收 `py -3.11 -B tests/kp_story_probe.py --model MODEL`，验证旧记录检索、原线程续接、撤回修订和跨战役隔离。 |
+| 可选真实 Codex 纠错与结算 | 明确授权后执行 `py -3.11 -B tests/kp_diagnostics_probe.py --model MODEL --codex-bin PATH --bundle BUNDLE --sha256 SHA256 --scenario free_stale --out REPORT`。临时战役可复测卡号纠错、普通伤害、同批多目标与写入前后 502。 |
 | 可选真实 Codex 战棋裁定 | 明确授权后执行 `py -3.11 -B tests/kp_ruling_probe.py --model MODEL --scenario during`。另有 `batch`、`area`、`clarify`、`manual`、`single` 场景，临时站点运行下载版桥接，核对同名 NPC、重发、原始骰点与最终 HP。 |
 | 可选真实 Codex 自动主持 | `py -3.11 -B tests/kp_host_probe.py --model MODEL`。仅在用户明确授权调用真实模型时运行，需 psutil。三名临时玩家发言、同一请求重试、首轮推理中追加消息，核对两批输入和回帖。 |
 | 可选真实 Codex 战棋 | 仅在用户明确授权调用真实模型后运行 `py -3.11 -B tests/kp_tactical_probe.py --model MODEL --continuous`。临时站点使用两份随机合成资料，验证读库、建图、隐藏单位、先攻绑定和退场。加 `--free` 验证自由叙事阶段。可用 `--codex-bin` 指定本机 CLI，`--screenshots` 指定临时截图目录。 |

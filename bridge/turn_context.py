@@ -615,6 +615,10 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
         compact["hostGuide"] = wake.HOST_GUIDE
     if guide := wake.combat_instructions(result):
         compact["combatGuide"] = guide
+    if guide := wake.settlement_instructions(result):
+        compact["settlementGuide"] = guide
+        if earlier := wake.previous_rolls(context, job, snapshot):
+            compact["previousRolls"] = earlier
     if guide := wake.tactical_instructions(result):
         compact["tacticalGuide"] = guide
         if assets := wake._tactical_assets(snapshot):

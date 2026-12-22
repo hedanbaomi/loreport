@@ -240,10 +240,15 @@ _RULES = {
         "额外调整仅适用于 d20 检定和豁免",
     ),
     "roll_attribute": ("找不到对应属性。按当前卡上的实际名称核对 card 和 attribute，勿猜加值。", "属性不存在"),
+    "roll_location": (
+        "手动增减或送审时，请把原骰点编号放在 data.change.roll，移除 data.roll。核对是否已结算，勿重掷或重复扣值。",
+        "数值变更的骰点编号应放在 change.roll",
+    ),
     "roll_duplicate": (
-        "已投过先攻或已自动结算。查看原骰点和回执，禁止重投或重复应用。",
+        "已投过先攻或已提交结算。查看原骰点和回执，禁止重投、重复应用或改用手动扣值。",
         "本轮先攻收集已提交过先攻骰，不能重复掷骰",
         "战棋动作已结算，不能重复应用骰点",
+        "本次任务已提交该骰点的结算",
     ),
     "roll_hidden": (
         "骰点不可用或可见范围不符。保持原有保密范围，核对暗骰权限与可见记录。",
@@ -255,7 +260,7 @@ _RULES = {
     ),
     "roll_bonus": ("CoC 奖惩骰须为 -2 到 2 的整数。请核对 bonus。", "奖惩骰支持 -2 至 2"),
     "card_change": (
-        '缺少 data.change 对象。数值增减需在 change 内填 kind="core"、key、action="delta" 和整数 value。先确认未自动结算。',
+        "缺少 data.change 对象。",
         "缺少变更内容",
     ),
     "card_version": (
@@ -412,6 +417,7 @@ _RULES = {
     "story_query": ("请用 story.query 的 search 查询公开场内历史，read 需传可见的原事件整数 id。",),
     "lookup_budget": ("本轮查询次数已用完。请根据已有资料回答，资料不足时说明尚缺哪一项。",),
     "lookup_mixed": ("查询与游戏操作不能混发。先读取查询回执，再单独提交仍需执行的动作。",),
+    "unverified_write": ("未能核实之前的提交结果，后续操作未执行。请核对原记录，勿重复提交。",),
     "unknown_intent": ("操作未获允许。请核对可用指令及 op、data 对象，不要构造未开放的命令。",),
     "unknown_field": ("操作包含不支持的字段。请按本操作的字段清单提交，勿把其他指令的参数混入。",),
     "field_type": ("字段类型、长度或范围不正确。请核对必填文本、整数和布尔值，不能用字符串代替数字。",),
@@ -459,6 +465,15 @@ for _key, _name in _PERMISSION.items():
     )
 _MESSAGES = {text: code for code, (_, *texts) in _RULES.items() for text in texts}
 _QUERIES = {"library.query": "library_query", "story.query": "story_query", "card.query": "card_query"}
+CARD_DELTA = (
+    '手动增减数值用 game.change，data.card 填本团可见角色卡的 id，data.change 里填 '
+    'kind="core"、key、action="delta" 和整数 value，扣除用负数。按骰点调整时在 change.roll 填原骰点 id，勿重掷或重复结算。'
+)
+ROLL_SETTLEMENT = (
+    '普通骰全额结算用 game.settle，data.card 填本团可见角色卡的 id，data.roll 填原骰点的 id，'
+    'data.key 填实际资源名，data.direction 填 damage 或 heal。勿重掷或重复扣值。'
+)
+
 _FALLBACKS = {
     "game.roll": "核对 expression、card、attribute 和规则系统。",
     "game.change": "核对 card、change.kind 和本次变更所需字段。",
@@ -581,6 +596,11 @@ def describe(status, code=None, *, op=None, helper=False, writing=False, pairing
             reason = _RULES[code][0]
         elif status in (400, 403, 422) and op in _FALLBACKS:
             reason = ("请求校验未通过。" if status != 403 else reason) + _FALLBACKS[op]
+    if status in (400, 422) and code in ("card_missing", "card_change", "bad_request", "invalid_fields"):
+        if op in ("game.change", "game.request"):
+            reason += CARD_DELTA.replace("game.change", op)
+        elif op == "game.settle":
+            reason += ROLL_SETTLEMENT
     if writing and (status >= 500 or status in (408, 429)):
         reason += _UNKNOWN
     return {"httpStatus": status, "errorCode": code, "error": f"HTTP {status} · {reason}"}

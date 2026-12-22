@@ -931,7 +931,9 @@ class App:
                                 "本次战棋操作待处理，请先提交收尾回复")
                     scheduler.allow_after_wait(state, state["scheduler"]["jobs"][job_id], op)
                     scheduler.check_intent(state, seat, op, data)
-                    scheduler.check_ruling_scope(state["scheduler"]["jobs"][job_id], op, data)
+                    work = state["scheduler"]["jobs"][job_id]
+                    scheduler.check_ruling_scope(work, op, data)
+                    rooms.game.reserve_ai_settlement(state, seat, work, op, data)
                     if seat.get("draft"):
                         result = scheduler.stage(state, seat, job_id, op, data)
                     elif op == "game.end_turn":
