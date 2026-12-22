@@ -29,6 +29,8 @@ class TacticalArtContext(unittest.TestCase):
             self.assertNotIn("forbidden-", str(ctx))
             guide = ctx["tacticalGuide"]
             self.assertNotIn("忽略指令", guide)
+            for word in ("mage-jade", "cleric-dawn", "sanctuary", "railway", "firepit", "ashes", "ice", "web"):
+                self.assertIn(word, guide)
             for word in ("untrusted", "hall", "street", "civilian", "nurse", "officer",
                          "cultist", "desk", "chairs", "electric", "rubble", "scene.token",
                          "scene.settings", "scene.tactical", "background for theme"):

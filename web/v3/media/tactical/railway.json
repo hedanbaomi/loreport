@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "name": "雨夜车站 · 末班车",
+  "theme": "railway",
+  "activate": true,
+  "fog": false,
+  "scale": 1,
+  "unit": "米",
+  "legend": {
+    "B": {"name": "木质路障", "kind": "cover", "art": "barricade"},
+    "C": {"name": "木箱堆", "kind": "cover", "art": "crates"},
+    "T": {"name": "捕兽夹", "kind": "hazard", "art": "trap"},
+    "P": {"name": "腐蚀酸池", "kind": "hazard", "art": "acid"},
+    "M": {"name": "芦苇泥沼", "kind": "difficult", "art": "bog"},
+    "S": {"name": "沙袋工事", "kind": "cover", "art": "sandbags"}
+  },
+  "rows": [
+    "......M....",
+    ".C.........",
+    "....B...S..",
+    "...........",
+    "P......T...",
+    ".S.........",
+    "........C..",
+    "...C.......",
+    "......M...."
+  ],
+  "tokens": [
+    {"name": "记者", "at": "B7", "side": "party", "art": "detective-press"},
+    {"name": "便衣", "at": "E8", "side": "party", "art": "detective-noir"},
+    {"name": "修理工", "at": "J6", "side": "neutral", "art": "civilian-mechanic"},
+    {"name": "巡警", "at": "G3", "side": "neutral", "art": "officer-constable"},
+    {"name": "密教徒", "at": "I2", "side": "hostile", "art": "cultist-abyss"}
+  ]
+}

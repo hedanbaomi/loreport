@@ -51,6 +51,34 @@ def exercise(browser, base, out):
     def option(page, ref):
         return page.locator(f'.art-gallery [data-art="{ref}"]')
 
+    # All local art is available without fetching another campaign's catalog.
+    catalog = json.loads((ASSETS.parent / "tactical-art.json").read_text("utf8"))
+    for kind, stock in catalog.items():
+        for page in (kp, pl):
+            tab(page, kind)
+            tiles = page.locator(".art-gallery button[data-art]")
+            assert tiles.evaluate_all("items => items.map(el => el.dataset.art)") == list(stock)
+            assert not page.locator(".art-gallery").evaluate("e => e.scrollWidth > e.clientWidth + 1")
+            page.locator(".art-gallery img").evaluate_all(
+                """async images => {
+                  for (const img of images) img.loading = "eager";
+                  await Promise.all(images.map(img => img.decode()));
+                }"""
+            )
+            if kind == "token":
+                assert page.locator(".art-gallery .tac-illustration img").evaluate_all(
+                    """images => images.length >= 22 && images.every(img => {
+                      const box = img.closest(".art-picture").getBoundingClientRect();
+                      const item = img.getBoundingClientRect();
+                      return getComputedStyle(img).objectFit === "contain" && item.height > 0
+                        && item.top >= box.top - 1 && item.bottom <= box.bottom + 1
+                        && item.left >= box.left - 1 && item.right <= box.right + 1;
+                    })"""
+                )
+                for art in ("mage-jade", "mage-ember", "cleric-lotus", "cleric-dawn"):
+                    expect(option(page, art).locator("img")).to_have_attribute("src", f"/v3/media/tactical/{art}.webp")
+            shot(page, ("phone-" if page is pl else "host-") + "stock-" + kind)
+
     def upload(kind, name, file):
         tab(pl, kind)
         pl.get_by_test_id("art-file").set_input_files(ASSETS / file)
@@ -101,12 +129,41 @@ def exercise(browser, base, out):
         page.get_by_label("关闭弹窗").click()
     for key in ["nurse", "civilian", "officer", "cultist", "street", "hall", *PROPS]:
         assert key + ".webp" in images, (key, images)
+    # Every preset gets a useful default without silently overriding the KP.
+    kp.get_by_test_id("tactical-assets").click()
+    tab(kp, "terrain")
+    for key, item in catalog["terrain"].items():
+        option(kp, key).click()
+        expect(kp.get_by_label("通行规则")).to_have_value(item["kind"])
+        expect(kp.get_by_label("地形名称")).to_have_value(item["name"])
+    option(kp, "firepit").click()
+    kp.get_by_label("格号", exact=True).fill("G6")
+    sent, _ = command(kp, "scene.settings", kp.get_by_test_id("art-apply"))
+    assert sent["terrain"]["kind"] == "hazard"
+    for kind, key, op in [("background", "sanctuary", "scene.settings"),
+                          ("token", "mage-jade", "scene.token"), ("terrain", "ashes", "scene.settings")]:
+        kp.get_by_test_id("tactical-assets").click()
+        tab(kp, kind)
+        option(kp, key).click()
+        if kind == "token":
+            kp.get_by_label("目标棋子").select_option(index=0)
+        if kind == "terrain":
+            kp.get_by_label("格号", exact=True).fill("G6")
+        sent, _ = command(kp, op, kp.get_by_test_id("art-apply"))
+        assert key in json.dumps(sent)
+    for page in (kp, pl):
+        page.get_by_test_id("tactical-open").click()
+        expect(page.locator(".tac-field")).to_have_attribute("data-theme", "sanctuary")
+        expect(page.locator(".tac-unit .tac-mage-jade img")).to_have_count(1)
+        expect(page.locator('.tac-tile[data-cell="G6"]')).to_have_attribute("data-kind", "floor")
+        shot(page, "stock-active" if page is kp else "phone-stock-active")
+        page.get_by_label("关闭弹窗").click()
     pl.get_by_test_id("tactical-assets").click()
     option(pl, bg).click()
     pl.get_by_test_id("art-apply").click()
     pl.get_by_test_id("tactical-open").click()
     expect(pl.locator(".tac-field")).to_have_attribute("data-theme", "uploaded")
-    assert api(kp, base, room)["scenes"]["items"][0]["tactical"]["theme"] == "hall"
+    assert api(kp, base, room)["scenes"]["items"][0]["tactical"]["theme"] == "sanctuary"
     pl.get_by_label("关闭弹窗").click()
     pl.get_by_test_id("tactical-assets").click()
     pl.get_by_role("button", name="跟随主持").click()
@@ -132,12 +189,19 @@ def exercise(browser, base, out):
     kp.get_by_label("关闭弹窗").click()
     # A draft can switch between supplied templates without posting a new scene.
     kp.get_by_test_id("tactical-design").click()
-    for template, title in [("hall", "金菊救济院"), ("street", "雨夜街口")]:
+    for template, title in [("hall", "金菊救济院"), ("street", "雨夜街口"),
+                            ("sanctuary", "月下圣堂"), ("railway", "雨夜车站")]:
         kp.get_by_label("地图示例").select_option(template)
         kp.get_by_role("button", name="载入示例").click()
         kp.wait_for_function("s => document.querySelector('[data-testid=tactical-json]').value.includes(s)", arg=title)
         kp.get_by_test_id("tactical-preview").click()
         expect(kp.locator(".tac-draft .tac-field")).to_have_attribute("data-theme", template)
+        if template in ("sanctuary", "railway"):
+            expect(kp.locator(".tac-draft .tac-illustration img")).to_have_count(5)
+            source = json.loads((ASSETS / (template + ".json")).read_text("utf8"))
+            tiles = sum(ch in source["legend"] for row in source["rows"] for ch in row)
+            expect(kp.locator(".tac-draft .tac-decor")).to_have_count(tiles)
+            shot(kp, template + "-preview")
         kp.get_by_test_id("tactical-preview").click()
     kp.get_by_label("关闭弹窗").click()
     assert len(api(kp, base, room)["scenes"]["items"]) == 1
@@ -148,7 +212,7 @@ def exercise(browser, base, out):
     assert not errors, errors
     for page in (kp, pl):
         page.close()
-    print("PASS desktop and mobile, 10 stock images, 3 uploads, permissions, personal and shared appearance")
+    print("PASS desktop and mobile, stock catalog, 3 uploads, permissions, personal and shared appearance")
 
 
 if __name__ == "__main__":

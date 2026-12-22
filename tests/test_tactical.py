@@ -1,6 +1,7 @@
 """Native battle maps. No external models or persistent accounts."""
 
 import copy
+import hashlib
 import io
 import json
 import re
@@ -108,7 +109,7 @@ class TacticalTests(unittest.TestCase):
     def test_art_examples_keep_rendering_independent_from_rules(self):
         kinds = set()
         figures = set()
-        for name in ("hall", "street"):
+        for name in ("hall", "street", "sanctuary", "railway"):
             spec = example(name)
             self.create(**spec)
             board = self.view(self.pl)["tactical"]
@@ -130,6 +131,56 @@ class TacticalTests(unittest.TestCase):
                 image.load()
                 if key not in ("hall", "street"):
                     self.assertEqual(image.getchannel("A").getextrema(), (0, 255))
+
+    def test_stock_art_files_and_all_variants(self):
+        from bridge.encounter_guide import ART_GUIDE
+
+        root = Path(__file__).resolve().parents[1] / "web/v3/media/tactical"
+        bases = {"archer", "mage", "cleric", "warden", "knight", "beast", "detective",
+                 "civilian", "nurse", "officer", "cultist"}
+        self.assertTrue({"hall", "street", "harbor", "keep", "wild"} <= set(tactical.THEMES))
+        for base in bases:
+            variants = [key for key in tactical.ART if key.startswith(base + "-")]
+            self.assertIn(base, tactical.ART)
+            self.assertGreaterEqual(len(variants), 2)
+            self.create(tokens=[dict(at=cell, name="同职", art=art)
+                                for cell, art in zip(("A1", "B2", "C3"), [base, *variants])])
+            self.assertEqual([t["art"] for t in self.view(self.pl)["tokens"]], [base, *variants[:2]])
+        sprites = {"pin", "archer", "mage", "cleric", "detective", "knight", "beast"}
+        encoded = set()
+        for group, ids in tactical.BUILTINS.items():
+            for key in ids:
+                with self.subTest(key=key):
+                    self.assertRegex(key, r"^[a-z][a-z0-9-]{0,31}$")
+                    self.assertIn(key, re.findall(r"[a-z][a-z0-9-]*", ART_GUIDE))
+                    self.assertEqual(tactical.artwork(key, group, {}), key)
+                    for wrong in tactical.BUILTINS.keys() - {group}:
+                        with self.assertRaises(ValueError):
+                            tactical.artwork(key, wrong, {})
+                    if key in sprites:
+                        continue
+                    path = root / (("island" if key == "harbor" else key) + ".webp")
+                    digest = hashlib.sha256(path.read_bytes()).digest()
+                    self.assertNotIn(digest, encoded, key)
+                    encoded.add(digest)
+                    with Image.open(path) as im:
+                        im.load()
+                        self.assertEqual(im.format, "WEBP")
+                        if group == "background":
+                            self.assertGreaterEqual(im.width, 960)
+                        else:
+                            self.assertEqual(im.getchannel("A").getextrema(), (0, 255))
+
+    def test_new_terrain_presets_can_be_changed_on_one_square(self):
+        sid = self.create()
+        for art, rule in tactical.CATALOG["terrain"].items():
+            self.act(self.kp, "scene.settings", scene=sid, terrain=dict(at="B3", art=art, **rule))
+            board = self.view(self.pl)["tactical"]
+            self.assertEqual(tactical.kind(board, (1, 2)), rule["kind"])
+            self.assertEqual(board["legend"][board["rows"][2][1]]["art"], art)
+        self.act(self.kp, "scene.settings", scene=sid,
+                 terrain=dict(at="B3", kind="floor", name="幻象", art="firepit"))
+        self.assertEqual(tactical.kind(self.view()["tactical"], (1, 2)), "floor")
 
     def test_invalid_specs_atomic_and_permissions(self):
         sid = self.create()

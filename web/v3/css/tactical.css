@@ -541,6 +541,13 @@
 .tac-library .art-gallery section + section { margin-top: 18px; }
 .tac-library .art-gallery h4 { margin: 0 0 8px; font-size: 13px; color: var(--ink-secondary); }
 .tac-library .art-grid { display: grid; gap: 11px; grid-template-columns: repeat(auto-fill,minmax(110px,1fr)); }
+/* Keep each original and its two variants together, including on phones. */
+.tac-library .art-grid[data-kind=token] { grid-template-columns: repeat(6,minmax(0,1fr)); }
+.tac-library .art-grid button[data-art=pin] {
+  grid-column: 1 / -1; grid-template-columns: 50px 1fr; justify-content: start; align-items: center; text-align: left;
+}
+.tac-library button[data-art=pin] .art-picture { height: 46px; aspect-ratio: auto; }
+.tac-library button[data-art=pin] .tac-pin { height: 32px; font-size: 18px; }
 .tac-library .art-grid[data-kind=background] { grid-template-columns: repeat(auto-fill,minmax(200px,1fr)); }
 .tac-library .art-grid[data-kind=terrain] { grid-template-columns: repeat(auto-fill,minmax(157px,1fr)); }
 .tac-library .art-grid button {
@@ -555,6 +562,7 @@
 }
 .tac-library .art-picture {
   display: grid; place-items: center; overflow: hidden; width: 100%; aspect-ratio: 1 / 1.25;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
   background: radial-gradient(ellipse at 45% 88%, #637263, #253b38 78%); --accent: #ffe6ab;
 }
 .tac-library [data-kind=background] .art-picture { aspect-ratio: 1.8; }
@@ -562,7 +570,7 @@
 .tac-library .art-picture img { object-fit: cover; height: 100%; width: 100%; min-height: 0; }
 .tac-library [data-kind=terrain] img { object-fit: contain; padding: 7px; }
 .tac-library .art-picture .tac-art { height: 93%; filter: drop-shadow(0 3px 4px #00100c85); }
-.tac-library .art-picture .tac-uploaded { width: 94%; min-height: 0; aspect-ratio: auto; }
+.tac-library .art-picture :is(.tac-uploaded,.tac-illustration) { width: 94%; min-height: 0; aspect-ratio: auto; }
 .tac-library .art-picture .tac-pin { height: 48%; }
 .tac-library .art-caption { font: 600 14px/1.2 var(--font-sans); padding: 10px 6px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .tac-library .art-summary { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 14px; }
@@ -570,6 +578,7 @@
 @media (max-width: 600px) {
   .tac-library .art-tabs button { padding-inline: 10px; }
   .tac-library .art-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px; }
+  .tac-library .art-caption { font-size: 12px; padding-inline: 3px; }
   .tac-library .art-grid:is([data-kind=background], [data-kind=terrain]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .tac-library .art-settings label { flex-basis: 90px; }
   .tac-library .art-settings label:first-child:not(:only-child) { flex-basis: 55px; }
@@ -578,13 +587,24 @@
   .tac-library .art-summary { display: none; }
 }
 
+@media (max-width: 760px) {
+  .tac-library .art-grid[data-kind=token] { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (min-height: 650px) {
+  .tac-library .modal-body { display: flex; gap: 0; min-height: 0; overflow: hidden; }
+  .tac-library .modal-body > :not(.art-gallery) { flex: none; }
+  .tac-library .art-gallery { overflow: auto; padding: 3px; overscroll-behavior: contain; }
+}
+
 /* Public bestiary images and private, card-bound portraits share the piece frame. */
 .tac-art.tac-cutout > img { display: block; object-fit: contain; height: 100%; width: 100%; }
 .tac-art.tac-monster { aspect-ratio: 1; }
 .tac-unit .tac-art.tac-monster { position: relative; top: 40%; height: 54%; }
-.tac-unit .tac-uploaded img { object-position: center bottom; }
-.tac-roster .tac-art:is(.tac-monster,.tac-uploaded) { margin: 0 4px; height: 100%; width: 40px; }
-.tac-profile .tac-art:is(.tac-monster,.tac-uploaded) { height: 92%; width: 46%; right: 0; }
+.tac-art.tac-illustration { aspect-ratio: 2 / 3; }
+.tac-unit .tac-illustration { position: relative; left: 50%; transform: translateX(-50%); }
+.tac-unit :is(.tac-uploaded,.tac-illustration) img { object-position: center bottom; }
+.tac-roster .tac-art:is(.tac-monster,.tac-uploaded,.tac-illustration) { margin: 0 4px; height: 100%; width: 40px; }
+.tac-profile .tac-art:is(.tac-monster,.tac-uploaded,.tac-illustration) { height: 92%; width: 46%; right: 0; }
 .tac-library .monster-search { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr) auto; }
 .tac-library .monster-search input { min-width: 0; width: 100%; }
 .tac-library .monster-pages { display: flex; align-items: center; gap: 6px; margin: 8px 0; }

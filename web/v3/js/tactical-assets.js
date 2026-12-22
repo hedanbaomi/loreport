@@ -4,11 +4,10 @@ import { el, openModal, toast } from "./dom.js";
 import { hasPerm, isRoomWritable } from "./contract.js";
 import { figure } from "./tactical-board.js";
 import { monsterGallery } from "./bestiary.js";
-import { artURL, isUpload, personalTheme, savePersonalTheme, stocks } from "./tactical-grid.js";
+import { artURL, isUpload, personalTheme, savePersonalTheme, stocks, terrainArt } from "./tactical-grid.js";
 
 const kinds = { background: "背景", token: "棋子", terrain: "地形" };
 const rules = { cover: "掩体", difficult: "困难地形", hazard: "危险区", wall: "墙体", floor: "可通行" };
-const stockRules = { desk: "cover", electric: "hazard", chairs: "difficult", rubble: "difficult" };
 const button = (label, onClick, props = {}) => el("button", { type: "button", onClick, ...props }, label);
 const field = (title, control) => el("label", null, el("span", null, title), control);
 const artList = view => (view.tacticalAssets || []).filter(x => isUpload(x.id) && Object.hasOwn(kinds, x.kind));
@@ -19,7 +18,7 @@ export function canUploadArt(view) {
 }
 
 function thumbnail(view, item) {
-  if (item.kind === "token") return figure({ art: item.id, name: "名" }, view);
+  if (item.kind === "token") return figure({ art: item.id, name: "名" }, view, true);
   return el("img", { src: artURL(view, item.kind, item.id), alt: "", loading: "lazy" });
 }
 
@@ -63,7 +62,7 @@ export function openArtLibrary(initial, act) {
       node.setAttribute("aria-pressed", String(item?.id === node.dataset.art));
     }
     if (kind === "terrain") {
-      effect.value = stockRules[item.id] || "cover";
+      effect.value = terrainArt[item.id]?.kind || "cover";
       terrainName.value = item.name;
     }
     updateActions();
@@ -99,6 +98,7 @@ export function openArtLibrary(initial, act) {
   }
   function activate(next) {
     reset();
+    gallery.scrollTop = 0;
     monsters = next === "monsters";
     kind = monsters ? "token" : next;
     choose.hidden = monsters;

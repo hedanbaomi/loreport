@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "name": "月下圣堂 · 残火",
+  "theme": "sanctuary",
+  "activate": true,
+  "fog": false,
+  "scale": 5,
+  "unit": "尺",
+  "legend": {
+    "F": {"name": "燃烧火坑", "kind": "hazard", "art": "firepit"},
+    "A": {"name": "熄灭篝火", "kind": "floor", "art": "ashes"},
+    "W": {"name": "黏性蛛网", "kind": "difficult", "art": "web"},
+    "C": {"name": "断裂石柱", "kind": "wall", "art": "column"},
+    "I": {"name": "碎裂冰面", "kind": "difficult", "art": "ice"},
+    "S": {"name": "尖刺陷坑", "kind": "hazard", "art": "spikes"}
+  },
+  "rows": [
+    "...........",
+    ".C.......C.",
+    ".......W...",
+    "...A.......",
+    "........I..",
+    ".C...F...C.",
+    "...........",
+    "..S........",
+    ".......W...",
+    ".C.......C.",
+    "..........."
+  ],
+  "tokens": [
+    {"name": "玉灯法师", "at": "C7", "side": "party", "art": "mage-jade"},
+    {"name": "晨辉祭司", "at": "F10", "side": "party", "art": "cleric-dawn"},
+    {"name": "守誓者", "at": "D6", "side": "party", "art": "knight-lion"},
+    {"name": "执火者", "at": "G2", "side": "hostile", "art": "mage-ember"},
+    {"name": "白面祭司", "at": "H5", "side": "hostile", "art": "cultist-veiled"}
+  ]
+}

@@ -5,7 +5,9 @@ import { artNames, artURL, bestiary, gridFor, isUpload, personalTheme, vitals } 
 
 const px = n => n + "px";
 const point = p => ({ left: px(p.left), top: px(p.top) });
-export function figure(t, view) {
+// These entries are composed from the original CSS sprite sheets.
+const legacyArt = new Set(["pin", "mage", "archer", "cleric", "detective", "knight", "beast", "warden"]);
+export function figure(t, view, thumbnail = false) {
   const portrait = isUpload(t.portrait) && artURL(view, "token", t.portrait);
   const monster = !portrait && bestiary.get(t.art);
   if (portrait || monster) {
@@ -22,10 +24,14 @@ export function figure(t, view) {
   const art = isUpload(t.art) ? "uploaded" : Object.hasOwn(artNames, t.art) ? t.art :
     t.art?.startsWith("monster:") ? "beast" : "pin";
   const sprite = el("span", { class: "tac-art tac-" + art, "aria-hidden": "true" });
-  if (art === "uploaded" || ["nurse", "civilian", "officer", "cultist"].includes(art)) {
+  if (art === "uploaded") {
     const url = artURL(view, "token", t.art);
     if (url) sprite.style.backgroundImage = 'url("' + url + '")';
     sprite.classList.add("tac-cutout");
+  } else if (!legacyArt.has(art)) {
+    sprite.classList.add("tac-cutout", "tac-illustration");
+    sprite.append(el("img", { alt: "", decoding: "async", loading: thumbnail ? "lazy" : "eager",
+      src: artURL(view, "token", art), onError: () => sprite.replaceWith(figure({ ...t, art: "pin" }, view)) }));
   }
   if (art === "pin") {
     sprite.textContent = [...t.name][0];

@@ -61,6 +61,7 @@ FILES = (
     "integrations/deepseek_qq/qq-bridge.patch",
     "web/agent-setup.md",
     "web/v3/media/monsters.json",
+    "web/v3/media/tactical-art.json",
     "integrations/mcp_stdio.py",
     "tests/acceptance_external.py",
 )

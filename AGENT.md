@@ -23,7 +23,7 @@
 | `campaign_library.py`、`library_ingest.py`、`web/library.js` | 战役资料库。以房间 ID 和文件 ID 联合查找。ZIP 在内存中校验，虚拟路径不得用于主机文件读写。AI 查阅还要核验租约、任务和资料版本。 |
 | `helpers.py`、`loreport_cli/helper.py`、`web/helpers.js` | 辅助 Agent 的单房间授权、无 Cookie 下载客户端和授权管理面板。读取不得超出本人和所选席位的共同可见范围。代操作按白名单走真人席位，禁止代演和凭证混用。 |
 | `web/v3/media/monsters.json`、`web/v3/js/bestiary.js`、`web/v3/js/portrait.js` | 公开怪物编号、图源、署名和本团角色立绘。`tactical.py` 启动时读取同一份索引，精简服务端和 Colab 包须一并携带。 |
-| `tactical_assets.py`、`web/v3/js/tactical-assets.js` | 本战役战棋背景、棋子和地形。上传复用 `media.validate_image`，冷场景存元数据，`map_assets` 以房间和素材编号存储字节。详见 [战棋素材](docs/tactical-maps.md#战棋素材)。 |
+| `web/v3/media/tactical-art.json`、`tactical_assets.py`、`web/v3/js/tactical-assets.js` | 内置背景、棋子与地形以静态清单为准，`tactical.py` 和浏览器共用，精简服务端与 Colab 也须携带。本团上传另行授权。上传复用 `media.validate_image`，冷场景存元数据，`map_assets` 以房间和素材编号存储字节。详见 [战棋素材](docs/tactical-maps.md#战棋素材)。 |
 | `media.py`、`web/media-shared.js`、`web/media-ui.js` | 服务器校验图片并按消息、身份或战役授权。浏览器使用附件队列、头像、身份切换与桌面背景。 |
 | `bridge/media.py` | 标准库实现的聊天图片下载、校验、按回合选择、缓存清理和回查。服务端镜像和下载包均需包含本文件。 |
 | `character_library.py` | 真人账号的个人卡库、文本解析、版本及带入预检。前端使用 `web/character-vault.js` 和 `web/character-vault-ui.js`，战役副本和审核由 `game.py` 处理。 |
@@ -120,7 +120,7 @@
 | 用途 | 命令 |
 | :--- | :--- |
 | 安装服务端依赖 | `py -3.11 -m pip install -r requirements.txt` |
-| 战棋素材与隔离 | `py -3.11 -B -m unittest discover -s tests -k test_tactical_assets. -k test_tactical_art_context.` 和 `py -3.11 -B tests/tactical_art_browser.py`。覆盖私有上传、跨房拒绝、迷雾、角色撤权、选用图片和本机背景。 |
+| 战棋素材与隔离 | `py -3.11 -B -m unittest discover -s tests -k test_tactical_assets. -k test_tactical_art_context.` 和 `py -3.11 -B tests/tactical_art_browser.py`。覆盖桌面和手机浏览内置图库、换图与地形预设、私有上传、跨房拒绝、迷雾、角色撤权和本机背景。 |
 | 卡面动作与逐格移动 | `py -3.11 -B -m unittest discover -s tests -k test_battle_catalog. -k test_tactical_movement.`，以及 `py -3.11 -B tests/tactical_catalog_browser.py`、`tests/tactical_grid_browser.py`、`tests/tactical_path_browser.py`。验证卡主补列、反应、裁定分批、审批及动效。 |
 | AI 建图与战棋联机 | `py -3.11 -B -m unittest discover -s tests -p test_tactical.py` 和 `py -3.11 -B tests/tactical_browser.py`。后者用 Playwright 连接临时战役，可传 `--out` 保存截图。 |
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |

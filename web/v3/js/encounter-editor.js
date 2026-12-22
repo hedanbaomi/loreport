@@ -2,7 +2,7 @@ import { el, openModal, toast } from "./dom.js";
 import { normalizeRuleset } from "./contract.js";
 import { createActionEditor, decodeActions } from "./action-editor.js";
 import { button } from "./tactical-controls.js";
-import { sideNames, choices, cellName } from "./tactical-grid.js";
+import { sideNames, choices, cellName, mapExamples } from "./tactical-grid.js";
 
 const field = (label, node) => el("label", { class: "field" }, el("span", { class: "field-label" }, label), node);
 const group = (...nodes) => el("div", { class: "enc-fields" }, nodes);
@@ -85,10 +85,8 @@ export function editEncounter(view, act, source) {
   const name = input(source?.name || "", "例如 码头伏击", { "data-testid": "encounter-name" });
   const notes = el("textarea", { rows: 2, value: source?.notes || "", maxlength: 2000, placeholder: "模组出处、特殊规则或尚需核对的数值" });
   const scenes = (view.scenes?.items || []).filter(s => s.tactical && s.visibility === "all");
-  const templates = [["harbor","雾港 · 旧码头"], ["marsh","芦苇荡 · 断桥"], ["keep","暮钟堡 · 守夜厅"],
-    ["hall","金菊救济院 · 前厅"], ["street","旧城 · 雨夜街口"]];
   const mapSelect = select([...(source ? [["copy", source.map.name + " · 模板原图"]] : []),
-    ...scenes.map(s => ["scene/" + s.id, "本团 · " + s.name]), ...templates], source ? "copy" : undefined);
+    ...scenes.map(s => ["scene/" + s.id, "本团 · " + s.name]), ...mapExamples], source ? "copy" : undefined);
   mapSelect.dataset.testid = "encounter-map";
   const summary = hint("");
   const units = new Map();

@@ -1219,6 +1219,8 @@ def tactical_instructions(turn):
         "only if authorized. Pending is not approval. Do not infer hidden cells or omitted tokens."
     )
     if admin:
+        from .encounter_guide import ART_GUIDE
+
         if snapshot.get("library") and _has_perm(me, "modules"):
             guide += (
                 " For a map from a module, read the encounter and terrain files together via library.query "
@@ -1233,16 +1235,14 @@ def tactical_instructions(turn):
             '"rows":["..~..",".#~..",".....","..~+."],'
             '"tokens":[{"at":"A1","initiative":"UNIT_ID","side":"party","art":"archer"}]}}. '
             "2-24 equal rows, 2-24 columns. scale = distance per square. Match art to the description. "
-            "Themes harbor/keep/wild/hall (旧式大厅)/street (旧城街道). "
             "Omit legend for built-in symbols. Custom legend keys must be single A-Z letters, "
-            'e.g. {"D":{"kind":"cover","name":"桌子","art":"desk"}}. Optional art also includes '
-            "chairs (倒椅, difficult), electric (漏电电线, hazard), rubble (瓦砾). "
-            "kind sets rules. No overlay for secrets on public terrain. "
+            'e.g. {"D":{"kind":"cover","name":"桌子","art":"desk"}}. '
+            + ART_GUIDE
+            + "No overlay for secrets on public terrain. "
             "Use exact game.initiative IDs, including hidden units. Their secrecy is inherited. "
             "Never add a hidden field to tokens. For secret unbound pieces use visibility:[] and no seat. "
             "Token fields only: at, initiative (or name when unbound), art, side, size, visibility, seat, "
-            "sight, hp, max_hp, status. Art pin/warden/knight/detective/beast/archer/mage/cleric/"
-            "civilian (平民)/nurse (护士)/officer (巡警)/cultist (教徒), "
+            "sight, hp, max_hp, status. "
             "For monsters use their standard names (熊地精A, Goblin 2, 深潜者); omit art to match "
             "the public bestiary, or use monster:bugbear, monster:goblin, monster:deep-one, etc. "
             "Only known catalog IDs work. Never supply image URLs. "

@@ -48,6 +48,8 @@ class EncounterGuideTest(unittest.TestCase):
         self.assertNotIn("SECRET", str(result))
         self.assertIn("game.encounter_prepare", result["encounterGuide"])
         self.assertIn("library.query", result["encounterGuide"])
+        for art in ("mage-jade", "cleric-dawn", "firepit", "sanctuary"):
+            self.assertIn(art, result["encounterGuide"])
         self.assertEqual(result["encounter"]["request"]["scene"], "hall")
         row = result["encounter"]["cards"][0]
         self.assertEqual(row["archive"]["武器"], "射程80尺")
@@ -74,6 +76,7 @@ class EncounterGuideTest(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(result, ensure_ascii=False).encode()), 5000)
         self.assertTrue(result["encounter"]["truncated"])
         self.assertIn("card.query", result["encounterGuide"])
+        self.assertNotIn("mage-jade", result["encounterGuide"])
         self.assertEqual(result["encounter"]["cards"][0]["core"], {"弓": 4})
         self.assertEqual(build(self.view, self.job, budget=32), {})
 

@@ -15,8 +15,26 @@ async function loadBestiary() {
   }
 }
 
-// Only this shipped list supplies remote URLs. Room data carries IDs only.
-export const bestiary = await loadBestiary();
+async function loadArt() {
+  try {
+    const response = await fetch(new URL("../media/tactical-art.json", import.meta.url));
+    if (!response.ok) return null;
+    const catalog = await response.json();
+    for (const group of ["background", "token", "terrain"]) {
+      const section = catalog[group];
+      if (!section || !Object.keys(section).length || !Object.entries(section).every(([key, entry]) =>
+        /^[a-z][a-z0-9-]{0,31}$/.test(key) && (group === "terrain"
+          ? typeof entry?.name === "string" && ["cover", "difficult", "hazard", "wall", "floor"].includes(entry.kind)
+          : typeof entry === "string"))) return null;
+    }
+    return catalog;
+  } catch {
+    return null;
+  }
+}
+
+const [monsters, catalog] = await Promise.all([loadBestiary(), loadArt()]);
+export const bestiary = monsters;
 
 const monsterNames = new Map([...bestiary.values()].flatMap(m =>
   [m.name, m.en, ...m.aliases].map(name => [name.toLowerCase(), m.id])));
@@ -26,14 +44,24 @@ function defaultArt(name) {
     key.replace(/[\s#·_-]*[（(]?(?:[0-9]{1,3}|[a-z甲乙丙丁戊己庚辛壬癸])[)）]?$/, "").trim()) || "pin";
 }
 
-export const artNames = {
+// The original art stays usable during a missing or interrupted catalog request.
+export const artNames = catalog?.token || {
   pin: "房间头像 / 姓名棋", archer: "射手", mage: "法师", cleric: "治疗者", warden: "剑士",
   knight: "骑士", beast: "巨兽", detective: "调查员",
   civilian: "平民", nurse: "护士", officer: "巡警", cultist: "教徒",
 };
-export const themeNames = { hall: "旧式大厅", street: "雨夜街道", harbor: "港口", keep: "城堡", wild: "野外" };
-export const propNames = { desk: "木桌", chairs: "倒椅", electric: "漏电电线", rubble: "碎石" };
+export const themeNames = catalog?.background || { hall: "旧式大厅", street: "雨夜街道", harbor: "港口", keep: "城堡", wild: "野外" };
+export const terrainArt = catalog?.terrain || {
+  desk: { name: "木桌", kind: "cover" }, chairs: { name: "倒椅", kind: "difficult" },
+  electric: { name: "漏电电线", kind: "hazard" }, rubble: { name: "碎石", kind: "difficult" },
+};
+export const propNames = Object.fromEntries(Object.entries(terrainArt).map(([id, item]) => [id, item.name]));
 export const stocks = { background: themeNames, token: artNames, terrain: propNames };
+export const mapExamples = [
+  ["harbor", "雾港 · 旧码头"], ["marsh", "芦苇荡 · 断桥"], ["keep", "暮钟堡 · 守夜厅"],
+  ["hall", "金菊救济院 · 前厅"], ["street", "旧城 · 雨夜街口"],
+  ["sanctuary", "月下圣堂 · 残火"], ["railway", "雨夜车站 · 末班车"],
+];
 export const isUpload = key => typeof key === "string" && /^room:[0-9a-f]{24}$/.test(key);
 export function choices(view, kind) {
   const choices = { ...stocks[kind] };

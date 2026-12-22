@@ -2,7 +2,13 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（AI 主持普通骰结算与末步纠错）
+## 当前交接点 · 2026-12-22（战棋内置素材扩充）
+
+- **内容**　保留原有素材，`web/v3/media/tactical/` 增加 22 个角色造型、12 种地形、8 张优先展示的背景及圣堂、车站两个示例。`tactical.py` 与浏览器使用 `web/v3/media/tactical-art.json`。`docs/tactical-map.schema.json`、两个建图入口、Colab 打包和 `bridge/encounter_guide.py`、`bridge/wake_transports.py` 的素材提示已同步。本次不改桥接协议。地形图例仍按 `kind` 判定，换图本身不触发伤害或状态。
+- **本地验证**　设置 `PYTHONPATH=.;tests` 后运行 `py -3.11 -B -m unittest -v test_tactical test_tactical_assets test_tactical_art_context test_encounter_guide test_monster_art test_character_portraits test_encounters test_wake_transports test_turn_context test_agent_download test_helper_client`，113 项通过，0 跳过。最初新目录挤占小预算任务的角色卡上下文，现于卡片和参战名单之后按余量添加。运行 `py -3.11 -B tests/pack_colab.py --open-table --output <新ZIP>`，同步修正 `tests/colab_acceptance.ipynb` 的收包清单。以 `pack_colab.pack` 分别生成普通、战役和开放团包，逐项核对两处接收清单、两份索引及 ZIP 完整性，3 组通过（59、60、61 个文件）。改动 Python 文件的 `py -3.11 -m ruff check` 和 `git diff --check` 通过。
+- **浏览器验证**　分别以 `py -3.11 -B tests/<脚本>.py --out <临时目录>` 运行 `tactical_art_browser`、`tactical_browser`、`encounter_browser`、`portrait_browser`，4 组全部通过，0 跳过。覆盖桌面与手机内置素材解码、缩略图完整性、燃烧火坑换为熄灭篝火、参与者视野、本团上传、战棋退场、战斗模板和立绘恢复。全部使用临时战役，未调用真实跑团模型。
+
+## 上一交接点 · 2026-12-22（AI 主持普通骰结算与末步纠错）
 
 - **草稿复审**　复核 `74fda61` 发现普通骰送审后仍可能请求重掷。已修复 `bridge/client.py` 和 `bridge/wake_transports.py`，保留私下送审标志，停止本次掷骰续轮。按原结构回放空白行动与提交后 502，两个新测试修复前均失败，修复后均通过。`tests/test_bridge_live.py` 另验证档案编辑仍能正常续轮。重跑下方 14 个模块的回归，236 项中 235 通过、1 项环境跳过。用下方真实模型命令复测 `free_draft`、`free_stale`、`free_change`、`combo` 各 1 轮，全部通过。共 10 次实际模型调用、6 次模拟 502。送审前未产生骰点，真人批准后只投一次。Ruff 和 `git diff --check` 通过。
 - **[PR #33](https://github.com/hedanbaomi/loreport/pull/33) 独立审查**　首版 `8974f3f` 归档全量 1,144 项中 1,136 通过、8 项跳过。空白审查复现主动送审仍可再扣值，以及丢失响应后只取回 `accepted:true` 时仍继续同批操作。另测同批待审与拒绝、误将 `change.roll` 放在外层的情形。修复前 5 项失败。已修正 `game.py`、`bridge/client.py`、`bridge/diagnostics.py` 和 `bridge/wake_transports.py`。`tests/test_settlement_receipts.py` 两种提交顺序、真实审批、骰点历史淘汰和混合回执均通过。新增脱敏回执场景 `free_masked` 及 `free_stale`、`free_change`、`twice`、`combo`、`batch` 六轮真实测试全部通过。另执行 `py -3.11 -B -m unittest -v test_settlement_receipts test_ai_diagnostics test_game test_encounter_rulings test_encounter_feedback test_helper_client`，92 通过。首次下载包比对与词条编辑重叠，缓存与磁盘不同，固定源码单跑 `py -3.11 -B -m unittest -v test_agent_download`，1 项通过。

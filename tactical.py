@@ -7,14 +7,13 @@ import re
 
 KINDS = {".": "floor", "#": "wall", "+": "cover", "~": "difficult", "!": "hazard", "-": "void"}
 SOLID = {"wall", "cover", "void"}
-THEMES = ("harbor", "keep", "wild", "hall", "street")
-ART = ("pin", "warden", "knight", "detective", "beast", "archer", "mage", "cleric",
-       "civilian", "nurse", "officer", "cultist")
-PROPS = ("desk", "chairs", "electric", "rubble")
+_MEDIA = Path(__file__).resolve().parent / "web/v3/media"
+CATALOG = json.loads((_MEDIA / "tactical-art.json").read_text("utf-8"))
+THEMES = tuple(CATALOG["background"])
+ART = tuple(CATALOG["token"])
+PROPS = tuple(CATALOG["terrain"])
 BUILTINS = {"background": THEMES, "token": ART, "terrain": PROPS}
-_MONSTERS = json.loads(
-    (Path(__file__).resolve().parent / "web/v3/media/monsters.json").read_text("utf-8")
-)["monsters"]
+_MONSTERS = json.loads((_MEDIA / "monsters.json").read_text("utf-8"))["monsters"]
 MONSTER_IDS = frozenset(row["id"] for row in _MONSTERS)
 _MONSTER_NAMES = {
     name.casefold(): row["id"]

@@ -1,5 +1,5 @@
 import { el, openModal, toast } from "./dom.js";
-import { cellName, choices, draftScene } from "./tactical-grid.js";
+import { cellName, choices, draftScene, mapExamples } from "./tactical-grid.js";
 import { mountBoard } from "./tactical-board.js";
 
 export const button = (label, action, props = {}) => el("button", { type: "button", onClick: action, ...props }, label);
@@ -30,8 +30,7 @@ export function designMap(view, act) {
     rows: "15", spellcheck: "false", "data-testid": "tactical-json", "aria-label": "战棋地图 JSON",
     style: { fontFamily: "monospace", fontSize: "13px", whiteSpace: "pre", minHeight: "150px" },
   });
-  const template = select([["harbor", "雾港 · 旧码头"], ["marsh", "芦苇荡 · 断桥"], ["keep", "暮钟堡 · 守夜厅"],
-    ["hall", "金菊救济院 · 前厅"], ["street", "旧城 · 雨夜街口"]]);
+  const template = select(mapExamples);
   template.setAttribute("aria-label", "地图示例");
   const theme = select([["", "按地图设定"], ...Object.entries(choices(view, "background"))]);
   const bind = el("input", { type: "checkbox", checked: units.length > 0, disabled: !units.length });
