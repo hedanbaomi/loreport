@@ -21,6 +21,12 @@ from storage import encode, uid
 MAX_PLANS = 12
 MAX_DRAFT_BYTES = 128 * 1024
 MAX_ROSTER = 32
+MAP_FIELDS = tactical.MAP_FIELDS - {"tokens", "activate", "visibility"}
+DRAFT_FIELDS = {"version", "request", "name", "map", "scene", "units", "notes"}
+UNIT_FIELDS = {
+    "card", "name", "core", "supplement", "at", "size", "side", "art",
+    "hidden", "score", "actions", "initiativeRoll",
+}
 ACTION_SECTION = "战棋动作"
 OPS = {
     "game.encounter_" + op
@@ -200,7 +206,7 @@ def _layout(room, data):
     else:
         spec = data["map"]
     tactical.fields(
-        spec, tactical.MAP_FIELDS - {"tokens", "activate", "visibility"}, "战斗地形"
+        spec, MAP_FIELDS, "战斗地形"
     )
     board = tactical.build(spec, room.get("scenes", {}).get("artwork"))
     scale = spec.get("scale", 1)
@@ -305,24 +311,7 @@ def _initiative(core, ruleset):
 
 
 def _unit(room, raw, ruleset, stamps):
-    tactical.fields(
-        raw,
-        {
-            "card",
-            "name",
-            "core",
-            "supplement",
-            "at",
-            "size",
-            "side",
-            "art",
-            "hidden",
-            "score",
-            "actions",
-            "initiativeRoll",
-        },
-        "战斗单位",
-    )
+    tactical.fields(raw, UNIT_FIELDS, "战斗单位")
     if (raw.get("score") is not None and type(raw["score"]) is not int) or type(
         raw.get("hidden", False)
     ) is not bool:
@@ -479,7 +468,7 @@ def _check_revision_roster(previous, units):
 def _prepare(room, seat, data, plans, ruleset, job):
     tactical.fields(
         data,
-        {"version", "request", "name", "map", "scene", "units", "notes"},
+        DRAFT_FIELDS,
         "战斗模板",
     )
     raw = data.get("units")
@@ -489,7 +478,7 @@ def _prepare(room, seat, data, plans, ruleset, job):
         or not isinstance(raw, list)
         or not 1 <= len(raw) <= MAX_ROSTER
     ):
-        raise ValueError("战斗模板须为版本 1，含 1 至 32 个单位")
+        raise ValueError(f"战斗模板须为版本 1，含 1 至 {MAX_ROSTER} 个单位")
     if len(encode(data).encode()) > MAX_DRAFT_BYTES:
         raise ValueError("战斗模板超过 128 KiB，请只保留本次遭遇的相关能力")
     request = previous = None

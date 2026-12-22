@@ -98,6 +98,28 @@ class EncounterHelpers(unittest.TestCase):
             _, state, seat = helpers.authenticate(con, self.token)
             self.assertFalse(helpers.available(con, state, seat))
 
+    def test_only_assigned_helper_receives_private_site_reference_when_opted_in(self):
+        self.host.action(self.rid, "room.settings", {"ruleset": "coc"})
+        self.promote(HOST)
+        self.pair({self.sid: READS}, ["encounter"])
+
+        def current():
+            return helper._request(self.base, "read", token=self.token, guides=True)["views"][0]
+
+        self.assertNotIn("siteGuide", current())
+        self.user.action(self.rid, "game.card_create", {"id": "guard", "name": "守卫", "npc": True, "seat": None})
+        self.user.action(self.rid, "game.encounter_request", {
+            "host": "helper", "cards": ["guard"], "brief": "EXCLUDED PRIVATE BRIEF"
+        })
+        self.assertNotIn("siteGuide", self.read()["views"][0])
+        wire = current()["siteGuide"]
+        self.assertEqual(set(wire["data"]["commands"]), {"game.encounter_prepare"})
+        self.assertIn("mage-jade", wire["data"]["art"]["token"])
+        self.assertNotIn("EXCLUDED", str(wire))
+        self.assertNotIn("room:", str(wire))
+        self.promote(["combat", "cards"])
+        self.assertNotIn("siteGuide", current())
+
     def test_host_prepares_from_original_card_and_retries_once(self):
         self.rid = self.user.api("/api/rooms", {"name": "山关", "ruleset": "dnd"})["id"]
         self.path = "/api/rooms/" + self.rid
@@ -204,6 +226,9 @@ class EncounterHelpers(unittest.TestCase):
             {"host": host, "cards": [], "brief": "仅给一位助手"},
         )
         self.assertNotIn("仅给一位助手", str(self.read()))
+        for token, assigned in ((self.token, False), (first_token, True)):
+            view = helper._request(self.base, "read", token=token, guides=True)["views"][0]
+            self.assertEqual("siteGuide" in view, assigned)
         selected = self.bot.api("/api/helper/read", token=first_token)
         self.assertIn("仅给一位助手", str(selected))
         draft = dict(

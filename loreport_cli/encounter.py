@@ -3,7 +3,7 @@
 import secrets
 import uuid
 
-from bridge import player_cards, wake_transports as wake
+from bridge import player_cards, site_guide, wake_transports as wake
 from .errors import CLIError
 
 
@@ -19,7 +19,7 @@ def _action(api, op, data):
     return api("action", {"id": uuid.uuid4().hex, "op": op, "data": data})
 
 
-def _snapshot(api, requested):
+def _snapshot(api, requested, *, context=None):
     info = api("read")
     if "encounter" not in info["actions"]:
         raise CLIError("本助手没有提交战棋草案的权限。")
@@ -82,6 +82,10 @@ def _snapshot(api, requested):
         )
     if "modules" in snapshot or "library" in snapshot:
         permissions.append("modules")
+    # A reference update cannot invalidate an in-flight draft. Always compare
+    # the actual assignment, card, map and module projections independently.
+    if context is not None and (wire := site_guide.accept(view.get("siteGuide"))):
+        context["_siteGuide"] = wire
     return snapshot
 
 
@@ -129,7 +133,8 @@ def run(args, api):
     """Only the projected snapshot crosses the model boundary, never the API closure."""
     calls, kinds, files = 0, set(), set()
     try:
-        snapshot = _snapshot(api, args.request)
+        context = {}
+        snapshot = _snapshot(api, args.request, context=context)
         if snapshot is None:
             return {"status": "no_request", "calls": 0, "queries": [], "files": 0}
         (request,) = snapshot["game"]["encounters"]["requests"]
@@ -144,7 +149,7 @@ def run(args, api):
             encounterRequest=request["id"],
             text="请按当前申请提交战棋草案。",
         )
-        context = {"snapshot": snapshot}
+        context["snapshot"] = snapshot
         receipts = []
         for step in range(3):
             if _snapshot(api, request["id"]) != snapshot:

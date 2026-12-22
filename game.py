@@ -19,6 +19,8 @@ import uuid
 
 
 MAX_ROLLS = 500
+MAX_UNIT_BATCH = 50
+SETTLE_DIRECTIONS = ("damage", "heal")
 MAX_LEDGER = 500
 MAX_PENDING_REQUESTS = 200
 MAX_HISTORY_REQUESTS = 200
@@ -1953,10 +1955,10 @@ def apply(room, seat, op, data, emit):
         entries = data.get("units")
         if (
             not isinstance(entries, list)
-            or not 1 <= len(entries) <= 50
+            or not 1 <= len(entries) <= MAX_UNIT_BATCH
             or any(not isinstance(e, dict) for e in entries)
         ):
-            raise ValueError("批量单位应为 1 至 50 项")
+            raise ValueError(f"批量单位应为 1 至 {MAX_UNIT_BATCH} 项")
         staged = copy.deepcopy(room)
         events = []
         for entry in entries:
@@ -2601,7 +2603,7 @@ def apply(room, seat, op, data, emit):
         amount = roll["total"] * (
             -1 if data.get("direction", "damage") == "damage" else 1
         )
-        if data.get("direction", "damage") not in ("damage", "heal"):
+        if data.get("direction", "damage") not in SETTLE_DIRECTIONS:
             raise ValueError("结算方向无效")
         resource = _text(data.get("key", "HP"), "资源名", 80)
         change = {

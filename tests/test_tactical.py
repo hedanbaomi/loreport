@@ -133,7 +133,11 @@ class TacticalTests(unittest.TestCase):
                     self.assertEqual(image.getchannel("A").getextrema(), (0, 255))
 
     def test_stock_art_files_and_all_variants(self):
-        from bridge.encounter_guide import ART_GUIDE
+        import site_guides
+        from bridge import site_guide
+
+        site = site_guides.reference({site_guide.MAP})
+        guide = site_guide.art_text(site["data"], "")
 
         root = Path(__file__).resolve().parents[1] / "web/v3/media/tactical"
         bases = {"archer", "mage", "cleric", "warden", "knight", "beast", "detective",
@@ -152,7 +156,7 @@ class TacticalTests(unittest.TestCase):
             for key in ids:
                 with self.subTest(key=key):
                     self.assertRegex(key, r"^[a-z][a-z0-9-]{0,31}$")
-                    self.assertIn(key, re.findall(r"[a-z][a-z0-9-]*", ART_GUIDE))
+                    self.assertIn(key, re.findall(r"[a-z][a-z0-9-]*", guide))
                     self.assertEqual(tactical.artwork(key, group, {}), key)
                     for wrong in tactical.BUILTINS.keys() - {group}:
                         with self.assertRaises(ValueError):

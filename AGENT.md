@@ -17,6 +17,7 @@
 | `scenes.py` | 战术网格地图（Pillow 迷雾像素裁剪与 AI 局部裁图）与无限画布线索白板 |
 | `tactical.py`、`web/v3/js/tactical*.js` | 可选的战棋地图 v1。服务端校验布局、占地和路径，`scenes.py` 管权限与分席投影，战斗面板使用原生先攻、检定和角色卡。协议及样例见 [接口文档](docs/tactical-maps.md)。 |
 | `encounters.py`、`encounter_reviews.py`、`encounter_runtime.py`、`battle_rules.py`、`battle_effects.py`、`battle_catalog.py` | 本团战斗模板、真人复核、分步掷骰和状态。仅服务器生成骰点。真人 PL 决定自己的掷骰方式。按先攻单位绑定清理退场状态，按原卡映射记生命值。清理旧模板和读取模板内容分别授权。`web/v3/js/encounter-rolls.js` 按本席回执匹配结果，`dice-display.js`、`dice-geometry.js` 与 `dice-tray.js` 只负责骰面和动画。AI 和辅助 Agent 不代审或代点。见[规则与边界](docs/encounters.md)。 |
+| `site_guides.py`、`bridge/site_guide.py` | 站点以现有校验定义和内置素材生成主持参考，桥接校验结构并按任务固定内容。只用于组装说明，不能授予权限、改变重试策略或提供可执行内容。见[接口](docs/frontend-api.md#site-guides)。 |
 | `bridge/encounter_guide.py`、`loreport_cli/encounter.py` | 主持与辅助 AI 只接收授权投影。私人建模请求只允许查询及一次草案提交，不得附加公开回复或自动确认。 |
 | `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
@@ -120,6 +121,7 @@
 | 用途 | 命令 |
 | :--- | :--- |
 | 安装服务端依赖 | `py -3.11 -m pip install -r requirements.txt` |
+| 站点主持参考 | `py -3.11 -B -m unittest discover -s tests -p test_site_guides.py -v`，另用 `py -3.11 -B tests/site_guide_restart.py` 验证实际更换临时服务端后，原桥接接续旧回执并在下一任务采用新素材和指令上限。 |
 | 战棋素材与隔离 | `py -3.11 -B -m unittest discover -s tests -k test_tactical_assets. -k test_tactical_art_context.` 和 `py -3.11 -B tests/tactical_art_browser.py`。覆盖桌面和手机浏览内置图库、换图与地形预设、私有上传、跨房拒绝、迷雾、角色撤权和本机背景。 |
 | 卡面动作与逐格移动 | `py -3.11 -B -m unittest discover -s tests -k test_battle_catalog. -k test_tactical_movement.`，以及 `py -3.11 -B tests/tactical_catalog_browser.py`、`tests/tactical_grid_browser.py`、`tests/tactical_path_browser.py`。验证卡主补列、反应、裁定分批、审批及动效。 |
 | AI 建图与战棋联机 | `py -3.11 -B -m unittest discover -s tests -p test_tactical.py` 和 `py -3.11 -B tests/tactical_browser.py`。后者用 Playwright 连接临时战役，可传 `--out` 保存截图。 |

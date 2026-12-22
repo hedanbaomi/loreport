@@ -108,7 +108,11 @@ class Diagnostics(unittest.TestCase):
         import battle_rules
 
         self.assertEqual(diagnostics._ACTION_TEXT, battle_rules._TEXT)
-        self.assertEqual(diagnostics._ACTION_OPTIONS, battle_rules._OPTIONS)
+        self.assertEqual(set(diagnostics.FALLBACK_OPTIONS), set(battle_rules._OPTIONS))
+        current = battle_rules.action_reference()["options"]
+        for key, values in current.items():
+            for value in values:
+                self.assertIsNone(diagnostics.action_option_hint({key: value}, current))
         hint = client._prepare_hint(
             {"units": [{}, {"actions": [{}, {"slot": SECRET}]}]}
         )

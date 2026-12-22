@@ -20,7 +20,7 @@ from ctypes import wintypes
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import diagnostics
+from . import diagnostics, site_guide
 
 
 class WakeTransportError(RuntimeError):
@@ -1201,7 +1201,7 @@ def _tactical_assets(snapshot):
     return result
 
 
-def tactical_instructions(turn):
+def tactical_instructions(turn, *, reference=None, include_art=True):
     snapshot = turn.get("context", {}).get("snapshot", {})
     job = turn["job"]
     if (job.get("channel") != "ic" or snapshot.get("archived")
@@ -1221,6 +1221,21 @@ def tactical_instructions(turn):
     if admin:
         from .encounter_guide import ART_GUIDE
 
+        reference = reference or {}
+        spec = reference.get(site_guide.MAP)
+        if spec:
+            fields = (
+                "scene.tactical fields: " + ", ".join(spec["fields"])
+                + ". tokens[] fields: " + ", ".join(spec["tokens"])
+                + f". At most {spec['maxTokens']} tokens and {spec['maxLegend']} legend entries. "
+            )
+        else:
+            fields = (
+                "Token fields only: at, initiative (or name when unbound), art, side, size, visibility, seat, "
+                "sight, hp, max_hp, status. "
+            )
+        art = site_guide.art_text(reference, ART_GUIDE) if include_art else ""
+
         if snapshot.get("library") and _has_perm(me, "modules"):
             guide += (
                 " For a map from a module, read the encounter and terrain files together via library.query "
@@ -1231,21 +1246,21 @@ def tactical_instructions(turn):
             " When a new battle map is requested, even during combat, use scene.tactical, never scene.create. "
             "Reuse an existing battlefield unless a new one is requested. Do not start or advance combat to map it. "
             'Example intent (replace the layout and all IDs): {"op":"scene.tactical","data":{"version":1,'
-            '"name":"Ford","activate":true,"fog":false,"theme":"wild","scale":5,"unit":"尺",'
+            '"name":"Ford","activate":true,"fog":false,"scale":5,"unit":"尺",'
             '"rows":["..~..",".#~..",".....","..~+."],'
-            '"tokens":[{"at":"A1","initiative":"UNIT_ID","side":"party","art":"archer"}]}}. '
+            '"tokens":[{"at":"A1","initiative":"UNIT_ID","side":"party"}]}}. '
             "2-24 equal rows, 2-24 columns. scale = distance per square. Match art to the description. "
             "Omit legend for built-in symbols. Custom legend keys must be single A-Z letters, "
-            'e.g. {"D":{"kind":"cover","name":"桌子","art":"desk"}}. '
-            + ART_GUIDE
+            'e.g. {"D":{"kind":"cover","name":"桌子"}}. '
+            + fields + art
             + "No overlay for secrets on public terrain. "
             "Use exact game.initiative IDs, including hidden units. Their secrecy is inherited. "
             "Never add a hidden field to tokens. For secret unbound pieces use visibility:[] and no seat. "
-            "Token fields only: at, initiative (or name when unbound), art, side, size, visibility, seat, "
-            "sight, hp, max_hp, status. "
+            "Use initiative when bound, name otherwise. "
             "For monsters use their standard names (熊地精A, Goblin 2, 深潜者); omit art to match "
-            "the public bestiary, or use monster:bugbear, monster:goblin, monster:deep-one, etc. "
-            "Only known catalog IDs work. Never supply image URLs. "
+            "the public bestiary, or use a confirmed monster: ID. "
+            "Choose optional theme, tokens[].art and legend entries’ art only from the current catalogs. "
+            "Never supply image URLs. "
             "side party/hostile/neutral. Size 1-4 square anchored top left. No overlap, #,+,- block. "
             'Change tiles via scene.settings {"scene":"SCENE_ID","tiles":{"B2":"."}}. '
             "Restyle via scene.settings {scene,theme} or {scene,terrain:{at,name,kind,art}} for one cell, "
@@ -1307,14 +1322,16 @@ def previous_rolls(context, job, snapshot):
     ]
 
 
-def settlement_instructions(turn):
+def settlement_instructions(turn, *, reference=None):
     job = turn["job"]
     snapshot = turn["context"].get("snapshot", {})
     if (job.get("channel") != "ic" or job.get("encounterRequest") or snapshot.get("archived")
             or snapshot.get("kind") == "lounge" or not _has_perm(snapshot.get("me"), "cards")):
         return ""
     return (
-        "战棋动作和豁免按 encounterGuide 执行，禁止再用普通骰或手动扣值。"
+        ("game.settle 的 direction 可选 " + "/".join(reference[site_guide.SETTLE]["directions"]) + "。"
+         if reference and site_guide.SETTLE in reference else "")
+        + "战棋动作和豁免按 encounterGuide 执行，禁止再用普通骰或手动扣值。"
         "仅对战棋动作以外、确需普通骰的独立伤害或治疗，用 game.roll 投一次并 continue=true。"
         "核对成功回执 result.id 和 total。"
         + diagnostics.ROLL_SETTLEMENT
@@ -1327,7 +1344,7 @@ def settlement_instructions(turn):
     )
 
 
-def combat_instructions(turn):
+def combat_instructions(turn, *, reference=None):
     snapshot = turn.get("context", {}).get("snapshot", {})
     if (turn["job"].get("channel") == "ic" and not snapshot.get("archived")
             and snapshot.get("kind") != "lounge" and _has_perm(snapshot.get("me"), "combat")):
@@ -1344,7 +1361,9 @@ def combat_instructions(turn):
             if turn["job"]["combatHost"] == "referee":
                 return guide + "The player explicitly ended their turn. Resolve pending inputs before advancing.\n"
             return guide + "Do not end, skip, take over or advance the player's turn. Wait for explicit End Turn.\n"
-        return COMBAT_GUIDE + "\n"
+        limit = (reference or {}).get(site_guide.BATCH, {}).get("maxUnits")
+        suffix = f" game.unit_batch accepts 1-{limit} units." if limit else ""
+        return COMBAT_GUIDE + suffix + "\n"
     return ""
 
 
@@ -1444,6 +1463,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
             )
     if job.get("encounterRequest") and public_only:
         raise WakeTransportError("私密建模请求无法交给共享会话。")
+    reference = site_guide.for_turn(turn, public_only=public_only)
     player = {} if public_only else player_cards.own(snapshot, job)
     if not public_only and (player or job.get("encounterRequest") or encounter_guide.table_request(job)):
         clean_job.setdefault("action_receipts", []).extend(player_cards.receipts(snapshot, job))
@@ -1478,7 +1498,9 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
                     **_fields(layout["tactical"], ("rows", "legend", "diagonal", "theme")),
                 })
         diagnostics.guide(prompt["job"], prompt["context"])
-        payload = encounter_guide.build(snapshot, job, budget=PROMPT_BUDGET - len(_encode(prompt)) - 512)
+        payload = encounter_guide.build(
+            snapshot, job, reference=reference, budget=PROMPT_BUDGET - len(_encode(prompt)) - 512
+        )
         if not payload.get("encounter", {}).get("request"):
             raise WakeTransportError("本次战斗模板申请不可用，请核对当前席位及所选卡片。")
         prompt["context"].update(_game_material(payload))
@@ -1486,13 +1508,13 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
             raise WakeTransportError("建模资料过多，请减少同时选择的卡片或分批查阅。")
         return _encode(prompt)
     if not public_only and (job.get("combatHost") != "advance" or job.get("rulingRequests")):
-        prompt["context"].update(_game_material(encounter_guide.build(snapshot, job)))
+        prompt["context"].update(_game_material(encounter_guide.build(snapshot, job, reference=reference)))
     previous_player = player_cards.previous(context, job) if player else []
     digest = None
     if not public_only:
-        if guide := combat_instructions(turn):
+        if guide := combat_instructions(turn, reference=reference):
             prompt["context"]["combatGuide"] = guide
-        if guide := settlement_instructions(turn):
+        if guide := settlement_instructions(turn, reference=reference):
             prompt["context"]["settlementGuide"] = guide
             if earlier := previous_rolls(context, job, snapshot):
                 prompt["context"]["previousRolls"] = earlier
@@ -1561,7 +1583,9 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
         )
         if scene:
             include(view, "scene", scene)
-        if not public_only and (guide := tactical_instructions(prompt)):
+        if not public_only and (guide := tactical_instructions(prompt, reference=reference)):
+            if len(_encode(guide)) + 64 > remaining:
+                guide = tactical_instructions(prompt, reference=reference, include_art=False)
             include(prompt["context"], "tacticalGuide", guide)
             if "tacticalGuide" in prompt["context"]:
                 include(view, "tacticalAssets", _tactical_assets(snapshot))

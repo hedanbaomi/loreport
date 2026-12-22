@@ -27,6 +27,8 @@ python loreport-helper.pyz --profile ID end-turn
 python loreport-helper.pyz --profile ID encounter --model MODEL --request REQUEST_ID
 ```
 
+辅助客户端开始处理 `encounter` 时，会在首次读取中请求[站点参考](frontend-api.md#site-guides)。只有委托给本助手的建模申请才会带上这份资料。查卡或查模组途中发布的参考更新留给下一项任务。申请、读写授权、角色卡和地图仍在每次推理前后重新核对。普通 `read` 不申请这份附加数据。
+
 只有一份请求时可省略 `--request`。也可指定 `--codex-bin` 的本机绝对路径。每次最多调用三轮。先用 `read` 核对请求和选卡，必要时可分别用 `library list`、`library search 关键词`、`library read 文件ID` 查阅本团资料。手动提交使用 `action --json`，具体格式见[战斗模板接口](frontend-api.md#encounters)。返回 pending 时到战斗面板复核。单独的「执行已确认的 NPC 动作」只允许执行获准的当前 NPC 动作。没有代审或替真人点击掷骰的权限。
 
 凭证独立保存在 Windows 的 `%APPDATA%\loreport-helper` 或 POSIX 的 `~/.config/loreport-helper`，可用 `LOREPORT_HELPER_CONFIG_DIR` 指定独立私有目录。不要把人类 CLI 的凭证目录共享给辅助 Agent。以下命令仅用于完整人类会话。

@@ -31,6 +31,7 @@ def default_art(name):
 
 
 MAX_TOKENS = 64
+MAX_LEGEND = 8
 MAP_FIELDS = {
     "version", "name", "visibility", "activate", "fog", "scale", "unit", "theme",
     "rows", "legend", "tokens", "diagonal",
@@ -78,8 +79,8 @@ def build(data, assets=None):
             raise ValueError(f"{key} 应为布尔值")
     theme = artwork(data.get("theme", "harbor"), "background", assets)
     legend = data.get("legend", {})
-    if not isinstance(legend, dict) or len(legend) > 8:
-        raise ValueError("legend 最多自定义 8 种地形")
+    if not isinstance(legend, dict) or len(legend) > MAX_LEGEND:
+        raise ValueError(f"legend 最多自定义 {MAX_LEGEND} 种地形")
     for symbol, entry in legend.items():
         if not isinstance(symbol, str) or not re.fullmatch("[A-Z]", symbol):
             raise ValueError("自定义地形请用 A 到 Z 单个字母")
@@ -212,10 +213,10 @@ def set_terrain(scene, spec, assets):
         del legend[old]
     symbol = next((k for k, v in legend.items() if v == entry), None)
     if symbol is None:
-        if len(legend) >= 8:
+        if len(legend) >= MAX_LEGEND:
             unused = next((k for k in legend if not any(k in row for row in rows)), None)
             if unused is None:
-                raise ValueError("每张战棋地图最多自定义 8 种地形")
+                raise ValueError(f"每张战棋地图最多自定义 {MAX_LEGEND} 种地形")
             del legend[unused]
         symbol = next(k for k in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if k not in legend)
         legend[symbol] = entry

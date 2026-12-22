@@ -27,6 +27,7 @@ import media
 import room as rooms
 import scenes
 import scheduler
+import site_guides
 import tactical_assets
 from async_http import MAX_REQUEST_BODY, WORKERS, AsyncHTTPServer, Response
 from runtime_bus import AppRuntime, PollTarget
@@ -229,7 +230,7 @@ def helper_download():
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
         # The opt-in local drafting command reuses the same isolated model
         # transport as a seat. The helper still has only its scoped credential.
-        for module in ("__init__", "client", "diagnostics", "media", "wake_transports", "player_cards",
+        for module in ("__init__", "client", "diagnostics", "site_guide", "media", "wake_transports", "player_cards",
                        "encounter_guide", "story", "story_digest", "turn_context", "persona", "persona_files"):
             path = f"bridge/{module}.py"
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
@@ -252,6 +253,7 @@ def agent_download():
         "bridge/wake_transports.py",
         "bridge/turn_context.py",
         "bridge/diagnostics.py",
+        "bridge/site_guide.py",
         "bridge/encounter_guide.py",
         "bridge/player_cards.py",
         "bridge/story.py",
@@ -1486,6 +1488,8 @@ class Handler:
                         result = helpers.act(app, con, grant, state, actor, data)
                     else:
                         result = helpers.read(con, grant, state, actor)
+                        if site_guides.requested(self.headers):
+                            site_guides.attach(result, state, actor, helper=True)
             return self.send(200, result)
         agent = re.fullmatch(
             r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat)", path
@@ -1742,6 +1746,8 @@ class Handler:
                         }
                         if proofs:
                             result["libraryProofs"] = proofs
+                        if site_guides.requested(self.headers):
+                            site_guides.attach(result, state, seat)
                     else:
                         raise LookupError()
             return self.send(200, result)
