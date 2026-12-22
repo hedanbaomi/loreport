@@ -192,6 +192,99 @@ class RefereeTests(unittest.TestCase):
         self.human("game.next", {})
         self.rejected(400, self.browser, RULE, data)
 
+    def test_gm_ruling_keeps_signed_bonus_advantage_and_extra_die(self):
+        self.cmd["units"][0]["actions"][4].update(
+            check="save",
+            manual=True,
+            attribute="敏捷豁免",
+            dc=15,
+            onSave="half",
+            advantage="advantage",
+            adjustment="1d4",
+        )
+        self.start()
+        req = self.play(self.command(4))
+        with patch("game.secrets.randbelow", side_effect=[1, 8, 2, 2, 2]):
+            result = self.human(RULE, self.save(req))
+        first, second = self.view()["game"]["rolls"]
+        self.assertEqual(first["detail"][0]["values"], [2, 9])
+        self.assertEqual(first["total"], 15)
+        self.assertEqual(second["total"], 6)
+        self.assertEqual(result["saves"][0]["damage"], 3)
+        self.assertEqual(self.view()["game"]["cards"][1]["core"]["HP"], 27)
+
+    def _pending_damage_on_end(self, click_first):
+        self.pl.action(self.room_id, "game.encounter_auto", dict(enabled=False))
+        self.auto_kp()
+        req = self.play(self.command(4))
+        first, _ = self.prompt()
+        self.ask(first)
+        self.pl.action(self.room_id, "game.end_turn", {})
+        end, _ = self.prompt()
+        waiting = self.server.action(RULE, self.save(req), "save-wait", job=end["id"])
+        self.assertEqual(waiting["status"], "waiting")
+        if not click_first:
+            self.ask(end, "manual")
+        (pending,) = self.view(self.pl)["game"]["encounters"]["rollRequests"]
+        response = self.pl.action(
+            self.room_id, "game.encounter_roll", dict(id=pending["id"]), "click"
+        )
+        self.assertEqual(response["status"], "resolved")
+        if click_first:
+            self.assertEqual(
+                [j["id"] for j in self.server.state()["jobs"]], [end["id"]]
+            )
+            self.ask(end, "manual")
+        (after,) = self.server.state()["jobs"]
+        self.assertNotEqual(after["id"], end["id"])
+        self.assertEqual(after["combatHost"], "advance")
+        self.assertFalse(self.active()["pending"])
+        self.assertTrue(self.view()["game"]["ended"])
+        self.assertEqual(
+            response,
+            self.pl.action(
+                self.room_id, "game.encounter_roll", dict(id=pending["id"]), "click"
+            ),
+        )
+        self.server.action("game.next", {}, "advance", job=after["id"])
+        self.server.action(
+            "bridge.reply", dict(job=after["id"], text="下一位"), "closed"
+        )
+        self.assertFalse(self.server.state()["jobs"])
+        self.assertEqual(len(self.view()["game"]["rolls"]), 2)
+
+    def test_resume_once_when_damage_arrives_after_host_reply(self):
+        self._pending_damage_on_end(click_first=False)
+
+    def test_resume_once_when_damage_arrives_before_host_reply(self):
+        self._pending_damage_on_end(click_first=True)
+
+    def test_manual_damage_must_not_lose_the_second_action_in_the_same_batch(self):
+        self.cmd["units"][0]["actions"].append(
+            dict(name="短鸣", kind="control", check="manual", slot="bonus")
+        )
+        self.pl.action(self.room_id, "game.encounter_auto", dict(enabled=False))
+        self.auto_kp()
+        with patch.object(scheduler, "HOST_PAUSE", 30):
+            first = self.play(self.command(4))
+            second = self.play(self.command(6))
+            self.human("ai.wake", {"seat": self.seat})
+        job, items = self.prompt()
+        self.assertEqual(
+            [r["id"] for r in items], [first["request"], second["request"]]
+        )
+        reply = self.server.action(RULE, self.save(first), "save-first", job=job["id"])
+        self.assertEqual(reply["status"], "waiting")
+        self.ask(job, "wait-for-player")
+        (die,) = self.view(self.pl)["game"]["encounters"]["rollRequests"]
+        self.pl.action(self.room_id, "game.encounter_roll", {"id": die["id"]})
+        follow, rest = self.prompt()
+        self.assertNotEqual(job["id"], follow["id"])
+        self.assertEqual([r["id"] for r in rest], [second["request"]])
+        self.assertEqual(follow["combatHost"], "ruling")
+        self.assertFalse(self.view()["game"]["ended"])
+        self.assertEqual(len(self.view()["game"]["rolls"]), 2)
+
     def test_same_name_npcs_share_one_damage_roll_for_the_area(self):
         first = self.cmd["units"][1]
         self.cmd["units"].append(

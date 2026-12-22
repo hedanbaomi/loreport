@@ -146,7 +146,7 @@
 | 战斗模板与手动掷骰 | `py -3.11 -B -m unittest discover -s tests -p "test_encounter*.py"`、`test_battle*.py`、`test_roll_modes.py`、`test_compound_dice.py`。Chrome 验收运行 `tests/encounter_browser.py`、`tests/encounter_roll_browser.py`、`tests/dice_animation_browser.py`、`tests/encounter_review_browser.py`、`tests/card_actions_browser.py`。 |
 | 可选合成战斗实测 | `tests/encounter_probe.py`、`tests/encounter_spell_probe.py`、`tests/encounter_player_probe.py` 默认只做本地检查。用户明确授权后才可指定 `--model` 调用真实模型。私下重做用 `tests/encounter_revision_probe.py --model MODEL`，同样需明确授权，追加 `--exercise-refusal` 验证提交被拒后的修正。 |
 | 主持战役记忆 | `py -3.11 -B -m unittest discover -s tests -p "test_story*.py"`。仅在用户明确授权后运行真实模型验收 `py -3.11 -B tests/kp_story_probe.py --model MODEL`，验证旧记录检索、原线程续接、撤回修订和跨战役隔离。 |
-| 可选真实 Codex 战棋裁定 | 明确授权后执行 `py -3.11 -B tests/kp_ruling_probe.py --model MODEL --scenario during`。另有 `batch`、`area`、`clarify`、`single` 场景，临时站点运行下载版桥接，核对同名 NPC、重发、原始骰点与最终 HP。 |
+| 可选真实 Codex 战棋裁定 | 明确授权后执行 `py -3.11 -B tests/kp_ruling_probe.py --model MODEL --scenario during`。另有 `batch`、`area`、`clarify`、`manual`、`single` 场景，临时站点运行下载版桥接，核对同名 NPC、重发、原始骰点与最终 HP。 |
 | 可选真实 Codex 自动主持 | `py -3.11 -B tests/kp_host_probe.py --model MODEL`。仅在用户明确授权调用真实模型时运行，需 psutil。三名临时玩家发言、同一请求重试、首轮推理中追加消息，核对两批输入和回帖。 |
 | 可选真实 Codex 战棋 | 仅在用户明确授权调用真实模型后运行 `py -3.11 -B tests/kp_tactical_probe.py --model MODEL --continuous`。临时站点使用两份随机合成资料，验证读库、建图、隐藏单位、先攻绑定和退场。加 `--free` 验证自由叙事阶段。可用 `--codex-bin` 指定本机 CLI，`--screenshots` 指定临时截图目录。 |
 | 可选真实 Codex 主持审卡 | `py -3.11 -B tests/kp_review_probe.py --model MODEL`。需明确授权调用真实模型。临时站点使用两份合成长卡，检查按文末标记选卡、审批回执、数值写入和保密。 |

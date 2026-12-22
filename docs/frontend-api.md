@@ -536,7 +536,7 @@ await act("game.card_sync", {
 
 主持发起的 NPC 豁免仅限尚未结算的当前战场待办。发送 `game.encounter_rule`，例如 `{"id":"模板ID","request":"待办ID","decision":"save","dc":15,"attribute":"敏捷豁免","onSave":"half"}`。单体自动绑定原棋子。点选落点的法术由主持核定受影响的 NPC，以 `targets` 传入 1–32 个不重复的棋子 ID。不能替真人玩家决定豁免。数值只取目标卡的总加值。伤害类必填 `onSave`（`half` 或 `negate`）。有模板骰式时只用原式，明确属于无骰式固定伤害时，主持可给非负整数 `damage`。非伤害类不能传这两个字段。
 
-- 返回 `saves[]` 逐一列出 `target,total,success`。数字伤害结算后另有 `damage`，`resolved` 或 `miss` 已结案。一次范围伤害共用一个伤害结果。要求本人手投伤害时返回 `waiting`，保留 NPC 已投豁免，完成后再扣血和费用。
+- 返回 `saves[]` 逐一列出 `target,total,success`。数字伤害结算后另有 `damage`，`resolved` 或 `miss` 已结案。一次范围伤害共用一个伤害结果。主持代掷保留已确认的优势、劣势与额外骰。当玩家已明确结束后才补投，服务器恢复一次主持收尾。普通回合只恢复同批未处理的其他动作。要求本人手投伤害时返回 `waiting`，保留 NPC 已投豁免，完成后再扣血和费用。
 - 复杂非伤害类的 `saved` 只保存骰点。主持核对剩余效果再 `resolved`。同一待办不能再发起豁免。重试沿用原操作 ID，禁止对 `autoSettled` 再落账。
 - 主持追问后，后续同回合任务的 `rulingRequests` 带上仍未完成且在任务截止前提交的请求。手动结束后由主持先处理待办，再推进。已投骰的待办以 `saves` 或兼容的 `priorRolls` 作为依据。
 

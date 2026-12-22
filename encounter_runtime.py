@@ -294,6 +294,8 @@ def roll_command(room, seat, op, data, plans, emit, ruleset):
     if plans["templates"][active["id"]]["_ruleset"] != ruleset:
         raise ValueError("规则已修改，请主持取消本次等待")
     outcome = _advance(room, active, waiting, emit, clicked=rid)
+    if waiting.get("ruling") and outcome["status"] in ("resolved", "miss"):
+        scheduler.resume_after_ruling(room, waiting)
     # A player finishing another unit's spell must never get the caster's private dice.
     if waiting["by"] != seat["id"]:
         return {"status": outcome["status"]}
@@ -319,7 +321,8 @@ def _manual_ruling(room, active, ctx, seat, reason, emit):
     record["rule"] = {
         key: copy.deepcopy(action[key])
         for key in ("kind", "origin", "slot", "check", "attribute", "range", "area",
-                    "formula", "dc", "dcKey", "onSave", "resource", "cost", "manual")
+                    "formula", "dc", "dcKey", "onSave", "resource", "cost", "manual",
+                    "advantage", "adjustment")
         if key in action
     }
     if ctx.get("to") and ("area" in action or not ctx["targets"]):
@@ -391,6 +394,10 @@ def adjudicate_save(room, seat, active, request, data, emit):
         raise ValueError("成功后的效果与确认过的规则不符")
     action = dict(name=request["name"], kind="ruling", check="save",
                   attribute=key, dc=dc, range=rule.get("range", 0))
+    if rule.get("check") == "save":
+        for key in ("advantage", "adjustment"):
+            if key in rule:
+                action[key] = rule[key]
     if request.get("to") and not request.get("target"):
         # Only the referee can select the affected NPCs at a manual point.
         # No client-provided area or unverified secondary targets enter play.
@@ -527,7 +534,7 @@ def _advance(room, active, ctx, emit, *, clicked=None):
             return _ruling_result(room, active, ctx, seat, outcome, emit)
     if outcome["status"] == "waiting":
         if not clicked:
-            scheduler.encounter_wait(room)
+            scheduler.encounter_wait(room, ctx)
             # A late abort for an earlier action must not cancel the next one.
             active.setdefault("sequence", active["turn"])
             ctx["turn"] = active["turn"] = uid()

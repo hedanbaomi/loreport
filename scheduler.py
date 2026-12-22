@@ -1211,6 +1211,40 @@ def wake_referee(room, actor, seat_id, event):
     return _wake_combat(room, actor, seat_id, event, "referee")
 
 
+def resume_after_ruling(room, waiting):
+    """Deliver the player's existing end signal once after their last manual die."""
+    state = _state(room)
+    game = combat_state(room)
+    if game.get("encounterWaiting"):
+        return
+    if not game.get("ended"):
+        sid = waiting["by"]
+        live = {rid for rid, _ in game.get("encounterRulings", ())}
+        refs = [r for r in waiting.get("remainingRulings", ())
+                if r["encounterRuling"] in live]
+        if (not refs or not auto_host(room, room["seats"].get(sid))
+                or any(state.get("hosting", {}).values())):
+            return
+        now = time.time()
+        state.setdefault("hosting", {}).setdefault(sid, []).append(dict(
+            id=uuid.uuid4().hex, events=refs, epoch=_chain(state, "ic")["epoch"],
+            combatRound=_combat_round(room), due=now, start=now, sealed=True,
+            bytes=0, mention=False))
+        _release_hosts(room, state, now)
+        return
+    source = state.get("refereeSource")
+    if not source:
+        return
+    if any(_referee(work) and not work.get("beforeEncounterWait")
+           for lane in ("jobs", "drafts") for work in state[lane].values()):
+        return
+    event = source["event"]
+    actor = room["seats"].get(event.get("seat"))
+    if actor:
+        # A still-in-flight job receives a handoff, never concurrent work.
+        wake_referee(room, actor, source["seat"], dict(event, id=uuid.uuid4().hex))
+
+
 def _mention_budget(room, state, channel):
     """Slots one human message may still spend without freeing in-flight work."""
     limit = _limit(room, channel)
@@ -1599,7 +1633,7 @@ def stage(room, seat, job_id, op, data):
 _CLOSE_OPS = frozenset({"game.end_turn", "game.next", "game.mode", "game.focus", "room.archive"})
 
 
-def encounter_wait(room):
+def encounter_wait(room, waiting=None):
     """A new human die invalidates earlier AI requests to close or advance play."""
     state = room.get("scheduler", {})
     for lane in ("jobs", "drafts"):
@@ -1607,6 +1641,14 @@ def encounter_wait(room):
             if work.get("channel") != "ic":
                 continue
             work["beforeEncounterWait"] = True
+            if (waiting and waiting.get("ruling") and waiting["by"] == work["seat"]
+                    and "hostBatch" in work and work.get("combatRound")):
+                # The bridge stops at the first human die. Keep only other
+                # ruling refs, never replay the accompanying public messages.
+                waiting["remainingRulings"] = [
+                    copy.deepcopy(r) for r in [*work["hostBatch"], work["event"]]
+                    if r.get("encounterRuling") and r["encounterRuling"] != waiting["ruling"]
+                ]
             closing = "finishTurn" in work or work.get("finishArchive") or any(
                 item.get("op") in _CLOSE_OPS for item in work.get("intents", [])
             )
