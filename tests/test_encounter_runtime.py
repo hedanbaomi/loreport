@@ -560,6 +560,41 @@ class RuntimeTests(TestCase):
         self.assertFalse(self.active()["zones"])
         self.assertEqual(self.move(0, "B2")["cost"], 1)
 
+    def test_web_reentry_on_painted_final_step(self):
+        self.cmd["map"].update(rows=["......"] * 3, diagonal=False)
+        self.setup_board(opponents=[dict(web(), resource="法术位")])
+        self.next()
+        self.action(actor=1, to="B1")
+        self.next()
+        scene = self.active()["scene"]
+        token = self.tokens()[0]["id"]
+
+        def paint(origin, route):
+            return self.pl.action(self.room_id, "scene.move",
+                                  {"scene": scene, "id": token, "from": origin, "route": route})
+
+        with patch("game.secrets.randbelow", return_value=19):
+            self.move(0, "B2")
+            self.assertEqual(len(self.view()["game"]["rolls"]), 1)
+            self.assertEqual(paint("B2", ["B3", "C3", "C2"])["cost"], 4)
+            self.assertEqual(len(self.view()["game"]["rolls"]), 2)
+            self.human("room.settings", dict(map_move_approval=True))
+            self.assertTrue(paint("C2", ["C3", "B3", "B2"])["pending"])
+            self.assertEqual(len(self.view()["game"]["rolls"]), 2)
+            proposal, = self.view()["scenes"]["items"][0]["proposals"]
+            self.human("scene.approve", dict(scene=scene, id=proposal["id"], decision="accept"))
+            self.assertEqual(len(self.view()["game"]["rolls"]), 3)
+
+    def test_unbound_token_pays_difficult_cost_without_rolling(self):
+        self.setup_board(actions=[web()])
+        self.action(to="B1")
+        scene = self.active()["scene"]
+        self.human("scene.token", dict(scene=scene, name="标记", at="B3"))
+        token = self.tokens()[-1]
+        reply = self.human("scene.move", {"scene": scene, "id": token["id"], "from": "B3", "route": ["B2"]})
+        self.assertEqual(reply["cost"], 2)
+        self.assertFalse(self.view()["game"]["rolls"])
+
     def test_web_on_accepted_move_only(self):
         self.human("room.settings", dict(map_move_approval=True))
         self.player("auto", enabled=False)

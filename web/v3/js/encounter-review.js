@@ -27,7 +27,10 @@ function compare(card, unit, distanceUnit) {
       el("div", null, actionText(a, distanceUnit)));
     if (a.notes) proposed.append(el("div", { class: "enc-notes" }, a.notes));
   }
-  if (!unit.actions?.length) proposed.append(el("span", null, "未提取到动作，可手动掷骰。"));
+  if (unit.cardActions?.length) proposed.append(el("div", { class: "banner-alert warn" },
+    el("b", null, "另有 " + unit.cardActions.length + " 项卡面动作仅交主持裁定"),
+    el("div", null, unit.cardActions.map(a => a.name).join("、"))));
+  else if (!unit.actions?.length) proposed.append(el("span", null, "未提取到动作，可手动掷骰。"));
   return el("div", { class: "enc-compare" }, source, proposed);
 }
 

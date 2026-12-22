@@ -1289,7 +1289,9 @@ def combat_instructions(turn):
         if turn["job"].get("combatHost"):
             guide = ("Adjudicate only this job's inputs in order, once. combatRoll is an authoritative "
                      "public dice result. Use it, never reroll it or repeat prior rulings. "
-                     "If a required roll is missing, ask the player and wait. ")
+                     "For encounterRuling match only the indicated pending ID. Handle NPC saves yourself "
+                     "with game.roll and the actual modifiers. Never ask the player to roll for an NPC. "
+                     "If a required player roll is missing, ask that player and wait. ")
             if turn["job"]["combatHost"] == "referee":
                 return guide + "The player explicitly ended their turn. Resolve pending inputs before advancing.\n"
             return guide + "Do not end, skip, take over or advance the player's turn. Wait for explicit End Turn.\n"
@@ -1316,7 +1318,7 @@ def project_host_batch(source, snapshot, job):
     if source.get("combatHost") in ("ruling", "referee"):
         job["combatHost"] = source["combatHost"]
     job["hostBatch"] = [
-        _fields(e, ("id", "channel", "seat", "name", "identity", "portrayal", "text", "kind", "combatRoll"))
+        _fields(e, ("id", "channel", "seat", "name", "identity", "portrayal", "text", "kind", "combatRoll", "encounterRuling"))
         for e in source["hostBatch"]
         if _safe_event(e, "ic", None) and e.get("channel") == "ic" and e.get("kind") == "human"
         and e.get("audience") is None and not e.get("acl")
@@ -1329,6 +1331,8 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
     job, context = turn.get("job"), turn.get("context", {})
     if not isinstance(job, dict) or not isinstance(context, dict):
         raise WakeTransportError("当前回合缺少有效的席位上下文。")
+    if public_only and encounter_guide.ruling_ids(job):
+        raise WakeTransportError("战棋裁定请求仅限主持私下处理。")
     clean_job = _fields(
         job, ("id", "seat", "channel", "text", "event", "step", "action_receipts")
     )
@@ -1354,7 +1358,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
         raise WakeTransportError("回合来源的可见范围小于回复频道。")
     media_state = context.get("_media")
     delivery_map = media.delivery_lookup(media_state)
-    clean_job["event"] = _fields(event, ("id", "seat", "name", "identity", "portrayal", "combatRoll"))
+    clean_job["event"] = _fields(event, ("id", "seat", "name", "identity", "portrayal", "combatRoll", "encounterRuling"))
     trigger_atts = media.sanitize_event_attachments(
         event, delivery_by_key=delivery_map, include_paths=False
     )

@@ -28,7 +28,7 @@ export function actionText(a, unit) {
   const self = a.kind === "check";
   const check = self && a.check === "dnd" ? "D&D 检定" : self && a.check === "none" ? "普通骰" : checks[a.check];
   return [
-    origins[a.origin], a.slot === "bonus" ? "附赠动作" : "动作", kinds[a.kind], check, a.attribute,
+    origins[a.origin], a.slot === "reaction" ? "反应" : a.slot === "bonus" ? "附赠动作" : "动作", kinds[a.kind], check, a.attribute,
     self && a.check === "dnd" && (a.dc || a.dcKey ? "DC " + (a.dc ?? a.dcKey) : "只报点数"),
     a.check === "save" && ("DC " + (a.dc ?? a.dcKey ?? "待定")),
     a.onSave && (a.onSave === "half" ? "成功伤害减半" : "成功免除"),
@@ -36,7 +36,7 @@ export function actionText(a, unit) {
     effectText(a.effect),
     rollText(a),
     a.bonus ? (a.bonus > 0 ? "奖励" : "惩罚") + Math.abs(a.bonus) + " 骰" : "",
-    a.formula, a.range === 0 ? "仅自己" : a.range == null ? "距离待定" : a.range + " " + unit,
+    a.formula, a.range === 0 ? "仅自己" : a.range == null ? (a.kind === "special" ? "" : "距离待定") : a.range + " " + unit,
     a.resource && ("消耗 " + a.resource + " × " + (a.cost ?? "待定")),
   ].filter(Boolean).join(" · ");
 }
@@ -56,7 +56,9 @@ export function rulings(active, scene, act) {
     el("small", null, "请先手动处理数值，再标记完成。撤销会释放本回合占用的动作。"),
     active.pending.map(p => {
       const row = el("div", { class: "enc-item" }, el("b", null, name(p.actor) + " → " + (p.to && !p.target ? p.to : name(p.target))),
-        el("span", null, p.name + " · " + p.reason), p.notes && el("small", null, p.notes));
+        el("span", null, p.name + " · " + p.reason),
+        p.rule && el("small", null, actionText(p.rule, scene?.unit || "格")),
+        p.notes && el("small", null, p.notes));
       const decide = async decision => {
         const buttons = row.querySelectorAll("button");
         if (buttons[0].disabled) return;

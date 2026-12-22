@@ -285,6 +285,8 @@ function applyRoomView(previous, view) {
 桥接 `jobs[]` 的自动主持回合普通发言复用 `wakeReason=free`，点名为 `mention`，等待合并时点击唤醒为 `manual`，均有 `wakeBy=human`。可选 `hostBatch` 数组按事件顺序携带本轮较早的公开场内发言，最后一条在原有 `event` 与 `text` 字段里。单条自动主持回合的 `hostBatch` 为空数组。响应期间的新发言不会改变已交付任务。自动主持席位临时离线期间，已接收的任务在原有效期内保留，待审主持草稿和后续输入不因下线而清空。离线期间的新发言不补发。修订或隐藏消息时，过期回复和草稿失效；如尚无已执行的动作或战斗交接，同组未受影响的输入按原顺序优先重排。主持权限撤回、换桌、冻结、战役封存或切换战斗模式时取消失效队列。战斗中，真人场内发言和真人公开非先攻骰一起合并，不另行唤醒自由接话的 AI 玩家。切换行动单位或轮次时，原单位未完成的普通裁定失效。
 
 
+真人提交的战棋行动如返回 `manual`，服务器将待裁定项放入主持的 `active.pending`，可带供参考的 `rule` 摘要。在线自动主持可在 `job.event` 或 `hostBatch[]` 收到 `encounterRuling` 请求编号。系统只发送固定提示，原始私有回执不进入场内记录、共享 QQ 或公共记忆。桥接按编号匹配本批 pending，自动主持批次只能结案本批收到的请求。标记完成不会额外掷骰。
+
 战斗自动主持的 `job.combatHost` 为 `ruling`（合并裁定）、`referee`（玩家已结束，结算尾批后可以推进）或 `advance`（独立的回合交接）。公开骰仍是原始 `system` 事件，服务端核对可见性、版本、房间和来源后才将其投影到场内任务，以 `combatRoll:true` 标记。关联骰点记录的 `eventId` 用于防止后续结果从骰点历史提前进入旧任务。暗骰、`initiative:true`、AI 掷骰以及其他系统通知不会触发此路径。普通裁定不可结束行动、替换当前单位或强制切换回合。
 
 `advance` 任务的 `event.through` 是玩家点击结束时该房间最后一个事件的整数 ID。合成任务自己的 ID 不作为时间线边界。之后的场内发言和公开骰点留给后续任务。交接绑定发起时的回合状态，每个任务最多成功执行一次 `game.next`。同一请求 ID 的重试仍返回原回执，另一个请求 ID 不能再次推进。其他主持手中有待处理的裁定或草稿时也不能抢先推进。撤回最后一条发言会保留已确认的结束操作。
@@ -492,13 +494,17 @@ await act("game.card_sync", {
 | `scene.fog` | 必填 `mode`（`reveal` 或 `cover`）、矩形 `x,y,w,h`。宽高至少 1，矩形右界和下界至多为 1000。揭示会扣除重叠遮盖区，遮盖会扣除重叠公开区。 |
 | `scene.fog_reset` | 必填 `scene`，可选 `seat`（仅清除指定席位的探索区）或 `exploredOnly:true`（仅清除各席位探索区）。默认未传这两个选项时会同时清空全部席位的历史探索区（`explored`）以及手动揭示/遮盖区域（`reveals`/`covers`），并递增场景 `revision`；公开场景发全员提示，私密场景仅向场景管理员发审计提示。 | 场景管理员 |
 | `scene.token` | 省略 `id` 新建，有 `id` 则局部编辑。新建必填 `name`（≤80）。可选 `x,y`（默认 500）、`sight`（0–1000，默认 0）、`hp`（−100000–100000）和 `max_hp`（0–100000）均默认 0，`status`（≤100，默认空串）、`visibility`（默认 `"all"`）、`seat`（控制席位 ID）、`initiative`（可见先攻单位 ID）。后两项默认或清除为 `null`。如有控制席位，棋子与绑定单位都须对该席位可见。 | 场景管理员，编辑目标须通过棋子可见性检查 |
-| `scene.move` | 必填棋子 `id` 和终点 `x,y`，可选 `path` 含 1–100 个点且末点等于终点，默认单点终点。由棋子当前位置沿路径记探索。若 `settings.map_move_approval=true`，玩家只提交申请，获批才移动并更新视野。 | 通过棋子可见性检查的场景管理员，或控制该棋子的 `pl` |
+| `scene.move` | 必填棋子 `id`。战棋用 `to` 自动寻路，或用 `from,route` 指定路线。普通场景用终点 `x,y`，可选 `path` 含 1–100 个点且末点等于终点，默认单点终点。由棋子当前位置沿路径记探索。若 `settings.map_move_approval=true`，玩家只提交申请，获批才移动并更新视野。 | 通过棋子可见性检查的场景管理员，或控制该棋子的 `pl` |
 | `scene.approve` | 必填申请 `id` 与 `decision`（`accept` 或 `reject`）。接受时校验申请席位、棋子控制权、可见性与原始位置，拒绝可清理失效申请。处理成功后移除申请。 | 场景管理员 |
 | `scene.draw` | 必填 `path`（2–100 个点），写入一笔。 | 场景管理员 |
 | `scene.undo_draw` | 仅 `scene`，撤销最近一笔，空画布也成功。 | 场景管理员 |
 | `scene.mark` | 必填 `x,y`，可选 `text`（≤200，默认空串）、`kind`（`mark`、`terrain`、`secret`，默认 `mark`）和 `visibility`（管理员可设，默认 `"all"`）。 | 场景管理员或 `pl`，秘密标记仅管理员可建 |
 | `scene.ping` | 必填 `x,y`，可选 `text`、`visibility` 同 `scene.mark`。在 `marks` 中记录为 `kind="ping"`。 | 场景管理员或 `pl` |
 | `scene.remove` | 必填 `collection`（`tokens` 或 `marks`）与对象 `id`。删除棋子同时清理其移动申请。 | 场景管理员可删权限检查通过的棋子或任意标记，标记作者可删自己的标记 |
+
+战棋 `scene.move` 支持自动寻路 `{scene,id,from?,to}`，兼容原坐标终点。手画时使用 `{scene,id,from:"B3",route:["B4","C4","D4","D3"]}`，起点不计入 `route`，不得同时给 `to,x,y,path`。1–100 步，按顺序检查相邻、斜角、占格、视野、控制效果和持续区域。移动回复包含 `to,cost,pending`。审批对原始路径、起点、步耗、控制权、回合和中途移动重新校验。失效后须重新申请。
+
+移动通过后，当前仍能看全路径且移动时也有完整视野的真人席位可收到 `tokens[].motion={id,from,route}`。仅在同一棋子由已知起点移动到该终点且 motion.id 更新时逐格播放。首次加载、重连时无对应起点、减少动态效果或没有投影时直接定位到当前 `at`。申请、拒绝不产生新动效。辅助 Agent 的地图投影不附带 motion。
 
 白板 `x,y` 是画布本地坐标，各在 `−1_000_000_000…1_000_000_000`。现有前端在 1 倍缩放下按每坐标单位 1 CSS px 渲染，视口平移和缩放由前端维护。 [白板命令](../scenes.py#L903) · [画布视口](../web/v3/js/scenes-panel.js)
 
@@ -521,7 +527,7 @@ await act("game.card_sync", {
 | `game.encounter_confirm` | 仅真人管理员提交 `{id,revision}`，复核规则、卡片版本、地形和站位。在自由模式且没有先攻收集或待裁定时布阵。返回 `{id,status:"confirmed",scene}` 或等待手动先攻的 `{id,status:"waiting",stage:"initiative"}`。 |
 | `game.encounter_review` | 没有授权真人主持且主 KP 是 AI 时，参战真人核对自己的卡，房主核对公开地图。提交 `{id,revision,part:"cards"或"map",decision:"accept"或"reject",reason?,regenerate?}`。仅打回可传布尔值 regenerate，省略时根据意见中「重新生成」「重做」等明确要求决定。意见最多 400 字。返回状态 waiting、confirmed 或 rejected，重做时另有 `regeneration:"requested"` 或 `"queued"`。原 AI 主持离线或无权接收时重做会被拒绝，保留旧草案。 |
 | `game.encounter_discard` | 真人管理员用 `{id,revision}` 丢弃草案或移除闲置模板。非旁观的真人房主可用同一操作只移除本团闲置模板。AI 主 KP 提前清理须持有当前任务的 `templateCleanup`。均不能移除当前模板。不会删除原卡、原图和骰点。 |
-| `game.encounter_act` | 当前可行动的持卡玩家或控制 NPC 的管理员提交 `{id,scene,turn,actor,action,target?,to?}`。actor、target 是棋子 ID，action 为原始动作数组的零起下标。单体指定 target，附带的 to 要仍在目标占格内。区域只传 to 落点。结果状态 resolved、miss、waiting 或 manual。等待与人工裁定都不表示已经扣款。 |
+| `game.encounter_act` | 当前可行动的持卡玩家或控制 NPC 的管理员提交 `{id,scene,turn,actor,action,target?,to?}`。actor、target 是棋子 ID，action 为原始动作数组的零起下标。持卡玩家也可用 `cardAction` 精确名称替换 `action`，二选一。服务端只接受本人当前卡面补充列表上的名称。单体指定 target，附带的 to 要仍在目标占格内。区域只传 to 落点。显式主持裁定且不限自身的动作也可只指定可见落点。结果状态 resolved、miss、waiting 或 manual。等待与人工裁定都不表示已经扣款。 |
 | `game.encounter_auto` | 真人 PL 提交 `{enabled:boolean}` 切换本人的全部模板骰。默认为 true，AI 和主持没有此权限。 |
 | `game.encounter_roll` | 仅被请求的真人 PL 提交 `{id}`。id 是本人一次性待投 ID。不接受 `rollId`、公式、数值、目标或角色。完成后可能产生新的待投项，按最新投影展示。 |
 | `game.encounter_abort` | 管理员提交 `{id,turn}` 取消当前等待，保留已发生的骰点，不替玩家结束回合。 |
@@ -535,6 +541,8 @@ await act("game.card_sync", {
 满额且处于自由模式时，房主在场内发送独立口令「清理旧模板」，非草稿模式的 AI 主 KP 可在本次任务内收到 `job.templateCleanup={id,revision}`。自动主持单独调度该指令，按入队时的对象和当前席位、消息版本、容量复核。只有原始目标仍是最早闲置模板才允许提交相同数据的 `game.encounter_discard`。其他任务和辅助 Agent 无此权限。
 
 单位共 1 至 32 个。用 `{card,at,side?,art?,size?,hidden?,score?,initiativeRoll?,supplement?,actions?}` 绑定卡，临时 NPC 用 name、core 替代 card、supplement。不能重复绑定，不能把玩家卡设为隐藏。每张存量卡最多补录 40 个缺失整数项。补录生命值和上限遵守原卡资源映射，忽略与原字段数值相同的别名，拒绝值冲突或新增多个同义字段。score 表示已知先攻总值，未知时留空。D&D 可给 `initiativeRoll:{advantage?,adjustment?}`。首个 d20 的加值取自卡，adjustment 只包含额外项。CoC 直接按敏捷排序。若没有依据，草案可保存但不能批准。
+
+当前模板的 `active.actors[].actions` 和原有动作序号不变。仅持卡人可见可选的 `cardActions[]`，复核时在自己的 `reviews[].cards[]` 中也可查看。每项有 `name,origin,notes,slot` 和固定的 `kind:"special",check:"manual",manual:true`。最多 80 项，不接受客户端传入规则或数值。档案版本变化后停用补充列表。动作栏 `slot` 可选 `action`、`bonus`、`reaction`，最后一种只允许在响应窗口交主持。
 
 动作最多 80 项，省略 actions 时可沿用卡片 `archive["战棋动作"]` 的 JSON 数组，显式空数组表示未预设动作。必填 name、kind、check。kind 可选 damage、heal、check、buff、debuff、cover、control、zone。check 可选 dnd、coc、save、none、manual。可选项包括 `origin,slot,range,attribute,adjustment,advantage,bonus,dc,dcKey,onSave,formula,area,effect,resource,cost,manual,notes`。精确字段和限制见 [battle_rules.py](../battle_rules.py)。已自动结算的记录带 `autoSettled:true`，禁止再用 game.settle 落账。可见骰点明细仍走 game.rolls。
 

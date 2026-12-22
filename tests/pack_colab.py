@@ -31,6 +31,7 @@ FILES = (
     "tactical.py",
     "tactical_assets.py",
     "battle_rules.py",
+    "battle_catalog.py",
     "encounters.py",
     "battle_effects.py",
     "encounter_reviews.py",

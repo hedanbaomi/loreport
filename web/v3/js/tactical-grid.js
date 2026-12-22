@@ -77,6 +77,11 @@ const kinds = { ".": "floor", "#": "wall", "+": "cover", "~": "difficult", "!": 
 const labels = { floor: "平地", wall: "石墙", cover: "掩体", difficult: "浅水", hazard: "余火", void: "界外", fog: "未探索" };
 const symbols = Object.fromEntries(Object.entries(kinds).map(([s, k]) => [k, s]));
 export const cellName = (x, y) => String.fromCharCode(65 + x) + (y + 1);
+export function proposalPath(scene, proposal) {
+  if (!scene.tactical || !scene.grid_size || !proposal.path?.length) return "";
+  const steps = proposal.origin ? [proposal.origin, ...proposal.path] : proposal.path;
+  return steps.map(p => cellName(Math.floor(p.x / scene.grid_size), Math.floor(p.y / scene.grid_size))).join(" → ");
+}
 export const coords = name => [name.charCodeAt(0) - 65, Number(name.slice(1)) - 1];
 export const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 export const order = (a, b) => a.x - b.x || a.y - b.y;
@@ -178,15 +183,41 @@ export function gridFor(scene, zones = []) {
   };
   const parts = t => footprints.get(t.id) || [];
 
-  // Match the server's tie break (cost, column, row) so the preview stays stable.
-  function routes(t) {
-    const moves = new Map(), weights = new Map();
-    if (!t) return moves;
+  function movement(t) {
+    const weights = new Map();
     for (const cell of cells.values()) {
       const body = square(cell, t.size);
       if (body.some(c => !c || (c.token ? c.token.id !== t.id : c.solid))) continue;
       weights.set(cell, body.some(c => c.kind === "difficult" || c.web) ? 2 : 1);
     }
+    return (a, b) => {
+      if (!b || distance(a, b) !== 1) return 0;
+      if (a.x !== b.x && a.y !== b.y &&
+          (!diagonal || !weights.has(at(a.x, b.y)) || !weights.has(at(b.x, a.y)))) return 0;
+      return weights.get(b);
+    };
+  }
+
+  function trace(t, ids) {
+    let prev = cells.get(t?.at);
+    if (!prev || !Array.isArray(ids) || ids.length > 100) return null;
+    const step = movement(t), path = [];
+    let cost = 0;
+    for (const id of ids) {
+      const next = cells.get(id), weight = step(prev, next);
+      if (!weight) return null;
+      path.push(next);
+      cost += weight;
+      prev = next;
+    }
+    return { path, cost };
+  }
+
+  // Match the server's tie break (cost, column, row) so the preview stays stable.
+  function routes(t) {
+    const moves = new Map();
+    if (!t) return moves;
+    const step = movement(t);
     const start = cells.get(t.at);
     const queue = new Set([start]);
     moves.set(start, { cost: 0, path: [] });
@@ -199,11 +230,10 @@ export function gridFor(scene, zones = []) {
       queue.delete(node);
       const prev = moves.get(node);
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-        if (dx && dy && (!diagonal || !weights.has(at(node.x + dx, node.y)) ||
-          !weights.has(at(node.x, node.y + dy)))) continue;
         const next = at(node.x + dx, node.y + dy);
-        if (!weights.has(next)) continue;
-        const cost = prev.cost + weights.get(next);
+        const weight = step(node, next);
+        if (!weight) continue;
+        const cost = prev.cost + weight;
         if (moves.has(next) && moves.get(next).cost <= cost) continue;
         moves.set(next, { cost, path: [...prev.path, next] });
         queue.add(next);
@@ -213,7 +243,7 @@ export function gridFor(scene, zones = []) {
     return moves;
   }
 
-  function trace(a, b) {
+  function sightLine(a, b) {
     const length = distance(a, b);
     const path = [];
     for (let i = 1; i < length; i++) {
@@ -226,7 +256,7 @@ export function gridFor(scene, zones = []) {
   function aim(actor, target, radius, shape) {
     if (!actor || !target) return null;
     const targets = target.token && !radius && !shape ? parts(target.token) : [target];
-    const lines = parts(actor).flatMap(a => targets.map(b => trace(a, b)));
+    const lines = parts(actor).flatMap(a => targets.map(b => sightLine(a, b)));
     lines.sort((a, b) => Number(a.blocked) - Number(b.blocked) || a.length - b.length ||
       Number(a.cover) - Number(b.cover));
     const area = shape?.shape === "square"
@@ -236,7 +266,7 @@ export function gridFor(scene, zones = []) {
     const affected = [...new Set(area.map(c => c.token).filter(Boolean))];
     return { ...lines[0], area, affected };
   }
-  return { cells, at, fromXY, center, parts, square, width, height, routes, aim };
+  return { cells, at, fromXY, center, parts, square, width, height, routes, trace, aim };
 }
 
 /** Honor the card projection, including fuzzy health and hidden status fields. */

@@ -71,7 +71,7 @@ class TacticalTests(unittest.TestCase):
         docs = Path(__file__).resolve().parents[1] / "docs"
         text = (docs / "tactical-maps.md").read_text("utf-8")
         blocks = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", text, re.S)]
-        create, linked, bind, move, receipt, edit, shot = blocks
+        create, linked, bind, move, receipt, draw, edit, shot = blocks
         self.act(self.kp, "game.unit", name="弓手", id="hunter", seat="p")
         sid = self.act(self.kp, create["op"], **create["data"])["id"]
         actor = self.view()["tokens"][0]
@@ -84,6 +84,8 @@ class TacticalTests(unittest.TestCase):
 
         run(self.kp, bind)
         self.assertEqual(run(self.pl, move), receipt)
+        self.assertEqual(run(self.pl, draw), dict(ok=True, to="D3", cost=4, pending=False))
+        self.assertEqual(self.view()["tokens"][0]["at"], "D3")
         run(self.kp, edit)
         self.assertEqual(self.view()["tactical"]["rows"][3][4], "!")
         refs["OTHER_TOKEN_ID"] = self.view()["tokens"][-1]["id"]

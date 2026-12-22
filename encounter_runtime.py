@@ -313,7 +313,16 @@ def _manual_ruling(room, active, ctx, seat, reason, emit):
         _slot=ctx.get("slot"),
         _turn=active.get("sequence", active["turn"]),
     )
-    if ctx.get("to") and "area" in action:
+    # Keep the printed rule with the private pending request, even if the
+    # acting unit changes before the KP reviews it. These values are context
+    # only, never a second set of inputs to the numeric rules engine.
+    record["rule"] = {
+        key: copy.deepcopy(action[key])
+        for key in ("kind", "origin", "slot", "check", "attribute", "range", "area",
+                    "formula", "dc", "dcKey", "onSave", "resource", "cost", "manual")
+        if key in action
+    }
+    if ctx.get("to") and ("area" in action or not ctx["targets"]):
         record["to"] = ctx["to"]
     elif ctx["targets"]:
         record["target"] = ctx["targets"][0]
@@ -475,6 +484,23 @@ def act(room, seat, data, active, scene, units, actor, card, action, slot, emit)
     )
     area = action.get("area")
     cells, reason, cue = None, None, None
+    if not area and "target" not in data and (action.get("manual") or action["check"] == "manual"):
+        # A declared effect may target an empty square (e.g. a portal or
+        # unmodeled area spell). Never infer an area, affect an occupant or
+        # perform a second roll for a GM-only declaration.
+        pos = tactical.parse(data.get("to"))
+        if tactical.kind(scene["tactical"], pos) in tactical.SOLID:
+            raise ValueError("请选择有效的作用格")
+        distance, _, to = _aim(
+            scene, actor, dict(size=1, **tactical.center(scene, pos)), seat, units
+        )
+        if action.get("range") == 0 or distance > action.get("range", float("inf")) + 1e-8:
+            raise ValueError("目标超出已确认的作用距离")
+        active["used"].setdefault(actor["id"], []).append(slot)
+        return _manual_ruling(
+            room, active, dict(actor=actor["id"], targets=[], to=to, action=action, slot=slot),
+            seat, "指定落点，请主持核对影响范围和豁免", emit,
+        )
     if area:
         if "target" in data:
             raise ValueError("区域动作请只选落点，不要指定单个棋子")
@@ -643,19 +669,19 @@ def _occupied(scene, token, point=None):
     }
 
 
-def route(room, scene, token, dest, visible, blockers):
+def route(room, scene, token, dest, visible, blockers, *, steps=None):
     active = _board(room, scene)
     binding = active and active["bindings"].get(token["id"])
-    if not binding:
-        return tactical.route(scene, token, dest, visible, blockers)
-    if effects.modifiers(room, binding["card"])["immobile"]:
+    if not active:
+        return tactical.route(scene, token, dest, visible, blockers, steps=steps)
+    if binding and effects.modifiers(room, binding["card"])["immobile"]:
         raise ValueError("该棋子当前无法移动，请先处理控制效果")
     zones = [set(z["cells"]) for z in active.get("zones", [])]
     difficult = {tactical.parse(cell) for cells in zones for cell in cells}
     path, cost = tactical.route(
-        scene, token, dest, visible, blockers, difficult=difficult
+        scene, token, dest, visible, blockers, difficult=difficult, steps=steps
     )
-    if zones and _is_turn(room, binding):
+    if binding and zones and _is_turn(room, binding):
         previous = _occupied(scene, token)
         for point in path[:-1]:
             pos = tactical.point(scene, point)

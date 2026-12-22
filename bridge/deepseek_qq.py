@@ -193,6 +193,19 @@ def public_material(turn):
     job = turn["job"]
     if job.get("encounterRequest"):
         return None
+    # Shared conversations cannot receive even the identifier of a private
+    # ruling. Keep independent public inputs if the host combined both.
+    prior = job.get("hostBatch", [])
+    if not isinstance(prior, list):
+        return None
+    batch = [*prior, job.get("event", {})]
+    public = [e for e in batch if isinstance(e, dict) and not e.get("encounterRuling")]
+    if len(public) != len(batch):
+        if not public or not all(isinstance(e, dict) for e in batch):
+            return None
+        *prior, trigger = public
+        job = dict(job, event=trigger, text=trigger.get("text", ""), hostBatch=prior)
+        turn = dict(turn, job=job)
     channel = job.get("channel")
     if channel not in ("ic", "ooc") or turn.get("unattested"):
         return None

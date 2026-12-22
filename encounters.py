@@ -6,6 +6,7 @@ import json
 import time
 import unicodedata
 
+import battle_catalog
 import battle_effects
 import battle_rules
 import encounter_runtime as runtime
@@ -873,10 +874,17 @@ def project(room, seat, maps):
         if not gm and (card["npc"] or not game._own(seat, card)):
             continue
         actions = template["units"][ref["index"]]["actions"]
+        # Only the card's player may declare an unmodeled action. Lists for
+        # other seats, helpers and NPCs must not carry raw text from the card.
+        extras = []
+        if (not card["npc"] and game._own(seat, card)
+                and ref["archive"] == game.archive_hash(card["archive"])):
+            extras = battle_catalog.card_actions(card, actions)
         out["actors"].append(
             dict(
                 token=tid,
                 actions=copy.deepcopy(actions),
+                **({"cardActions": extras} if extras else {}),
                 **(
                     {
                         "localCore": {
@@ -938,7 +946,7 @@ def _aim(scene, actor, target, seat, units):
 
 def _act(room, seat, data, plans, emit):
     tactical.fields(
-        data, {"id", "scene", "actor", "target", "action", "turn", "to"}, "战棋行动"
+        data, {"id", "scene", "actor", "target", "action", "cardAction", "turn", "to"}, "战棋行动"
     )
     state = room["game"]
     active = plans.get("active")
@@ -960,10 +968,22 @@ def _act(room, seat, data, plans, emit):
     )
     ref, card = source
     actions = plans["templates"][active["id"]]["units"][ref["index"]]["actions"]
-    idx = data.get("action")
-    if type(idx) is not int or not 0 <= idx < len(actions):
-        raise ValueError("本单位没有该动作")
-    action = actions[idx]
+    if "cardAction" in data:
+        _require(not card["npc"] and game._own(seat, card), "只能选择自己的卡面动作")
+        if "action" in data or ref["archive"] != game.archive_hash(card["archive"]):
+            raise ValueError("请选择一项当前卡面动作，档案变更后请主持重新核对")
+        # Resolve by exact name from the original card, never client-supplied rules.
+        action = next((x for x in battle_catalog.card_actions(card, actions)
+                       if x["name"] == data["cardAction"]), None)
+        if not action:
+            raise ValueError("本单位没有该卡面动作")
+    else:
+        idx = data.get("action")
+        if type(idx) is not int or not 0 <= idx < len(actions):
+            raise ValueError("本单位没有该动作")
+        action = actions[idx]
+    if action.get("slot") == "reaction" and not state.get("reaction"):
+        raise ValueError("请等待主持开启你的响应窗口后使用反应")
     slot = "reaction" if state.get("reaction") else action["slot"]
     used = active["used"].get(actor["id"], [])
     if slot in used:

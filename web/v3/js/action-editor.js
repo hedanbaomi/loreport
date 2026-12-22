@@ -7,7 +7,7 @@ const options = {
   "effect.type": {"":"未指定", attack:"命中", ac:"护甲", save:"豁免", coc:"奖惩骰",
     stasis:"失能且不能移动", immobile:"不能移动", restrained:"束缚", cover:"掩护", web:"蛛网"},
   "effect.until": {rounds:"按轮数", sourceEnd:"来源下回合结束"},
-  slot: {action:"动作", bonus:"附赠动作"},
+  slot: {action:"动作", bonus:"附赠动作", reaction:"反应（主持裁定）"},
   advantage: {normal:"普通", advantage:"优势", disadvantage:"劣势"},
 };
 const effectTypes = {

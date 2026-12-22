@@ -254,8 +254,8 @@ def visible_effects(scene, tokens, visible, visible_rolls):
     return result
 
 
-def route(scene, token, dest, visible, blockers, *, difficult=frozenset()):
-    """Deterministic lowest-cost route. Never route around a secret on a player's behalf."""
+def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps=None):
+    """Check a chosen route or find a deterministic lowest-cost route. Never route around a secret on a player's behalf."""
     board = scene["tactical"]
     origin, size = point(scene, token), token["size"]
     if dest == origin:
@@ -276,33 +276,50 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset()):
     directions = [(1, 0), (0, 1), (-1, 0), (0, -1)]
     if board["diagonal"]:
         directions.extend([(1, 1), (-1, 1), (-1, -1), (1, -1)])
-    distances, parent = {origin: 0}, {}
-    queue = [(0, origin)]
-    while queue:
-        distance, pos = heapq.heappop(queue)
-        if pos == dest:
-            break
-        if distance != distances[pos]:
-            continue
-        x, y = pos
-        for dx, dy in directions:
-            nxt = (x + dx, y + dy)
-            step = cost(nxt)
-            if not step or distance + step >= distances.get(nxt, 10_000):
+    def step_cost(a, b):
+        if (b[0] - a[0], b[1] - a[1]) not in directions:
+            return 0
+        if a[0] != b[0] and a[1] != b[1] and (
+            not cost((a[0], b[1])) or not cost((b[0], a[1]))
+        ):
+            return 0
+        return cost(b)
+
+    if steps is not None:
+        cells = steps
+        total = 0
+        for a, b in zip([origin, *cells], cells):
+            step = step_cost(a, b)
+            if not step:
+                raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
+            total += step
+    else:
+        distances, parent = {origin: 0}, {}
+        queue = [(0, origin)]
+        while queue:
+            distance, pos = heapq.heappop(queue)
+            if pos == dest:
+                break
+            if distance != distances[pos]:
                 continue
-            if dx and dy and (not cost((x + dx, y)) or not cost((x, y + dy))):
-                continue
-            parent[nxt] = pos
-            distances[nxt] = distance + step
-            heapq.heappush(queue, (distance + step, nxt))
-    if dest not in parent:
-        raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
-    cells = []
-    at = dest
-    while at != origin:
-        cells.append(at)
-        at = parent[at]
-    cells.reverse()
+            x, y = pos
+            for dx, dy in directions:
+                nxt = (x + dx, y + dy)
+                step = step_cost(pos, nxt)
+                if not step or distance + step >= distances.get(nxt, 10_000):
+                    continue
+                parent[nxt] = pos
+                distances[nxt] = distance + step
+                heapq.heappush(queue, (distance + step, nxt))
+        if dest not in parent:
+            raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
+        cells = []
+        at = dest
+        while at != origin:
+            cells.append(at)
+            at = parent[at]
+        cells.reverse()
+        total = distances[dest]
     # A hidden blocker may invalidate the route. Do not return its location or an alternate route.
     occupied = _occupied(scene, token)
     for a, b in zip([origin, *cells], cells):
@@ -310,7 +327,7 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset()):
             raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
     if len(cells) > 100:
         raise ValueError("请把超过 100 步的移动分段提交")
-    return [center(scene, p) for p in cells], distances[dest]
+    return [center(scene, p) for p in cells], total
 
 
 def paint(draw, scene, visible):

@@ -21,7 +21,7 @@ _OPTIONS = {
     "onSave": ("half", "negate"),
     "origin": ("class", "spell", "weapon", "item", "other"),
     "advantage": ("normal", "advantage", "disadvantage"),
-    "slot": ("action", "bonus"),
+    "slot": ("action", "bonus", "reaction"),
 }
 _FIELDS = (
     set(_TEXT)
@@ -184,6 +184,8 @@ def normalize_actions(actions, ruleset):
             action["formula"] = formula
         _validate_effects(action, ruleset)
         action.setdefault("slot", "action")
+        if action["slot"] == "reaction":
+            action["manual"] = True
         result.append(action)
     return result
 

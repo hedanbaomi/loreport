@@ -277,8 +277,8 @@ def _first_group(state):
     )
 
 
-def _queue_host(room, state, sid, event, explicit, players, connecting, deliveries, deferred):
-    """Queue public references only. Each distinct input has its own PL seats."""
+def _queue_host(room, state, sid, event, explicit, players, connecting, deliveries, deferred, *, ruling=None):
+    """Public inputs and typed ruling references share the same combat ordering."""
     import encounters
 
     cleanup = encounters.cleanup_order(room, room["seats"][sid], event)
@@ -304,6 +304,8 @@ def _queue_host(room, state, sid, event, explicit, players, connecting, deliveri
                           combatRound=combat))
     group = queue[-1]
     ref = {k: event[k] for k in ("id", "channel", "seat", "version")}
+    if ruling:
+        ref["encounterRuling"] = ruling
     group["events"].append(ref)
     group["bytes"] += size
     # A maintenance request cannot replace the preceding story trigger or
@@ -752,8 +754,13 @@ def timeline_changed(room, event):
     for seat_id in cleared_seats:
         _reset_thinking(room, seat_id)
     _release_handoffs(room, handoffs)
+    if lost_referee:
+        _restore_referee(room, state)
+
+
+def _restore_referee(room, state):
     source = state.get("refereeSource")
-    if lost_referee and source and not any(
+    if source and not any(
         _referee(work) for lane in ("jobs", "drafts") for work in state[lane].values()
     ):
         # Reuse any remaining queued input; otherwise restore only the end
@@ -1218,6 +1225,71 @@ def combat_host(room, candidates, *, mentions=()):
         if sid in mentions or any(work["seat"] == sid for work in pending):
             return sid
     return next(iter(candidates), None)
+
+
+def on_encounter_ruling(room, sid, event, request):
+    """Wake one auto KP with a reference, never the contents of a private event."""
+    acl = event.get("acl") or {}
+    active = room.get("game", {}).get("encounters", {}).get("active", {})
+    if (event.get("channel") != "system" or event.get("kind") != "human"
+            or event.get("hidden") or acl.get("permission") != "combat"
+            or event.get("seat") not in acl.get("direct", ())
+            or sid not in (event.get("audience") or ())
+            or not any(r["id"] == request for r in active.get("pending", []))
+            or _combat_round(room) is None or not auto_host(room, room["seats"].get(sid))):
+        return
+    state = _clean(room)
+    _chain(state, "ic", reset=True)
+    _queue_host(room, state, sid, event, False, players={}, connecting=(), deliveries={},
+                deferred={}, ruling=request)
+
+
+def check_ruling_scope(work, op, data):
+    """Automatic batches cannot complete a different player's later request."""
+    if op != "game.encounter_rule" or not work.get("combatRound"):
+        return
+    allowed = {r["encounterRuling"] for r in [work["event"], *work.get("hostBatch", ())]
+               if r.get("encounterRuling")}
+    if not isinstance(data, dict) or not isinstance(data.get("request"), str) or data["request"] not in allowed:
+        raise PermissionError("仅可处理本批收到的战棋裁定请求")
+
+
+def retire_ruling(room, request, resolved_by):
+    """An external cancellation must not discard the other inputs of a batch."""
+    state = _state(room)
+    lost_referee = False
+    for sid, queue in list(state.get("hosting", {}).items()):
+        for group in queue:
+            group["events"] = [r for r in group["events"] if r.get("encounterRuling") != request]
+        lost_referee |= any(not g["events"] and g.get("referee") for g in queue)
+        queue[:] = [g for g in queue if g["events"]]
+        if not queue:
+            del state["hosting"][sid]
+    for lane in ("jobs", "drafts"):
+        for key, work in list(state[lane].items()):
+            if work["seat"] == resolved_by or "hostBatch" not in work:
+                continue
+            ref = next((r for r in [work["event"], *work["hostBatch"]]
+                        if r.get("encounterRuling") == request), None)
+            if not ref:
+                continue
+            live = room.get("game", {}).get("encounters", {}).get("active", {}).get("pending", [])
+            open_ids = {r["id"] for r in live}
+            if work.get("hasActions") and any(
+                not r.get("encounterRuling") or r["encounterRuling"] in open_ids
+                for r in [work["event"], *work["hostBatch"]]
+            ):
+                # Keep the same job and its receipts. Replacing its ID would
+                # either replay a committed die or lose the other inputs. The
+                # canceled request is no longer in the live pending list.
+                continue
+            del state[lane][key]
+            _retry_host_batch(room, state, work, ref["id"])
+            lost_referee |= bool(_referee(work) and "advancedTo" not in work)
+            if lane == "jobs":
+                _reset_thinking(room, work["seat"])
+    if lost_referee:
+        _restore_referee(room, state)
 
 
 def on_public_roll(room, sid, event):
@@ -1729,6 +1801,8 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
     if not isinstance(content, str) or not content.strip() or len(content) > 16000:
         raise ValueError("草稿内容无效")
     intents = draft.get("intents", [])
+    for intent in intents:
+        check_ruling_scope(draft, intent["op"], intent["data"])
     if intents and commit_intent is None:
         raise ValueError("当前无法应用草稿操作")
     for intent in intents:

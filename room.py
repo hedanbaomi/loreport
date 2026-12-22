@@ -1121,7 +1121,32 @@ class Commands:
             import encounters
 
             allow(s["role"] != "observer")
-            return encounters.apply(con, room, s, op, d, self.emit, job=job)
+            if op == "game.encounter_act" and human(s):
+                # Only a successful declaration may queue a referee. Capture
+                # its own private receipt, never arbitrary chat or dice events.
+                receipt = None
+
+                def capture(text, audience=None):
+                    nonlocal receipt
+                    receipt = self.emit(text, audience)
+                    return receipt
+
+                res = encounters.apply(con, room, s, op, d, capture, job=job)
+                if res.get("status") == "manual" and receipt:
+                    host_id = scheduler.combat_host(room, (
+                        candidate["id"] for candidate in room["seats"].values()
+                        if scheduler.auto_host(room, candidate)
+                        and channel_access(room, candidate, "ic", True)
+                        and visible(room, candidate, receipt)
+                        and _ai_online(con, room["id"], candidate)
+                    ))
+                    if host_id:
+                        scheduler.on_encounter_ruling(room, host_id, receipt, res["request"])
+                return res
+            res = encounters.apply(con, room, s, op, d, self.emit, job=job)
+            if op == "game.encounter_rule":
+                scheduler.retire_ruling(room, d["request"].strip(), s["id"])
+            return res
         if op.startswith("game."):
             allow(s["role"] != "observer")
             old = room.get("game", {})

@@ -118,7 +118,13 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 
 私下建模的 `job.encounterRequest` 对应一份本团请求。仅把所选生效卡、已授权模组与地形送入上下文。长资料通过 `card.query` 或 `library.query` 分页查询。专用任务只能提交与请求一致的单份 `game.encounter_prepare`。服务端把完成状态私下回给申请人，模型的建模文字不进场内聊天或剧情记忆。
 
+整理模板时逐张核对多职业戏法、准备或常备法术、主动特性、武器、反应和附赠动作。建模请求先保留卡片名单与动作相关栏目。看到 `truncated` 或 `omittedSections` 时用 `card.query` 私下补查。既有战斗回合和旧草案不得挤掉本轮的建模说明。省略项不等于角色没有此能力。
+
 模板待人复核。存在授权真人主持时，由真人主持核对全部内容。只有 AI 主持时，参战真人各自核对本人的卡，房主独立核对公开地图。AI 无权批准。使用已确认动作时只发 `game.encounter_act`，依据回执处理。waiting 和 manual 都不表示已经完成，不要再投一次或推进回合。骰点由服务器决定。详情见[战斗模板](../docs/encounters.md)。
+
+当前棋子的已确认动作继续用原始下标。AI 玩家在本人的 `cardActions` 中看到未建模的卡面补充时，可以使用 `cardAction` 原名替代 `action` 交主持裁定。没有响应窗口时不可提交 `slot:"reaction"`。
+
+真人提交待裁定动作会唤醒在线的自动主持。按 `job.event.encounterRuling` 或 `hostBatch[].encounterRuling` 查找本批 `context.encounter.active.pending`，核对棋子或落点、规则摘要和备注。主持可用 `active.npcCards` 把可见棋子 ID 对应到本团 NPC 卡 ID，避免选错同名单位。用卡上相应的豁免加值替 NPC 掷骰，使用已有回执，处理完成后才提交 `game.encounter_rule`。不重掷、不代替真人结束回合。已撤销的请求不处理，裁定提示不作为公开记忆来源。共享 QQ 会话只保留同批的公开输入。
 
 AI 主 KP 所在的战役未冻结 AI 时，模板满额会在布阵成功时自动清理最早的一份闲置模板，不需要额外生成。若非战斗时房主在场内明确发送「清理旧模板」，服务端会在满额时为非草稿模式的主 KP 单独提供 `job.templateCleanup`。桥接将这一项投影为 `context.encounter.templateCleanup`，只能按原 ID 和版本执行一次 `game.encounter_discard`。没有该项、操作失败或结果未知时，不得自行改删其他模板。确认前核对上限和生命值同义字段，不能为已有的生命值另建一套 HP。
 
