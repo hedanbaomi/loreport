@@ -334,9 +334,110 @@ def _manual_ruling(room, active, ctx, seat, reason, emit):
     return {"status": "manual", "request": record["id"]}
 
 
+def legacy_save(room, job, data):
+    """Keep an older host's card-linked NPC save available after a clarification."""
+    if (not job or data.get("system") != "dnd" or not data.get("card")
+            or not isinstance(data.get("attribute"), str)
+            or not any(w in data["attribute"].casefold() for w in ("豁免", "save", "saving throw"))):
+        return None
+    work = room.get("scheduler", {}).get("jobs", {}).get(job, {})
+    if not work.get("rulingRequests"):
+        return None
+    active = room.get("game", {}).get("encounters", {}).get("active", {})
+    links = active.get("bindings", {})
+    candidates = []
+    for item in active.get("pending", []):
+        binding = links.get(item.get("target"))
+        if (item["id"] in work["rulingRequests"] and binding and binding["npc"]
+                and binding["card"] == data["card"]):
+            candidates.append(item)
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        raise ValueError("目标有多项待裁定动作，请按编号分别处理豁免")
+    item = candidates[0]
+    if item.get("priorRolls") or item.get("saves"):
+        raise ValueError("该项已有豁免结果，请使用原骰点")
+    return item
+
+
+def adjudicate_save(room, seat, active, request, data, emit):
+    """The GM selects a check. Dice, cards and all effects stay server-side."""
+    rule = request.get("rule", {})
+    if (not (rule.get("manual") or rule.get("check") == "manual")
+            or request.get("_turn") != active.get("sequence", active["turn"])
+            or request.get("saves") or request.get("priorRolls")):
+        raise ValueError("此项已有骰点、已过期或不支持主持发起豁免，请核对原记录")
+    targets = data.get("targets")
+    if request.get("target"):
+        if targets is not None and targets != [request["target"]]:
+            raise ValueError("单体豁免须对应原目标")
+        targets = [request["target"]]
+    if (not isinstance(targets, list) or not 1 <= len(targets) <= 32
+            or not all(isinstance(t, str) and t for t in targets)
+            or len(set(targets)) != len(targets)):
+        raise ValueError("请逐一列出受影响的 NPC 棋子 ID，不要重复")
+    key, dc = data.get("attribute"), data.get("dc")
+    if (not isinstance(key, str) or not key.strip() or len(key) > 80
+            or type(dc) is not int or not 1 <= dc <= 1000000):
+        raise ValueError("请核对目标豁免总加值键和整数 DC")
+    if not any(w in key.casefold() for w in ("豁免", "save", "saving throw")) and key != rule.get("attribute"):
+        raise ValueError("请使用 NPC 卡上的明确豁免总加值键")
+    if rule.get("dc") is not None and rule["dc"] != dc:
+        raise ValueError("请使用已确认的 DC")
+    if rule.get("check") == "save" and rule.get("attribute") not in (key, None):
+        raise ValueError("豁免属性与确认过的规则不符")
+    if rule.get("onSave") and rule["onSave"] != data.get("onSave"):
+        raise ValueError("成功后的效果与确认过的规则不符")
+    action = dict(name=request["name"], kind="ruling", check="save",
+                  attribute=key, dc=dc, range=rule.get("range", 0))
+    if request.get("to") and not request.get("target"):
+        # Only the referee can select the affected NPCs at a manual point.
+        # No client-provided area or unverified secondary targets enter play.
+        action["_gmArea"] = True
+    if rule.get("kind") == "damage":
+        if data.get("onSave") not in ("half", "negate"):
+            raise ValueError("请指定成功时伤害减半或免除")
+        action.update(kind="damage", onSave=data["onSave"])
+        if rule.get("formula"):
+            if "damage" in data:
+                raise ValueError("使用模板伤害骰时不能另填固定伤害")
+            action["formula"] = rule["formula"]
+        else:
+            amount = data.get("damage")
+            if type(amount) is not int or not 0 <= amount <= 1000000:
+                raise ValueError("缺少确切的伤害规则，请核对后再裁定")
+            action["_fixed"] = amount
+        for k in ("resource", "cost"):
+            if k in rule:
+                action[k] = rule[k]
+    elif {"damage", "onSave"} & data.keys():
+        raise ValueError("非伤害动作只投豁免，后续效果由主持裁定")
+    ctx = dict(actor=request["actor"], by=seat["id"], targets=targets, action=action,
+               ruling=request["id"], turn=active["turn"], work={})
+    return _advance(room, active, ctx, emit)
+
+
+def _ruling_result(room, active, ctx, seat, outcome, emit):
+    request = scenes._item(active["pending"], ctx["ruling"])
+    saves = request["saves"]
+    if ctx["action"]["kind"] == "ruling":
+        return dict(status="saved", request=request["id"], saves=saves, rolls=outcome["rolls"])
+    active["pending"].remove(request)
+    scheduler.retire_ruling(room, request["id"], seat["id"])
+    amount = outcome.get("amount", 0)
+    for item in saves:
+        item["damage"] = (amount if not item["success"] else
+                          amount // 2 if ctx["action"]["onSave"] == "half" else 0)
+    emit("主持已按豁免结果结算战棋伤害。",
+         game._audience(room, seat["id"], permission="combat"))
+    return dict(status=outcome["status"], request=request["id"], saves=saves,
+                rolls=outcome["rolls"], amount=amount)
+
+
 def _advance(room, active, ctx, emit, *, clicked=None):
     """Resume without trusting new client targets, formulas, roles or modifiers."""
-    from encounters import _binding, _check_cards, _may_act, _selected
+    from encounters import _binding, _check_cards, _may_act, _selected, manages
 
     state = room["game"]
     scene = scenes._scene(room, active["scene"])
@@ -357,7 +458,19 @@ def _advance(room, active, ctx, emit, *, clicked=None):
         raise ValueError("参战棋子或绑定已变化，请主持核实")
     actor = tokens[0]
     action = ctx["action"]
-    if ctx.get("slot"):
+    if ctx.get("ruling"):
+        if not manages(seat) or not scenes._visible(scene, seat):
+            raise PermissionError("当前主持权限已变化")
+        request = scenes._item(active["pending"], ctx["ruling"])
+        key = request["rule"].get("dcKey")
+        if key and bindings[0][1]["core"].get(key) != action["dc"]:
+            raise ValueError("请核对来源卡上已确认的豁免 DC")
+        if any(not scenes._token_visible(t, seat, units) for t in tokens):
+            raise PermissionError("无法裁定不可见的棋子")
+        if (any(not b[1]["npc"] for b in bindings[1:])
+                or len({b[1]["id"] for b in bindings[1:]}) != len(tokens)-1):
+            raise ValueError("仅限不同的 NPC 目标，真人豁免请交给本人")
+    elif ctx.get("slot"):
         if actor["id"] != _selected(active, state, units) or not _may_act(
             room, seat, scene, actor, units, bindings[0]
         ):
@@ -379,6 +492,8 @@ def _advance(room, active, ctx, emit, *, clicked=None):
             ref["archive"] != game.archive_hash(card["archive"])
             for ref, card in bindings
         ):
+            if ctx.get("ruling"):
+                raise ValueError("档案已变化，不能继续自动结算")
             return _manual_ruling(
                 room, active, ctx, seat, "档案已变化，请主持重新核实", emit
             )
@@ -399,6 +514,17 @@ def _advance(room, active, ctx, emit, *, clicked=None):
         manual=ctx["owners"],
         clicked=clicked,
     )
+    if ctx.get("ruling"):
+        if outcome["status"] == "manual":
+            raise ValueError(outcome["reason"])
+        request = scenes._item(active["pending"], ctx["ruling"])
+        saves = request["saves"] = []
+        for token, card in zip(tokens[1:], targets):
+            roll = ctx["work"]["results"]["check:" + card["id"]]
+            saves.append(dict(target=token["id"], total=roll["total"], success=roll["success"]))
+        if outcome["status"] != "waiting":
+            active.pop("rolling", None)
+            return _ruling_result(room, active, ctx, seat, outcome, emit)
     if outcome["status"] == "waiting":
         if not clicked:
             scheduler.encounter_wait(room)
@@ -410,6 +536,8 @@ def _advance(room, active, ctx, emit, *, clicked=None):
                 for c in (source, *targets)
             }
         active["rolling"] = ctx
+        if ctx.get("ruling"):
+            return {"status": "waiting", "request": ctx["ruling"], "saves": saves}
         return {"status": "waiting"}
     active.pop("rolling", None)
     if outcome["status"] == "manual":

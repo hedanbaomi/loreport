@@ -114,6 +114,8 @@ def check_intent(room, seat, op, data):
     # Delegated combat administration cannot override another player's turn.
     if seat.get("kind") == "ai" and seat.get("role") in ("kp", "assistant") and game.get("mode") == "combat":
         state = _state(room)
+        if op == "game.next" and game.get("encounterRulings"):
+            raise PermissionError("尚有本回合的战棋行动待裁定，请先处理")
         ruling = False
         for lane in ("jobs", "drafts"):
             for work in state[lane].values():
@@ -424,7 +426,12 @@ def _release_hosts(room, state, now):
     if not queues[sid]:
         del queues[sid]
     *previous, trigger = group["events"]
+    # Freeze the cutoff on delivery. Include unresolved earlier requests
+    # for clarifications, never items submitted while the model is thinking.
+    inherited = [rid for rid, eid in combat_state(room).get("encounterRulings", ())
+                 if group.get("combatRound") and eid <= trigger["id"]]
     state["jobs"][group["id"]] = {
+        **({"rulingRequests": inherited} if inherited else {}),
         "id": group["id"], "seat": sid, "channel": "ic", "event": trigger,
         "text": "", "hostBatch": previous, "epoch": group["epoch"],
         **({"templateCleanup": group["templateCleanup"]} if "templateCleanup" in group else {}),
@@ -1049,7 +1056,10 @@ def _wake_combat(room, actor, seat_id, event, kind, *, from_reaction=False):
     identifier = _wake(room, seat_id, event, manual=human, reason="turn")
     if identifier:
         if identifier in _state(room)["jobs"]:
-            _state(room)["jobs"][identifier]["combatKind"] = kind
+            task = _state(room)["jobs"][identifier]
+            task["combatKind"] = kind
+            if kind == "referee" and (pending := combat_state(room).get("encounterRulings")):
+                task["rulingRequests"] = [rid for rid, _ in pending]
         return identifier
     if _closed(room, "ic"):
         return None
@@ -1246,10 +1256,11 @@ def on_encounter_ruling(room, sid, event, request):
 
 def check_ruling_scope(work, op, data):
     """Automatic batches cannot complete a different player's later request."""
-    if op != "game.encounter_rule" or not work.get("combatRound"):
+    if op != "game.encounter_rule" or not (work.get("combatRound") or _referee(work)):
         return
-    allowed = {r["encounterRuling"] for r in [work["event"], *work.get("hostBatch", ())]
-               if r.get("encounterRuling")}
+    allowed = set(work.get("rulingRequests", ()))
+    allowed.update(r["encounterRuling"] for r in [work["event"], *work.get("hostBatch", ())]
+                   if r.get("encounterRuling"))
     if not isinstance(data, dict) or not isinstance(data.get("request"), str) or data["request"] not in allowed:
         raise PermissionError("仅可处理本批收到的战棋裁定请求")
 
@@ -1506,7 +1517,7 @@ def jobs(room, seat_id):
         {
             **{key: job[key] for key in ("id", "seat", "channel", "text", "expires")},
             **{key: job[key] for key in ("wakeReason", "wakeBy") if key in job},
-            **{k: job[k] for k in ("encounterRequest", "encounterPrepared") if k in job},
+            **{k: job[k] for k in ("encounterRequest", "encounterPrepared", "rulingRequests") if k in job},
             **({"decision": "combat"} if is_combat_decision(job) else {}),
             **({"hostBatch": job["hostBatch"]} if "hostBatch" in job else {}),
             **({"combatHost": "referee" if job.get("referee") else "ruling"}
@@ -1619,7 +1630,7 @@ def pause_encounter(room, op, receipt):
     """Stop a batch at a human decision, even when the action came from a draft."""
     if op == "game.encounter_act" and (receipt or {}).get("status") == "manual":
         return "本次战棋行动等待主持裁定，尚未结算。"
-    if op in ("scene.move", "scene.approve", "game.encounter_act", "game.next", "game.focus"):
+    if op in ("scene.move", "scene.approve", "game.encounter_act", "game.encounter_rule", "game.next", "game.focus"):
         if combat_state(room).get("encounterWaiting"):
             return "战棋行动正在等待玩家掷骰，尚未结算。"
     return None
@@ -1719,7 +1730,7 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
             draft.update(wakeBy=job["wakeBy"], wakeReason=job["wakeReason"])
         if job.get("beforeHost"):
             draft["beforeHost"] = job["beforeHost"]
-        for key in ("combatKind", "advancedTo"):
+        for key in ("combatKind", "advancedTo", "rulingRequests"):
             if key in job:
                 draft[key] = job[key]
         if "hostBatch" in job:
@@ -1813,7 +1824,7 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
     # (especially end_turn) and send a neutral acknowledgement instead.
     rest = [intent for intent in intents if intent["op"] != "game.proxy"]
     until = max((i+1 for i,item in enumerate(rest)
-                 if item["op"] in ("game.encounter_act","scene.move","scene.approve")),default=0)
+                 if item["op"] in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve")),default=0)
     for intent in rest[:until]:
         receipt = commit_intent(seat, intent["op"], copy.deepcopy(intent["data"]))
         if paused := pause_encounter(room,intent["op"],receipt):

@@ -580,7 +580,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     if "events" in snapshot:
         view["events"] = list(reversed(recent))
     compact = {"snapshot": view} if "snapshot" in context else {}
-    if turn["job"].get("combatHost") != "advance":
+    if turn["job"].get("combatHost") != "advance" or turn["job"].get("rulingRequests"):
         compact.update(encounter_guide.build(snapshot, turn["job"]))
     if player:
         if previous := player_cards.previous(context, turn["job"]):

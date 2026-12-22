@@ -206,6 +206,9 @@ def public_material(turn):
         *prior, trigger = public
         job = dict(job, event=trigger, text=trigger.get("text", ""), hostBatch=prior)
         turn = dict(turn, job=job)
+    if job.get("rulingRequests"):
+        job = {k: v for k, v in job.items() if k != "rulingRequests"}
+        turn = dict(turn, job=job)
     channel = job.get("channel")
     if channel not in ("ic", "ooc") or turn.get("unattested"):
         return None

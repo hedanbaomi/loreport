@@ -531,8 +531,14 @@ await act("game.card_sync", {
 | `game.encounter_auto` | 真人 PL 提交 `{enabled:boolean}` 切换本人的全部模板骰。默认为 true，AI 和主持没有此权限。 |
 | `game.encounter_roll` | 仅被请求的真人 PL 提交 `{id}`。id 是本人一次性待投 ID。不接受 `rollId`、公式、数值、目标或角色。完成后可能产生新的待投项，按最新投影展示。 |
 | `game.encounter_abort` | 管理员提交 `{id,turn}` 取消当前等待，保留已发生的骰点，不替玩家结束回合。 |
-| `game.encounter_rule` | 管理员在自行处理复杂动作后提交 `{id,request,decision:"resolved"或"cancel"}`，只关闭待裁定项。取消同回合未结算动作可返还动作栏。 |
+| `game.encounter_rule` | 管理员在自行处理复杂动作后提交 `{id,request,decision:"resolved"或"cancel"}` 关闭待办。取消同回合尚未掷骰的动作可返还动作栏。D&D 主持也可为 NPC 用 `decision:"save"` 发起豁免，见下文。 |
 | `game.encounter_remove_effect` | 管理员用 `{id,effect}` 移除状态或整片区域及其关联束缚。 |
+
+主持发起的 NPC 豁免仅限尚未结算的当前战场待办。发送 `game.encounter_rule`，例如 `{"id":"模板ID","request":"待办ID","decision":"save","dc":15,"attribute":"敏捷豁免","onSave":"half"}`。单体自动绑定原棋子。点选落点的法术由主持核定受影响的 NPC，以 `targets` 传入 1–32 个不重复的棋子 ID。不能替真人玩家决定豁免。数值只取目标卡的总加值。伤害类必填 `onSave`（`half` 或 `negate`）。有模板骰式时只用原式，明确属于无骰式固定伤害时，主持可给非负整数 `damage`。非伤害类不能传这两个字段。
+
+- 返回 `saves[]` 逐一列出 `target,total,success`。数字伤害结算后另有 `damage`，`resolved` 或 `miss` 已结案。一次范围伤害共用一个伤害结果。要求本人手投伤害时返回 `waiting`，保留 NPC 已投豁免，完成后再扣血和费用。
+- 复杂非伤害类的 `saved` 只保存骰点。主持核对剩余效果再 `resolved`。同一待办不能再发起豁免。重试沿用原操作 ID，禁止对 `autoSettled` 再落账。
+- 主持追问后，后续同回合任务的 `rulingRequests` 带上仍未完成且在任务截止前提交的请求。手动结束后由主持先处理待办，再推进。已投骰的待办以 `saves` 或兼容的 `priorRolls` 作为依据。
 
 服务端在准备先攻前检查模板容量。若本团有 AI 主 KP 且未冻结 AI，保存第 13 份模板时会在布阵成功的同一事务中移除最早的一份闲置模板。未满额、等待投骰或部署失败都不会自动清理。无自动清理条件时，满额须先手动移除。等待先攻时只能移除闲置模板，不能丢弃草案。
 

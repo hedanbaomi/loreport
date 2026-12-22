@@ -86,6 +86,7 @@ def _lists(archive):
             "咒语",
             "spells",
         )
+        unavailable = False
         for raw in body.splitlines():
             line = raw.strip(" \t-*•")
             if not line:
@@ -93,18 +94,31 @@ def _lists(archive):
             title = _TITLE.match(line)
             if title:
                 section = next(g for g in title.groups() if g)
-                ready = bool(
+                if _UNAVAILABLE.search(section):
+                    unavailable = True
+                elif _READY.search(section) and not _LEVEL.fullmatch(section):
+                    unavailable = False
+                ready = not unavailable and bool(
                     _READY.search(section) or _LEVEL.fullmatch(section)
-                ) and not _UNAVAILABLE.search(section)
+                )
                 line = line[title.end() :].strip()
             parts = _split(line)
             label, items = (
                 (parts[0].strip(), parts[1]) if len(parts) == 2 else ("", line)
             )
+            if label and _REACTION.fullmatch(label):
+                # This line can qualify a known spell, never prepare a new one.
+                continue
             if label and _UNAVAILABLE.search(label):
+                unavailable = True
                 ready = False
                 continue
-            if label and _READY.search(label):
+            if (
+                label
+                and _READY.search(label)
+                and not (_LEVEL.fullmatch(label) and unavailable)
+            ):
+                unavailable = False
                 ready = True
                 section = label
             if not ready or not items:
@@ -224,6 +238,11 @@ def _timing(archive):
         for raw in body.splitlines():
             # A reaction list qualifies names that occur in an available
             # section. It cannot by itself make an unprepared spell available.
+            parts = _split(raw)
+            if len(parts) == 2 and _REACTION.fullmatch(parts[0].strip(" -*•")):
+                for word in _LIST.split(parts[1]):
+                    if name := _name(word):
+                        slots[_key(name)] = "reaction"
             match = re.match(
                 r"^(.{1,260}?)(?:争用|共用|共享|都[要需])(?:同一[个次]?|一[个次])?反应",
                 raw.strip(),

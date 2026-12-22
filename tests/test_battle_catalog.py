@@ -83,6 +83,20 @@ class Catalog(unittest.TestCase):
             },
         )
 
+    def test_timing_row_and_nested_levels_preserve_availability(self):
+        archive = {
+            "法术": (
+                "【已准备】\n一环：护盾术、魔法飞弹\n反应：护盾术、未准备术\n"
+                "【长休后换入】\n【二环】隐形术\n【三环】飞行术、反制术\n"
+                "【第二职业每日准备】\n【一环】治疗术"
+            )
+        }
+        actions = battle_catalog.card_actions({"archive": archive}, [])
+        self.assertEqual(
+            {a["name"]: a["slot"] for a in actions},
+            {"护盾术": "reaction", "魔法飞弹": "action", "治疗术": "action"},
+        )
+
     def test_other_formats_and_limit(self):
         card = {
             "archive": {

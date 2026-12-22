@@ -4403,7 +4403,7 @@ def process_once(
                 else:
                     result["text"] = "角色卡审批已处理。"
         for row in receipts:
-            if row.get("op") not in ("game.encounter_act","scene.move","scene.approve","game.next","game.focus"):
+            if row.get("op") not in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve","game.next","game.focus"):
                 continue
             answer = row.get("result") or {}
             state = answer.get("status") if isinstance(answer,dict) else None
@@ -4637,7 +4637,7 @@ def deliver_intents(server, job, memory, result, intents):
         )
         if any(row.get("result",{}).get("status") in ("waiting","manual")
                for row in receipts if isinstance(row.get("result"),dict)
-               and row.get("op") in ("game.encounter_act","scene.move","scene.approve","game.next","game.focus")):
+               and row.get("op") in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve","game.next","game.focus")):
             receipt["error"] = "本轮尚在等待手动掷骰或主持裁定，后续操作未执行。"
         elif op == "game.combat.start":
             receipt["error"] = (

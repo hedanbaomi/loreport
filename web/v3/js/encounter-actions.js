@@ -53,12 +53,15 @@ export function rulings(active, scene, act) {
   const name = id => scene?.tokens.find(t => t.id === id)?.name || "未知单位";
   return el("div", { class: "enc-list", "data-testid": "encounter-rulings" },
     el("strong", null, "待裁定 · " + active.pending.length),
-    el("small", null, "请先手动处理数值，再标记完成。撤销会释放本回合占用的动作。"),
+    el("small", null, "请先核对已有骰点与效果，再标记完成。未掷骰时撤销可释放本回合的动作。"),
     active.pending.map(p => {
       const row = el("div", { class: "enc-item" }, el("b", null, name(p.actor) + " → " + (p.to && !p.target ? p.to : name(p.target))),
         el("span", null, p.name + " · " + p.reason),
         p.rule && el("small", null, actionText(p.rule, scene?.unit || "格")),
-        p.notes && el("small", null, p.notes));
+        p.notes && el("small", null, p.notes),
+        p.saves?.map(save => el("small", null,
+          name(save.target) + " · 豁免 " + save.total + (save.success ? " 成功" : " 失败") + "，请勿重投")),
+        p.priorRolls?.map(roll => el("small", null, "已有豁免骰 " + roll.total + "，请核对原记录")));
       const decide = async decision => {
         const buttons = row.querySelectorAll("button");
         if (buttons[0].disabled) return;

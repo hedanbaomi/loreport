@@ -1106,17 +1106,25 @@ def apply(con, room, seat, op, data, emit, *, job=None):
             )
         return result
     if op == "game.encounter_rule":
-        tactical.fields(data, {"id", "request", "decision"}, "主持裁定")
+        fields = {"id", "request", "decision"}
+        if data.get("decision") == "save":
+            fields.update(("targets", "dc", "attribute", "onSave", "damage"))
+        tactical.fields(data, fields, "主持裁定")
         active = plans.get("active")
         if (
             not active
             or _id(data) != active["id"]
-            or data.get("decision") not in ("resolved", "cancel")
+            or data.get("decision") not in ("resolved", "cancel", "save")
         ):
             raise ValueError("请核对当前战场和裁定结果")
         request = scenes._item(active["pending"], _id(data, "request"))
+        if data["decision"] == "save":
+            if ruleset != "dnd" or plans["templates"][active["id"]]["_ruleset"] != ruleset:
+                raise ValueError("当前模板不使用 D&D 豁免")
+            return runtime.adjudicate_save(room, seat, active, request, data, emit)
         if (
             request.get("_slot")
+            and not request.get("saves") and not request.get("priorRolls")
             and data["decision"] == "cancel"
             and request["_turn"] == active.get("sequence", active["turn"])
         ):

@@ -63,7 +63,11 @@ def _codex_instructions(turn, *, has_images=False, media_failure_warning=None):
     base = CODEX_INSTRUCTIONS + ROLE + "\n" + library_instructions(turn, codex=True)
     if "encounterGuide" in turn["context"]:
         base += "Follow context.encounterGuide for battle templates and confirmed actions.\n"
-        if turn["context"].get("encounter",{}).get("active"):
+        if turn["context"].get("encounter", {}).get("active", {}).get("pending"):
+            base += ("For an NPC save in active.pending use game.encounter_rule decision=save. "
+                     "Use the real DC and signed save key, one intent per pending request. "
+                     "Continue for receipts. Do NOT separately roll, apply HP, or resolve a completed action.\n")
+        elif turn["context"].get("encounter",{}).get("active"):
             base += ("For a matching confirmed ability use game.encounter_act once, not game.roll or game.change. "
                      "Choose area by to only, omit target. Await its receipt before describing the outcome. "
                      "Never combine the action with end_turn, advancement, or a second resolution.\n")
@@ -1284,13 +1288,14 @@ def combat_instructions(turn):
     if (turn["job"].get("channel") == "ic" and not snapshot.get("archived")
             and snapshot.get("kind") != "lounge" and _has_perm(snapshot.get("me"), "combat")):
         if turn["job"].get("combatHost") == "advance":
-            return ("The player already ended their turn. Check prior rulings, do not repeat resolved "
+            return ("The player already ended their turn. First resolve any outstanding encounter.pending. "
+                    "Check prior rulings, do not repeat resolved "
                     "actions or dice. Advance with game.next once only if the turn is still ended.\n")
         if turn["job"].get("combatHost"):
             guide = ("Adjudicate only this job's inputs in order, once. combatRoll is an authoritative "
                      "public dice result. Use it, never reroll it or repeat prior rulings. "
-                     "For encounterRuling match only the indicated pending ID. Handle NPC saves yourself "
-                     "with game.roll and the actual modifiers. Never ask the player to roll for an NPC. "
+                     "Resolve the active.pending items in order, including carryovers. For NPC saves "
+                     "use game.encounter_rule decision=save with the correct DC. Never ask a player to roll for an NPC. "
                      "If a required player roll is missing, ask that player and wait. ")
             if turn["job"]["combatHost"] == "referee":
                 return guide + "The player explicitly ended their turn. Resolve pending inputs before advancing.\n"
@@ -1435,7 +1440,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
         if len(_encode(prompt)) > PROMPT_BUDGET:
             raise WakeTransportError("建模资料过多，请减少同时选择的卡片或分批查阅。")
         return _encode(prompt)
-    if not public_only and job.get("combatHost") != "advance":
+    if not public_only and (job.get("combatHost") != "advance" or job.get("rulingRequests")):
         prompt["context"].update(_game_material(encounter_guide.build(snapshot, job)))
     previous_player = player_cards.previous(context, job) if player else []
     digest = None

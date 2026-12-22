@@ -83,18 +83,31 @@ _DISCOVER = (
     "pending 只表示已准备，等真人在战斗面板复核，不重复提交，不自行确认或开战。"
 )
 _HOST_ACT = (
-    "待裁定项由主持实际处理后才用 game.encounter_rule，data 含 id、request（待裁定ID）、decision（resolved 或 cancel）。"
-    "encounterRuling 只处理对应 pending，核对 rule 和 notes。需要NPC豁免时由主持用 game.roll 掷，先检查回执，禁止重投。已处理项不操作，私有信息不得公开。"
-    "npcCards 用棋子ID查本团NPC卡ID。D&D豁免用 system=dnd、expression=1d20、card、attribute=卡上豁免总加值键和 attributeMode=modifier。不要再叠加同一加值，不凭同名猜卡。"
+    "主持已手动处理后才用 game.encounter_rule，data 含 id、request（待裁定ID）、decision（resolved 或 cancel）。"
     "需解除已确认结束的效果时用 game.encounter_remove_effect，data 含 id 和 effect（状态或区域ID）。"
     "仅当真人明确要求取消等待时用 game.encounter_abort，data 含 id、turn。"
+)
+_SAVE_GUIDE = (
+    "你是主持。按顺序处理本批 active.pending，逐项核对 rule、notes、目标和已有回执。不要复述私密数据。"
+    "D&D 中 NPC 豁免必须调用 game.encounter_rule 的 save 裁定，不用 game.roll、game.change、game.settle 或 encounter_act。"
+    '示例 {"op":"game.encounter_rule","data":{"id":"active.id","request":"pending.id","decision":"save",'
+    '"attribute":"敏捷豁免","dc":15,"onSave":"half"}}。按实际规则替换。attribute 用目标卡豁免总加值键，dc 用真实整数。'
+    "单体由服务端绑定，省略 targets。落点法术按本团地图确定范围，targets 列出所有受影响的 NPC 棋子 ID，"
+    "用 npcCards 按棋子ID核对卡号，不凭名字猜。伤害类必填 onSave=half 或 negate。已有 formula 不另填伤害，"
+    "明确为固定伤害且没有 formula 才给整数 damage。非伤害类不填 onSave 和 damage。"
+    "对同一批多个待办逐一提交，一条指令对应一项，continue:true 读取回执。"
+    "resolved 或 miss 已完成，豁免、一次共享伤害、扣血与模板资源由服务器处理，绝不另扣或重复提交。"
+    "saved 仅已投豁免，按 saves 处理剩余效果再标记 resolved。waiting 等真人投伤害。"
+    "有 saves 或 priorRolls 时沿用，不再投。缺少依据就追问，未完成前不推进。回执拒绝时不要声称成功。"
 )
 
 
 def ruling_ids(job):
     batch = job.get("hostBatch")
     events = [job.get("event"), *(batch if isinstance(batch, list) else [])]
-    return [e["encounterRuling"] for e in events if isinstance(e, dict) and e.get("encounterRuling")]
+    return [e["encounterRuling"] for e in events if isinstance(e, dict) and e.get("encounterRuling")] + [
+        rid for rid in job.get("rulingRequests", []) if isinstance(rid, str)
+    ]
 
 
 def table_request(job):
@@ -397,10 +410,12 @@ def build(snapshot, job, *, budget=24000):
                 # An older IC job must not adjudicate a later input just
                 # because the server already has it pending.
                 wanted = ruling_ids(job)
+                if wanted:
+                    result["encounterGuide"] += _SAVE_GUIDE
                 for item in active.get("pending", []):
                     if job.get("combatHost") and item.get("id") not in wanted:
                         continue
-                    row = _pick(item, ("id", "name", "actor", "target", "to", "reason", "notes", "rule"))
+                    row = _pick(item, ("id", "name", "actor", "target", "to", "reason", "notes", "rule", "saves", "priorRolls"))
                     view["pending"].append(row)
                     if _size(result) > budget:
                         view["pending"].pop()

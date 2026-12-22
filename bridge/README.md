@@ -126,6 +126,8 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 
 真人提交待裁定动作会唤醒在线的自动主持。按 `job.event.encounterRuling` 或 `hostBatch[].encounterRuling` 查找本批 `context.encounter.active.pending`，核对棋子或落点、规则摘要和备注。主持可用 `active.npcCards` 把可见棋子 ID 对应到本团 NPC 卡 ID，避免选错同名单位。用卡上相应的豁免加值替 NPC 掷骰，使用已有回执，处理完成后才提交 `game.encounter_rule`。不重掷、不代替真人结束回合。已撤销的请求不处理，裁定提示不作为公开记忆来源。共享 QQ 会话只保留同批的公开输入。
 
+D&D 主持给 NPC 掷豁免时，用 `game.encounter_rule` 传模板 `id`、原待办 `request`、`decision:"save"`、豁免总加值键 `attribute` 与实际整数 `dc`。范围法术另给受影响的 NPC 棋子 ID 列表 `targets`。伤害类指定成功时减半或免除（`onSave` 用 `half` 或 `negate`）。已有骰式不再传伤害，确定为固定伤害且无骰式才传整数 `damage`。回复 `resolved` 或 `miss` 已完成，不要再扣血。回复 `waiting` 等玩家投伤害，`saved` 留给主持处理剩余效果。缺资料先询问，按后续任务保留的未完成编号与已投结果继续。
+
 AI 主 KP 所在的战役未冻结 AI 时，模板满额会在布阵成功时自动清理最早的一份闲置模板，不需要额外生成。若非战斗时房主在场内明确发送「清理旧模板」，服务端会在满额时为非草稿模式的主 KP 单独提供 `job.templateCleanup`。桥接将这一项投影为 `context.encounter.templateCleanup`，只能按原 ID 和版本执行一次 `game.encounter_discard`。没有该项、操作失败或结果未知时，不得自行改删其他模板。确认前核对上限和生命值同义字段，不能为已有的生命值另建一套 HP。
 
 ### 私下重做与建模校验

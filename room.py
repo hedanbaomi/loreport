@@ -1133,6 +1133,9 @@ class Commands:
 
                 res = encounters.apply(con, room, s, op, d, capture, job=job)
                 if res.get("status") == "manual" and receipt:
+                    current = room["game"]["encounters"]["active"]
+                    request = scenes._item(current["pending"], res["request"])
+                    request["_event"] = receipt["id"]
                     host_id = scheduler.combat_host(room, (
                         candidate["id"] for candidate in room["seats"].values()
                         if scheduler.auto_host(room, candidate)
@@ -1144,7 +1147,7 @@ class Commands:
                         scheduler.on_encounter_ruling(room, host_id, receipt, res["request"])
                 return res
             res = encounters.apply(con, room, s, op, d, self.emit, job=job)
-            if op == "game.encounter_rule":
+            if op == "game.encounter_rule" and d["decision"] != "save":
                 scheduler.retire_ruling(room, d["request"].strip(), s["id"])
             return res
         if op.startswith("game."):
@@ -1201,8 +1204,12 @@ class Commands:
             cue = None
             if op == "game.roll" and "tactical" in d:
                 cue = scenes.prepare_effect(room, s, d["tactical"], can(s, "combat"))
+            prior_save = encounter_runtime.legacy_save(room, job, payload) if op == "game.roll" else None
             res = game.apply(room, s, op, payload, emit_roll if combat_roll else self.emit)
             g = room.get("game", {})
+            if prior_save is not None:
+                roll = g["rolls"][-1]
+                prior_save["priorRolls"] = [dict(attribute=payload["attribute"], total=roll["total"])]
             if op == "game.unit_remove":
                 encounter_runtime.retire(room, d["id"])
                 for board, token in retirement:

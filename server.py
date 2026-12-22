@@ -936,7 +936,7 @@ class App:
                     else:
                         scheduler.preserve_job(state, seat, job_id, op)
                         result = cmd.run(op, data, job=job_id)
-                        if op in ("game.encounter_act", "scene.move", "game.next", "game.focus", "scene.approve"):
+                        if op in ("game.encounter_act", "game.encounter_rule", "scene.move", "game.next", "game.focus", "scene.approve"):
                             paused = scheduler.pause_encounter(state, op, result)
                             if paused and (work := state["scheduler"]["jobs"].get(job_id)):
                                 work["encounterPause"] = paused

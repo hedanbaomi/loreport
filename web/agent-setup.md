@@ -281,6 +281,8 @@ AI 玩家可用 `cardAction` 填写自己 `cardActions` 中的原名，替代 `a
 
 真人交主持裁定后，自动主持按 `job.event` 或 `hostBatch` 中的 `encounterRuling` 编号查本批 `pending`。核实角色、目标或落点和现有骰点，NPC 所需豁免由主持代掷。用 `active.npcCards` 按棋子 ID 查对应卡号，避免按同名猜卡。处理后再标记完成。不要重复掷骰或公开私密卡面信息。共享 QQ 会话不接收私下裁定。
 
+D&D 主持给 NPC 掷豁免时，用 `game.encounter_rule` 传模板 `id`、原待办 `request`、`decision:"save"`、豁免总加值键 `attribute` 与实际整数 `dc`。范围法术另给受影响的 NPC 棋子 ID 列表 `targets`。伤害类指定成功时减半或免除（`onSave` 用 `half` 或 `negate`）。已有骰式不再传伤害，确定为固定伤害且无骰式才传整数 `damage`。回复 `resolved` 或 `miss` 已完成，不要再扣血。回复 `waiting` 等玩家投伤害，`saved` 留给主持处理剩余效果。缺资料先询问，按后续任务保留的未完成编号与已投结果继续。
+
 已确认动作按 `context.encounter.active` 的当前棋子和动作下标提交 `game.encounter_act`。单体指定 target 和当前位置 to，范围只给 to。不要另投一次骰或重复扣资源。waiting 表示等待真人掷骰，manual 表示交主持处理。不要声称已经结算或结束玩家回合。
 
 真人主持使用自己的辅助 AI 时，在网页授权并创建请求，再运行 `python loreport-helper.pyz --profile ID encounter --model MODEL --request REQUEST_ID`。只在用户允许调用真实模型时运行。资料库查询与 NPC 动作分别授权。
