@@ -1,6 +1,6 @@
 """Bounded external turn views. The local wake transport keeps its own projection."""
 
-from . import client, media, story
+from . import client, diagnostics, media, story
 from . import wake_transports as wake
 
 DEFAULT_HISTORY = 12
@@ -270,7 +270,10 @@ def _receipts(receipts, game, audience, detail, *, me=None, seat=None):
     for receipt in receipts:
         if receipt.get("op") in client.LOOKUPS:
             continue
-        row = wake._fields(receipt, ("index", "op", "ok", "error"))
+        row = diagnostics.receipt_summary(receipt)
+        if row.get("ok") is False or (row.get("op") == "chat.send" and row.get("deliveryNotice")):
+            selected.append(row)
+            continue
         answer = receipt.get("result")
         if isinstance(answer, dict) and answer.get("staged") is True:
             row["result"] = {"staged": True}
@@ -594,6 +597,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
             compact["story"] = material
     if "action_receipts" in job:
         job["action_receipts"].sort(key=wake._receipt_index)
+        diagnostics.guide(job, compact)
     if "library" in view:
         compact["libraryGuide"] = (
             wake.FINAL_LIBRARY_GUIDE if job.get("step") == 2 else wake.LIBRARY_GUIDE

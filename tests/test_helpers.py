@@ -326,7 +326,10 @@ class Helpers(unittest.TestCase):
 
         self.assertTrue(cli("pair", "--server", self.base, stdin=issued["code"])["paired"])
         self.assertTrue(cli("ooc", "--stdin", stdin="接到委托")["accepted"])
-        cli("say", "不应发送", success=False)
+        denied = cli("say", "不应发送", success=False)
+        self.assertEqual((denied["httpStatus"], denied["errorCode"]), (403, "helper_scope"))
+        self.assertIn("频道", denied["error"])
+        self.assertNotIn("不应发送", denied["error"])
         self.assertEqual(cli("read")["views"][0]["events"][-1]["text"], "接到委托")
         att = self.host.upload(self.path + "/attachments", make_png())[2]["attachment"]
         self.host.action(self.rid, "chat.send", {"channel": "ooc", "attachments": [att["id"]]})
@@ -334,7 +337,9 @@ class Helpers(unittest.TestCase):
         self.assertEqual((self.root / "clue.png").read_bytes(), self.host.api(att["url"]))
         cli("image", att["id"], "--out", "clue.png", success=False)
         self.user.api("/api/helpers/" + issued["id"] + "/revoke", {})
-        cli("read", success=False)
+        expired = cli("read", success=False)
+        self.assertEqual(expired["httpStatus"], 401)
+        self.assertIn("重新配对", expired["error"])
 
     def test_v3_migration_reopen(self):
         path = self.root / "old.db"

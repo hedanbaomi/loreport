@@ -2,7 +2,15 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（战棋选技、主持裁定与逐格移动）
+## 当前交接点 · 2026-12-22（AI 回执诊断与不确定提交）
+
+- **[PR #32](https://github.com/hedanbaomi/loreport/pull/32) 复审修复**　首轮全量用上一版 `ef4437c` 归档设置 `BYOH_PREVIOUS_SOURCE`，按模块分四组运行 `py -3.11 -B -m unittest discover -s tests -v`，287、337、247、254 合计 1,125 项，1,117 通过、8 项环境跳过。独立审查后，改用每项回执是否成功来拦截本地拒绝的成功宣告。代发后遇到 502，恢复确认时私下仅回传该消息的状态与提示，隐藏正文及收件人。先复现两项失败，再跑 `py -3.11 -B -m unittest -v test_ai_diagnostics test_encounter_feedback test_card_review_bridge test_turn_context test_wake_transports test_story_memory test_bridge test_bridge_live test_helpers test_helper_client test_auto_host test_agent_download`，205 项中 204 通过、1 跳过。加入临时 HTTP 代发后再跑 `test_ai_diagnostics`，19 通过，确认两次同编号请求只有一条发言。
+- **范围**　独立分支 `codex/ai-error-details` 基于已上线的 `ef4437c`。`bridge/diagnostics.py` 为桥接和助手提供固定诊断，按返回原因和操作补充下一步。`bridge/client.py` 保留原动作编号与回执，提交结果不明时不计作确定拒绝。`bridge/wake_transports.py`、`turn_context.py`、`player_cards.py` 和 `story.py` 只向获准的私下回合给出提示。共享 QQ 仍隐藏详细诊断。同步 `loreport_cli/helper.py`、DSH、本机推理、模型唤醒、两个下载包和 Colab 清单。
+- **复现**　临时团中 7 项请求在旧版只回 400 或 403。新版可区分重复填伤害、豁免字段、未决事项、跨批次编号、卡片变更、骰式和地图引用。模拟服务器写入成功却返回 502，用同一指令和操作 ID 取回回执。只有一组骰点和一次资源消耗，未推进回合。没有调用真实模型或向正式团发送测试消息。
+- **本地验证**　设置 `PYTHONPATH=.;tests`，运行 `py -3.11 -B -m unittest -v test_ai_diagnostics test_helper_client test_helper_encounter_cli test_encounter_feedback test_card_review_bridge test_helpers`，54 通过。较早一轮加入 `test_turn_context test_agent_download test_encounter_rulings test_bridge_live test_story_memory test_wake_transports test_bridge_media test_dsh test_audit_bridge`，229 通过。强化下载包拒绝与撤权断言后另跑 `test_helpers.Helpers.test_downloaded_cli`，1 通过。`py -3.11 -B tests/helpers_browser.py` 的 1240 和 360 两种宽度均通过。`node --test integrations/deepseek_qq/host.test.mjs` 24 通过。`tests/pack_colab.py --open-table --output <临时归档>`、两个便携包 26/18 个成员和各自 `-I --help`、Ruff、`git diff --check` 通过。
+- **上线基线**　[PR #31](https://github.com/hedanbaomi/loreport/pull/31) 已通过复审、合并并上线。全量 1,107 项中 1,099 通过、8 项环境跳过，历史截止修正另测 221 项通过。隔离镜像 412 项通过，公网 96 项资源及两种宽度入口核对通过，切换前后数据库 31 表一致。公网下载的桥接在临时站点验证 2 个多人调度场景及真实模型追问后续接。原主持桥接空闲换包后原席位、记忆和配置保持。
+
+## 上一交接点 · 2026-12-22（战棋选技、主持裁定与逐格移动）
 
 - **[PR #31](https://github.com/hedanbaomi/loreport/pull/31)**　基于 `a93e25a` 的独立分支 `codex/tactical-actions-paths`。正式数据只作只读核对，仓库测试与真实模型验收均用临时站点和合成卡。原工作树的独立改动未带入。
 - **补骰后续接**　连发两项、主持追问、玩家一次补齐两个 DC 后，第一项手投伤害会漏唤醒第二项。现在 `room.py`、`game.py`、`scheduler.py` 只保留本回合已派发的未决动作引用。`server.py` 再验事件和受众，`bridge/client.py` 只将原批截止前有效的场内回答作为历史交给接续任务。不得重放追问或已结算动作。

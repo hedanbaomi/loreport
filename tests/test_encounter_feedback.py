@@ -44,7 +44,10 @@ class EncounterFeedback(unittest.TestCase):
                 ):
                     self.assertIn(field, receipt["error"])
             else:
-                self.assertEqual(receipt["error"], "HTTP 403")
+                self.assertIn("HTTP 403", receipt["error"])
+                self.assertEqual(receipt["errorCode"], "forbidden")
+                self.assertIn("权限", receipt["error"])
+                self.assertNotIn("units[0]", receipt["error"])
 
     human = fixtures.Encounters.human
     view = fixtures.Encounters.view

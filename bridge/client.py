@@ -35,6 +35,8 @@ from pathlib import Path
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from bridge import diagnostics
+
 MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
 MAX_MAP = 8 * 1024 * 1024
@@ -71,6 +73,7 @@ _STALE_ERRORS = (
 )
 IDENTITY_KEYS = ("room", "seat", "persona", "owner")
 BUSINESS_REFUSALS = (400, 403, 404, 409)
+ACTION_REFUSALS = BUSINESS_REFUSALS + (405, 410, 413, 415, 422)
 MODEL_RESPONSE_KEYS = frozenset({"text", "aside", "intents", "memory", "continue"})
 STRUCTURED_RESPONSE_KEYS = frozenset({"aside", "intents", "memory", "continue"})
 _LEADING_THINK_RE = re.compile(
@@ -141,35 +144,22 @@ def render_speech(text, aside=None):
 
 
 class HTTPFailure(BridgeError):
-    def __init__(self, status, *, review_reason=None):
+    def __init__(self, status, *, code=None, review_reason=None, writing=False, pairing=False):
         self.status = status
-        self.review_reason = review_reason
-        super().__init__("HTTP " + str(status))
+        self.code = code
+        self.review_reason = diagnostics.review_reason(code) or review_reason
+        self.writing = writing
+        self.pairing = pairing
+        super().__init__(self.diagnostic()["error"])
+
+    def diagnostic(self, op=None):
+        return diagnostics.describe(
+            self.status, self.code, op=op, writing=self.writing, pairing=self.pairing
+        )
 
 
 def _review_reason(response):
-    """Use only known validation errors, never forward a raw HTTP body to a model."""
-    try:
-        body = json.loads(response.read(2048))
-    except (ValueError, RecursionError, OSError, http.client.HTTPException):
-        return None
-    message = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(message, str):
-        return None
-    for prefix, reason in (
-        ("审批标识无效", "approve 必须是布尔值 true 或 false"),
-        ("申请不存在或已处理", "申请已失效或已处理，请核对当前待审申请 ID"),
-        ("请选择有效的待审核申请列表", "请核对待审核申请 ID 列表"),
-        ("角色卡版本冲突", "角色卡已变更，请重新核对档案版本"),
-        ("目标席位原角色卡", "原卡已变化，请重新预览带入"),
-        ("目标席位已有角色卡", "已有角色卡，请先确认覆盖"),
-        ("战役规则已变化", "战役规则已变化，请重新预览带入"),
-        ("目标席位已离开", "目标席位已离开或不可用"),
-        ("角色卡档案格式无效", "档案格式或长度不符合限制，请核对原档案与追加内容"),
-    ):
-        if message.startswith(prefix):
-            return reason
-    return None
+    return diagnostics.review_reason(diagnostics.read_code(response, 400))
 
 
 class TransportError(BridgeError):
@@ -1603,9 +1593,14 @@ def _execute_on_conn(conn, method, target, data, headers, limit):
         if 300 <= status < 400:
             raise BridgeError("redirect refused")
         if status < 200 or status >= 400:
-            if status == 400 and target == "/api/bridge/action":
-                raise HTTPFailure(status, review_reason=_review_reason(response))
-            raise HTTPFailure(status)
+            # Only the application action endpoint speaks our game protocol.
+            # Avoid consuming model, proxy, attachment and identity error bodies.
+            action = target == "/api/bridge/action"
+            code = diagnostics.read_code(response, status) if action else None
+            raise HTTPFailure(
+                status, code=code, writing=action and method == "POST",
+                pairing=target in ("/api/bridge/agent-pair", "/api/bridge/redeem"),
+            )
         body = response.read(limit + 1)
         if len(body) > limit:
             raise BridgeError("response too large")
@@ -1639,7 +1634,7 @@ def _one_shot_request(
         )
         return body, content_type
     except (OSError, ValueError, UnicodeError, http.client.HTTPException) as exc:
-        raise TransportError("request failed: " + type(exc).__name__) from exc
+        raise TransportError(diagnostics.network(exc, writing=target == "/api/bridge/action")["error"]) from exc
     finally:
         _close_conn(conn)
 
@@ -1867,7 +1862,7 @@ class _ConnectionPool:
                 if reused and retry_stale and attempt == 0:
                     attempt += 1
                     continue
-                raise TransportError("request failed: " + type(exc).__name__) from exc
+                raise TransportError(diagnostics.network(exc, writing=target == "/api/bridge/action")["error"]) from exc
             except (
                 OSError,
                 ValueError,
@@ -1875,7 +1870,7 @@ class _ConnectionPool:
                 http.client.HTTPException,
             ) as exc:
                 _close_conn(conn)
-                raise TransportError("request failed: " + type(exc).__name__) from exc
+                raise TransportError(diagnostics.network(exc, writing=target == "/api/bridge/action")["error"]) from exc
             except BaseException:
                 _close_conn(conn)
                 raise
@@ -2058,9 +2053,7 @@ class _PollPool(_ConnectionPool):
                                 self._active_poll_sock = None
                             attempt += 1
                             continue
-                        raise TransportError(
-                            "request failed: " + type(exc).__name__
-                        ) from exc
+                        raise TransportError(diagnostics.network(exc, writing=target == "/api/bridge/action")["error"]) from exc
                     except (
                         OSError,
                         ValueError,
@@ -2071,9 +2064,7 @@ class _PollPool(_ConnectionPool):
                         conn = None
                         if is_aborted():
                             raise PollInterrupted("poll interrupted") from exc
-                        raise TransportError(
-                            "request failed: " + type(exc).__name__
-                        ) from exc
+                        raise TransportError(diagnostics.network(exc, writing=target == "/api/bridge/action")["error"]) from exc
                     except BaseException:
                         _close_conn(conn)
                         conn = None
@@ -2140,7 +2131,7 @@ def request_data(
             raise ValueError("invalid URL")
         port = parts.port or (443 if scheme == "https" else 80)
     except ValueError as exc:
-        raise TransportError("request failed: " + type(exc).__name__) from exc
+        raise TransportError("请求地址无效。请核对站点地址和端口。") from exc
     method = "GET" if data is None else "POST"
     target = parts.path or "/"
     if parts.query:
@@ -3388,7 +3379,7 @@ class HTTPAdapter:
             )
         except HTTPFailure as exc:
             if not all_images or exc.status not in (400, 413, 415, 422):
-                raise
+                raise BridgeError("本机推理端点返回 " + diagnostics.endpoint(exc.status)) from None
             too_large = exc.status == 413
             hint = (
                 "请减少图片大小或数量后重试。"
@@ -4336,7 +4327,8 @@ def process_once(
             ):
                 result["continue"] = False
         querying = _has_lookup(intents)
-        if not isinstance(intents, list) or len(intents) > 20:
+        malformed = not isinstance(intents, list) or len(intents) > 20
+        if malformed:
             print("invalid intents rejected", file=sys.stderr)
             intents = []
         if querying:
@@ -4358,6 +4350,12 @@ def process_once(
             result["continue"] = False
             result["text"] = "战斗草案未能修正。"
         receipts = deliver_intents(server, job, memory, result, intents)
+        # A narrative made before a refusal must not turn it into a public
+        # success or reach campaign memory. Keep existing continuation budgets.
+        if not querying and (malformed or any(not r.get("ok") for r in receipts)):
+            result.pop("memory", None)
+            if not result.get("continue") or job["step"] >= MAX_STEPS - 1:
+                result["text"] = "有操作未获确认，请以当前记录为准，先不要重复提交。"
         correction = False
         if len(receipts) == 1 and receipts[0].get("op") == "game.encounter_prepare":
             # Only a confirmed validation refusal warrants a new generation.
@@ -4586,9 +4584,11 @@ def _prepare_hint(data):
             if not isinstance(action, dict):
                 continue
             path = f"units[{i}].actions[{j}]"
+            if option := diagnostics.action_option_hint(action):
+                hints.setdefault("option", path + " " + option)
             formula = action.get("formula")
             if "formula" in action and (not isinstance(formula, str) or not formula.strip()):
-                hints.setdefault("formula", path + " 无有效骰式应省略 formula，不能传空串或 null。")
+                hints.setdefault("formula", path + " 核对 formula，伤害或治疗需有效骰式，非伤害动作可省略。")
             if action.get("kind") == "zone" and (
                 action.get("check") != "save" or not isinstance(action.get("area"), dict)
                 or not isinstance(action.get("effect"), dict) or action["effect"].get("type") != "web"
@@ -4643,46 +4643,42 @@ def deliver_intents(server, job, memory, result, intents):
         if any(row.get("result",{}).get("status") in ("waiting","manual")
                for row in receipts if isinstance(row.get("result"),dict)
                and row.get("op") in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve","game.next","game.focus")):
-            receipt["error"] = "本轮尚在等待手动掷骰或主持裁定，后续操作未执行。"
+            receipt.update(errorCode="waiting", error="本轮尚在等待手动掷骰或主持裁定，后续操作未执行。")
         elif op == "game.combat.start":
+            receipt["errorCode"] = "combat_sequence"
             receipt["error"] = (
                 "没有此战斗指令。请复用成功骰点，先用 game.unit_batch 提交 units（先攻值字段 score），"
                 "核对成功后用 game.mode 设置 mode=combat，再用 game.next 开始首个回合。"
             )
         elif op == "scene.create" and _map_change(intent):
-            receipt["error"] = "普通场景不接受战棋布局，请使用 scene.tactical 和 version:1。"
-        elif op in ("story.query", "card.query"):
+            receipt.update(errorCode="map_format", error="普通场景不接受战棋布局，请使用 scene.tactical 和 version:1。")
+        elif op in LOOKUPS:
             from bridge import player_cards, story
 
-            lookup = player_cards if op == "card.query" else story
-
             queries += 1
-            try:
-                if (queries > 3 or job["step"] >= MAX_STEPS - 1
-                        or index in result.get("_bridge_rejected", [])):
-                    raise ValueError
-                receipt["result"] = lookup.query(memory._load_snapshot(), job, intent.get("data"))
-                receipt["ok"] = True
-            except ValueError:
-                receipt["error"] = op.split(".")[0] + " query rejected"
-        elif op == "library.query":
-            queries += 1
-            snapshot = memory._load_snapshot()
-            if (
-                queries > 3 or job["step"] >= MAX_STEPS - 1
-                or index in result.get("_bridge_rejected", [])
-                or not wake._library(snapshot, job.get("channel"))
-            ):
-                receipt["error"] = "library query rejected"
+            if queries > 3 or job["step"] >= MAX_STEPS - 1:
+                receipt.update(diagnostics.local("lookup_budget"))
+            elif index in result.get("_bridge_rejected", []):
+                receipt.update(diagnostics.local("lookup_mixed"))
             else:
+                snapshot = memory._load_snapshot()
                 try:
-                    receipt["result"] = server.library_query(
-                        snapshot, identifier, intent.get("data"),
-                        "job:" + identifier + step_key + ":intent:" + str(index),
-                    )
-                    receipt["ok"] = True
-                except (HTTPFailure, ValueError):
-                    receipt["error"] = "library query rejected"
+                    if op == "library.query":
+                        if not wake._library(snapshot, job.get("channel")):
+                            raise ValueError
+                        answer = server.library_query(
+                            snapshot, identifier, intent.get("data"),
+                            "job:" + identifier + step_key + ":intent:" + str(index),
+                        )
+                    else:
+                        lookup = player_cards if op == "card.query" else story
+                        answer = lookup.query(snapshot, job, intent.get("data"))
+                    receipt.update(ok=True, result=answer)
+                except HTTPFailure as exc:
+                    # Read only. The failed query must never become an action.
+                    receipt.update(diagnostics.describe(exc.status, exc.code, op=op))
+                except ValueError:
+                    receipt.update(diagnostics.lookup_error(receipt))
         elif (
             not isinstance(op, str)
             or not isinstance(intent.get("data"), dict)
@@ -4693,14 +4689,16 @@ def deliver_intents(server, job, memory, result, intents):
             )
             or index in result.get("_bridge_rejected", [])
         ):
-            receipt["error"] = "intent rejected"
+            receipt.update(diagnostics.local(
+                "lookup_mixed" if index in result.get("_bridge_rejected", []) else "unknown_intent"
+            ))
         else:
             data = intent["data"]
             if op == "game.review" and result.get("_bridge_review") != [index, archive_hash(data)]:
                 try:
                     data = review_data(data, memory._load_snapshot())
                 except ValueError as exc:
-                    receipt["error"] = str(exc)
+                    receipt.update(errorCode="review_data", error=str(exc))
                     receipts.append(receipt)
                     _save_turn(memory, job, result)
                     continue
@@ -4716,29 +4714,29 @@ def deliver_intents(server, job, memory, result, intents):
                     "job:" + identifier + step_key + ":intent:" + str(index),
                     job=identifier,
                 )
-            except HTTPFailure as exc:
-                if exc.status not in BUSINESS_REFUSALS:
+            except (HTTPFailure, TransportError) as exc:
+                if not isinstance(exc, HTTPFailure) or exc.status not in ACTION_REFUSALS:
+                    # The operation may already have committed. This marker is
+                    # NOT a receipt. Resume only the same cached intent and ID.
+                    status = getattr(exc, "status", None)
+                    if status is None or status >= 500 or status in (408, 429):
+                        result["_bridge_uncertain"] = {"index": index, "status": status}
+                        _save_turn(memory, job, result)
                     raise
-                print("intent rejected by server: " + str(exc), file=sys.stderr)
-                receipt["error"] = str(exc)
+                receipt.update(exc.diagnostic(op))
+                print("intent rejected by server: " + receipt["error"], file=sys.stderr)
                 if exc.status == 400 and op == "game.encounter_prepare":
                     result["_bridge_prepare_invalid"] = True
-                    receipt["error"] = _prepare_hint(data)
+                    receipt["error"] += " " + _prepare_hint(data)
                 if exc.status == 400 and _map_change(intent):
-                    # Supply fixed protocol hints only, never relay an arbitrary HTTP body.
                     if op == "scene.tactical":
-                        receipt["error"] = (
-                            "建图未通过校验。按 tacticalGuide 使用 scene.tactical 和 version:1，"
+                        receipt["error"] += (
+                            " 建图未通过校验。按 tacticalGuide 使用 scene.tactical 和 version:1，"
                             "核对等宽 rows、scale、unit 和先攻 ID。内置地形不用 legend，"
                             "自定义图例只用 A-Z。棋子不支持 hidden，绑定隐藏先攻单位来保密。"
                         )
                     else:
-                        receipt["error"] = "退场未通过校验。核对当前地图、棋子、先攻及其他地图绑定，勿重复成功的操作。"
-                if op == "game.review":
-                    receipt["error"] = exc.review_reason or {
-                        400: "审批未通过校验，请核对申请内容和当前角色卡",
-                        403: "席位或任务不再有审批权限",
-                    }.get(exc.status, "审批目标已变化，请刷新申请")
+                        receipt["error"] += " 退场未通过校验。核对当前地图、棋子、先攻及其他地图绑定，勿重复成功的操作。"
             else:
                 receipt["ok"] = True
                 if op == "game.review" and not answer.get("staged"):
@@ -4748,6 +4746,13 @@ def deliver_intents(server, job, memory, result, intents):
                     if len(json.dumps(answer, ensure_ascii=False)) <= 16384
                     else {"omitted": "response too large"}
                 )
+            prior = result.pop("_bridge_uncertain", None)
+            if isinstance(prior, dict) and prior.get("index") == index:
+                status = prior.get("status")
+                notice = diagnostics.recovery(status, receipt["ok"])
+                receipt["deliveryNotice"] = notice
+                if not receipt["ok"]:
+                    result.pop("_bridge_prepare_invalid", None)
         receipts.append(receipt)
         _save_turn(memory, job, result)
     return receipts
