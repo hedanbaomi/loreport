@@ -3,6 +3,7 @@
 import json
 import unittest
 from copy import deepcopy
+from unittest.mock import patch
 
 import encounter_reviews as reviews
 import test_encounter_reviews as fixtures
@@ -148,6 +149,10 @@ class Revisions(unittest.TestCase):
         self.send_back(self.pl)
         job, prompt = self.fetch()
         draft["request"] = prompt["request"]["id"]
+        leaked = deepcopy(draft)
+        leaked["units"][1]["at"] = "C3"
+        leaked["units"].append(dict(name="哨兵", at="C2", score=10, side="hostile"))
+        self.submit_revision(job, leaked, "copy-card", rejected=True)
         draft["units"][1].pop("hidden")
         self.server.action("game.encounter_prepare", draft, "redo", job=job["id"])
         self.server.action(
@@ -219,6 +224,8 @@ class Revisions(unittest.TestCase):
         (queued,) = self.plans(self.pl)["requests"]
         self.pl.action(self.room_id, "game.encounter_cancel", dict(id=queued["id"]))
         self.assertFalse(self.plans(self.pl).get("requests"))
+        (restored,) = self.plans(self.pl)["reviews"]
+        self.assertNotEqual(restored["revision"], self.vote["revision"])
         self.assertEqual(
             [current["id"]], [j["id"] for j in self.server.state()["jobs"]]
         )
@@ -233,3 +240,200 @@ class Revisions(unittest.TestCase):
         self.human("seat.update", dict(seat=self.pc, role="observer"))
         self.assertFalse(self.server.state()["jobs"])
         self.assertFalse(self.plans(self.pl).get("requests"))
+
+    def submit_revision(self, job, data, key, *, rejected=False):
+        payload = dict(data, request=job["encounterRequest"])
+        if rejected:
+            with self.assertRaises(client.HTTPFailure) as error:
+                self.server.action(
+                    "game.encounter_prepare", payload, key, job=job["id"]
+                )
+            self.assertEqual(error.exception.status, 400)
+            self.assertFalse(self.plans()["reviews"])
+            return
+        result = self.server.action(
+            "game.encounter_prepare", payload, key, job=job["id"]
+        )
+        self.server.action(
+            "bridge.reply", dict(job=job["id"], text="提交"), "end-" + key
+        )
+        return result
+
+    def test_hidden_temp_cannot_gain_public_copies_during_revision(self):
+        hidden = self.cmd["units"][1]
+        self.cmd["units"].append(dict(hidden, at="E2", score=10))
+        self.prepare()
+        self.send_back(self.pl)
+        job, _ = self.fetch()
+        for i, name in enumerate(("暗哨", " 暗 哨 ", "暗\u200b哨")):
+            # Moving the hidden row elsewhere must not make a public copy legal.
+            data = deepcopy(self.cmd)
+            data["units"][1]["at"] = "D1"
+            data["units"].append(dict(hidden, name=name, hidden=False))
+            self.submit_revision(job, data, f"public-{i}", rejected=True)
+        self.submit_revision(
+            job, dict(self.cmd, units=self.cmd["units"][:-1]), "lost", rejected=True
+        )
+        updated = list(reversed(self.cmd["units"]))
+        updated.append(dict(hidden, hidden=False, name="援军", at="C1"))
+        self.submit_revision(job, dict(self.cmd, units=updated), "renew")
+        (owner,) = self.plans()["reviews"]
+        self.assertEqual({t["at"] for t in owner["map"]["tokens"]}, {"A2", "B1", "C1"})
+        for viewer in (self.pl, self.browser):
+            self.assertNotIn("暗哨", json.dumps(self.view(viewer), ensure_ascii=False))
+
+    def test_mixed_visibility_names_cannot_exchange_hidden_positions(self):
+        self.cmd["units"].append(dict(self.cmd["units"][1], hidden=False, at="E3"))
+        self.prepare()
+        self.send_back(self.pl)
+        job, _ = self.fetch()
+        changed = deepcopy(self.cmd)
+        changed["units"][1]["hidden"] = False
+        changed["units"][-1]["hidden"] = True
+        self.submit_revision(job, changed, "swap", rejected=True)
+        self.submit_revision(
+            job, dict(self.cmd, units=list(reversed(self.cmd["units"]))), "reordered"
+        )
+        (owner,) = self.plans()["reviews"]
+        self.assertEqual(
+            [t["at"] for t in owner["map"]["tokens"] if t["name"] == "暗哨"], ["E3"]
+        )
+
+    def test_timeout_restores_review_and_invalidates_old_job(self):
+        self.prepare()
+        self.decide(self.browser, part="map")
+        self.send_back(self.pl)
+        (job,) = self.server.state()["jobs"]
+        with patch("scheduler.time.time", return_value=job["expires"] + 1):
+            self.assertFalse(self.server.state()["jobs"])
+        (restored,) = self.plans()["reviews"]
+        self.assertFalse(restored["mapApproved"])
+        self.assertNotEqual(restored["revision"], self.vote["revision"])
+        self.assertFalse(self.plans(self.pl).get("requests"))
+        with self.assertRaises(client.HTTPFailure) as error:
+            self.server.action(
+                "game.encounter_prepare",
+                dict(self.cmd, request=job["encounterRequest"]),
+                "stale",
+                job=job["id"],
+            )
+        self.assertEqual(403, error.exception.status)
+
+    def test_replacement_needs_no_extra_draft_slot(self):
+        with patch("encounters.MAX_PLANS", 1):
+            self.prepare()
+            self.send_back(self.pl)
+            job, _ = self.fetch()
+            self.submit_revision(job, self.cmd, "replace")
+            (replacement,) = self.plans()["reviews"]
+            self.assertNotEqual(replacement["id"], self.vote["id"])
+
+    def test_large_revision_reuses_all_units_and_restores_full_core(self):
+        self.request["cards"] = []
+        self.cmd["units"] = [
+            dict(
+                name="哨" + str(i),
+                at="ABCDE"[i % 5] + str(1 + i // 5),
+                score=i,
+                core={"属性" + "特" * 11 + str(k): k % 10 for k in range(184)},
+            )
+            for i in range(15)
+        ]
+        self.prepare()
+        self.send_back(self.browser, "map")
+        job, ctx = self.fetch()
+        self.assertTrue(ctx["truncated"])
+        before = ctx["previous"]["units"]
+        self.assertEqual([u["previousIndex"] for u in before], list(range(15)))
+        self.assertEqual(
+            [u["name"] for u in before], [u["name"] for u in self.cmd["units"]]
+        )
+        omitted = next(i for i, row in enumerate(before) if "core" not in row)
+        self.assertFalse(self.plans()["reviews"])
+        rows = [dict(previousIndex=i) for i in reversed(range(15))]
+        data = dict(self.cmd, units=rows)
+        data["map"] = dict(self.cmd["map"], name="新地形")
+        self.submit_revision(job, data, "large")
+        (next_plan,) = self.plans()["reviews"]
+        self.assertEqual(next_plan["title"], "新地形")
+        self.vote.update(id=next_plan["id"], revision=next_plan["revision"])
+        self.decide(self.browser, "confirmed", part="map")
+        cards = {
+            c["name"]: c["core"]
+            for c in self.server.state()["view"]["game"]["cards"]
+            if c["npc"]
+        }
+        self.assertEqual(len(cards), 15)
+        self.assertEqual(
+            cards[before[omitted]["name"]], self.cmd["units"][omitted]["core"]
+        )
+        self.assertEqual(cards, {row["name"]: row["core"] for row in self.cmd["units"]})
+
+    def test_failed_replacement_preserves_draft_but_not_votes_or_stale_revision(self):
+        self.prepare()
+        self.decide(self.browser, part="map")
+        self.decide(self.browser)
+        self.send_back(self.pl)
+        job, _ = self.fetch()
+        self.assertFalse(self.plans()["reviews"])
+        self.rejected(400, self.pl, fixtures.REVIEW, self.vote)
+        self.server.action("bridge.reply", dict(job=job["id"], text="不完整"), "failed")
+        (again,) = self.plans()["reviews"]
+        self.assertEqual(again["id"], self.vote["id"])
+        self.assertNotEqual(again["revision"], self.vote["revision"])
+        self.assertFalse(again["mapApproved"])
+        self.assertEqual(again["playersApproved"], 0)
+        self.assertFalse(self.plans(self.pl).get("requests"))
+        self.rejected(400, self.pl, fixtures.REVIEW, self.vote)
+        self.assertNotIn("暗哨", json.dumps(self.view(), ensure_ascii=False))
+        self.vote.update(revision=again["revision"])
+        self.send_back(self.pl, key="again")
+        (pending,) = self.plans(self.pl)["requests"]
+        self.pl.action(self.room_id, "game.encounter_cancel", dict(id=pending["id"]))
+        (restored,) = self.plans()["reviews"]
+        self.assertNotEqual(again["revision"], restored["revision"])
+        self.assertFalse(self.view()["scenes"]["items"])
+
+    def test_reuse_references_are_single_use_and_only_for_this_return(self):
+        self.prepare()
+        self.send_back(self.pl)
+        job, _ = self.fetch()
+        rows = [dict(previousIndex=n) for n in (2, 1, 0)]
+        for i, altered in enumerate(
+            (
+                dict(previousIndex=-1),
+                dict(previousIndex=True),
+                dict(previousIndex=5),
+                dict(previousIndex=1, hidden=False),
+                dict(previousIndex=1, name="新守卫"),
+                dict(previousIndex=1, card=self.kp),
+                dict(previousIndex=2, card=self.pc),
+            )
+        ):
+            items = deepcopy(rows)
+            items[0 if altered["previousIndex"] == 2 else 1] = altered
+            self.submit_revision(
+                job,
+                dict(self.cmd, units=items),
+                "bad" + str(i),
+                rejected=True,
+            )
+        bad = dict(self.cmd, units=[*rows, dict(previousIndex=1, at="E1")])
+        self.submit_revision(job, bad, "dup-ref", rejected=True)
+        rows[1]["at"] = "D3"
+        self.submit_revision(job, dict(self.cmd, units=rows), "moved")
+        (again,) = self.plans()["reviews"]
+        self.assertNotIn("previousIndex", json.dumps(again))
+        self.assertNotIn("暗哨", json.dumps(again, ensure_ascii=False))
+        self.assertEqual(again["cards"][0]["actions"][0]["name"], "雾针")
+        # Ordinary requests never gain access to a prior draft by index.
+        req = self.browser.action(self.room_id, "game.encounter_request", self.request)
+        (other,) = self.server.state()["jobs"]
+        with self.assertRaises(client.HTTPFailure) as error:
+            self.server.action(
+                "game.encounter_prepare",
+                dict(self.cmd, units=rows, request=req["id"]),
+                "unscoped",
+                job=other["id"],
+            )
+        self.assertEqual(error.exception.status, 400)

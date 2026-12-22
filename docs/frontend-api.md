@@ -538,7 +538,11 @@ await act("game.card_sync", {
 
 动作最多 80 项，省略 actions 时可沿用卡片 `archive["战棋动作"]` 的 JSON 数组，显式空数组表示未预设动作。必填 name、kind、check。kind 可选 damage、heal、check、buff、debuff、cover、control、zone。check 可选 dnd、coc、save、none、manual。可选项包括 `origin,slot,range,attribute,adjustment,advantage,bonus,dc,dcKey,onSave,formula,area,effect,resource,cost,manual,notes`。精确字段和限制见 [battle_rules.py](../battle_rules.py)。已自动结算的记录带 `autoSettled:true`，禁止再用 game.settle 落账。可见骰点明细仍走 game.rolls。
 
-私下请求重新生成只交给原 AI 主持。发起人仅收到 `{id,regeneration:true}`，不能自己指定接收者、追加卡片或读取隐藏名单。重做任务通过 `context.encounter.request.feedback`、`reviewPart` 和 `context.encounter.previous` 取得意见和原案。须用新 request 完整提交，不可遗漏临时 NPC 或公开原先隐藏的单位。原确认作废，需逐席复核。仅打回时意见留给指定主持下一次同组选卡的请求。无伤害的控制、区域、增益、减益和掩护可省略 formula 或留空，自动结算蛛网仍要求提供区域、效果和豁免依据。
+私下请求重新生成只交给原 AI 主持。发起人仅收到 `{id,regeneration:true}`，不能自己指定接收者、追加卡片或读取隐藏名单。重做任务通过 `context.encounter.request.feedback`、`reviewPart` 和 `context.encounter.previous` 取得意见和原案。须用新 request 完整提交，不可遗漏临时 NPC 或公开原先隐藏的单位。原确认立即作废。等待时原稿占用原来的草案槽位，暂停复核。成功后原子替换，失败、超时或取消时恢复原稿并重新核对，复核项会带 `restored:true`，旧 revision 失效。仅打回时意见留给指定主持下一次同组选卡的请求。
+
+只有当前获授权的重做任务可在 units 中使用 `{previousIndex:0,at?}` 等引用。编号取自本次 `previous.units`，从 0 起算，每个编号只能使用一次。未提供的字段继承原值，提交 actions 时会整体替换。仍校验本团卡片、数值、动作与位置，禁止更换引用单位的卡片、名称或隐藏状态。隐藏单位不得出现新的同名公开副本。
+
+无伤害的控制、区域、增益、减益和掩护可省略 formula 或留空，自动结算蛛网仍要求提供区域、效果和豁免依据。
 
 `view.game.encounters` 按席位裁剪。请求者与指定 AI 可读相应 requests。真人管理员可读 drafts、templates 和可用 hosts。真人兜底只读分配给自己的 reviews、复核进度和阻塞原因，房主的 map 仅含公开棋子和可见地形。普通玩家只看到己方有权操作的 actors、已揭示的效果和区域，不会得到对手动作表。真人 PL 另有 `autoRoll` 与仅本人的 `rollRequests`。starting 含待投先攻的 id、turn 与 waiting。active 含 id、scene、turn、current、actors、effects、zones 与 waiting，管理员另有 pending。actors 含 token、actions、used、canAct 及可选 localCore。localCore 只补足无真人持卡人复核的临时战斗数值。任何席位均拿不到内部骰点队列和其他玩家的点击凭证。权限变化后旧操作 ID 只能重放仍获授权的结果。
 

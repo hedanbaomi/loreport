@@ -2,7 +2,15 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（私下重做、立绘、怪物图鉴与手机聊天）
+## 当前交接点 · 2026-12-22（PR #30 重做名单与大草案修复）
+
+- [PR #30](https://github.com/hedanbaomi/loreport/pull/30) 的 `a8212c0` 经独立审查后，在回环站点复现同名公开副本泄露隐藏位置，以及 128,927 字节输入打回后旧稿消失、文件桥接无法投递。先补回归用例，旧版本 12 项中 6 项未通过。以下结果为推送复审前的本地验证，不代表已上线。
+- `encounters.py` 和 `encounter_reviews.py` 在本团原委托内检查同名临时 NPC 数量、隐藏绑定卡与原站位。旧稿重做时留在原槽，暂停复核并撤销原有确认。新稿验证通过才替换。失败、取消或超时后重新显示原稿，拒绝旧版回执。`server.py` 私下提示失败，`web/v3/js/encounter-review.js` 在原稿上显示复核提示。
+- `bridge/encounter_guide.py` 先保留完整名单，再按预算补数值和动作。仅本次请求可用 `previousIndex` 沿用旧单位，仍逐项校验。大稿经文件桥接和 MCP 后，15 个单位共 2,760 个数值完整保留。两轮打回逐一漏交 5 个角色的 10 次尝试都被拒绝，同名隐藏单位重新布阵后仅主持看到全部 5 枚，玩家看到 3 枚。新旧稿确认、调序、同名副本、引用范围、容量、超时与取消用例见 `tests/test_encounter_revisions.py`。
+- **回归**　设置 `BYOH_PREVIOUS_SOURCE` 为 `6879a7d` 的干净导出，用 `py -3.11 -B -m unittest discover -s tests -v` 按 82 个模块分组附加 `-k test_模块名.`。各组 308、217、335、209 项，按用例 ID 比对 1,069 项，无遗漏或重复。1,061 通过，QQ 实机 3 项、Windows 符号链接和 Linux 或 POSIX 条件 5 项跳过，0 失败。 初次将临时文件放在名含 `private` 的目录，使 DSH 测试的同名合成值检查误报。改用中性路径，`test_dsh.py` 36 项与所在分组均通过。补充原稿提示后复跑 7 个战斗模板模块，共 67 项通过、0 跳过。未调用真实模型。
+- **浏览器与静态检查**　`py -3.11 -B tests/<脚本>.py --out <临时目录>` 运行 `encounter_review_browser`、`encounter_browser`、`encounter_roll_browser`，3 个脚本均通过、0 跳过。首次验收期间系统临时目录内的交换文件消失，切换到独立临时目录复测通过。改动文件的 `py -3.11 -B -m ruff check`、Python 编译、`node --input-type=module --check < web/v3/js/encounter-review.js` 和 `git diff --check` 通过。发布时须从合并提交构建并更新 KP 的桥接。
+
+## 上一交接点 · 2026-12-22（私下重做、立绘、怪物图鉴与手机聊天）
 
 - 分支 `codex/private-encounter-revision` 基于已合并的 #28（`6879a7d`）。本轮只提交草稿 PR 待审。未改公网和正式战役，未替换正在使用的桥接。要启用建模纠错和完整重做上下文，后续发布需同时更新服务端与桥接。
 - `encounter_reviews.py`、`scheduler.py`、`encounters.py`、`room.py` 和 `web/v3/js/encounter-review.js` 处理私下重做。仅 AI 主持的团里，本人核卡或房主核图时可按意见触发或显式选择重做。原 AI 忙时排队，发起人可取消。只给原主持旧稿和意见，保留临时 NPC 名单与隐藏状态，原确认失效。`battle_rules.py` 忽略无伤害控制的空骰式。`bridge/client.py`、`bridge/encounter_guide.py` 等对区域、效果和公式校验给出定向提示，仅单条建模明确返回 400 时允许一次修正。

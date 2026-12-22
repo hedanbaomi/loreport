@@ -144,13 +144,27 @@ def _public_map(room, seat, draft):
     return scene
 
 
+def revising(plans, draft_id):
+    """The original stays in its slot, inaccessible until the request ends."""
+    return any(
+        request.get("_revision", {}).get("draft") == draft_id
+        for request in plans.get("requests", {}).values()
+    )
+
+
+def available_draft(plans, draft_id):
+    if not revising(plans, draft_id):
+        return plans["drafts"].get(draft_id)
+
+
 def project(room, seat):
     result = []
     if seat["kind"] != "human" or seat["role"] == "observer" or not fallback(room):
         return result
-    for draft in room.get("game", {}).get("encounters", {}).get("drafts", {}).values():
+    plans = room.get("game", {}).get("encounters", {})
+    for draft in plans.get("drafts", {}).values():
         review = draft.get("_review")
-        if not review:
+        if not review or revising(plans, draft["id"]):
             continue
         mine = (
             seat["id"] in review["players"]
@@ -170,6 +184,8 @@ def project(room, seat):
             mapApproved=review["map"],
             cardsApproved=seat["id"] in review["approved"],
         )
+        if review.get("restored"):
+            row["restored"] = True
         if blocked := _blocked(room, draft):
             row["blocked"] = blocked
         if mine:
@@ -217,12 +233,15 @@ def wants_revision(reason):
         match = _REDO.search(sentence)
         if not match or re.search(r"是否|怎么|如何|[?？]|吗\s*$", sentence):
             continue
-        if _DECLINE.search(sentence[:match.start()]):
+        if _DECLINE.search(sentence[: match.start()]):
             continue
         # “重新生成时别漏掉敌人” constrains the result, whereas
         # “重新生成就不必了” declines the new request.
-        tail = sentence[match.end():].strip()
-        if re.match(r"(?:的话|这件事)?(?:就|也|先|暂时)?(?:不用|不必|不要了|算了|取消|暂停)", tail):
+        tail = sentence[match.end() :].strip()
+        if re.match(
+            r"(?:的话|这件事)?(?:就|也|先|暂时)?(?:不用|不必|不要了|算了|取消|暂停)",
+            tail,
+        ):
             continue
         return True
     return False
@@ -235,6 +254,9 @@ def revision_allowed(room, request):
 
     guard = request.get("_revision")
     if not guard:
+        return False
+    draft = room["game"]["encounters"]["drafts"].get(guard.get("draft"))
+    if not draft or draft["_by"] != request["host"] or draft["_review"].get("invalid"):
         return False
     actor = room["seats"].get(request["owner"])
     host = room["seats"].get(request["host"])
@@ -295,6 +317,7 @@ def _return_to_author(con, room, reviewer, draft, plans, part, reason):
             cid: encounters._stamp(encounters._card(room["game"], cid)) for cid in cards
         },
         _revision=dict(
+            draft=draft["id"],
             part=part,
             reviewer=reviewer["owner"],
             owner=policy["owner"],
@@ -303,7 +326,6 @@ def _return_to_author(con, room, reviewer, draft, plans, part, reason):
             ruleset=draft["_ruleset"],
             access=room.get("accessRevision", 0),
         ),
-        _previous={k: draft[k] for k in ("name", "map", "units", "notes")},
     )
     if draft.get("_scene"):
         req["scene"] = draft["_scene"]
@@ -311,7 +333,12 @@ def _return_to_author(con, room, reviewer, draft, plans, part, reason):
     if not revision_allowed(room, req):
         raise ValueError("原复查范围已变化，未打回。请仅打回后重新选择参战卡。")
     plans["requests"][req["id"]] = req
-    return scheduler.queue_revision(room, reviewer, req)
+    status = scheduler.queue_revision(room, reviewer, req)
+    # Invalidate stale confirmations even when a cancellation, timeout or
+    # failed generation makes this proposal reviewable again.
+    policy.update(approved=[], map=False, restored=True)
+    draft["revision"] = uid()
+    return status
 
 
 def decide(room, seat, data, plans, ruleset, emit, *, con=None):
@@ -328,7 +355,7 @@ def decide(room, seat, data, plans, ruleset, emit, *, con=None):
         type(data["regenerate"]) is not bool or data.get("decision") != "reject"
     ):
         raise ValueError("只有打回时可以选择是否重做")
-    draft = plans["drafts"].get(_id(data))
+    draft = available_draft(plans, _id(data))
     if (
         not draft
         or draft["revision"] != _id(data, "revision")
@@ -352,8 +379,9 @@ def decide(room, seat, data, plans, ruleset, emit, *, con=None):
         reason = _text(data.get("reason", ""), 400, optional=True)
         if data.get("regenerate", wants_revision(reason)):
             status = _return_to_author(con, room, seat, draft, plans, part, reason)
-            del plans["drafts"][draft["id"]]
-            emit("战斗模板已打回，等待 AI 主持重新提交复查。", [seat["id"], draft["_by"]])
+            emit(
+                "战斗模板已打回，等待 AI 主持重新提交复查。", [seat["id"], draft["_by"]]
+            )
             return {"status": "rejected", "regeneration": status}
         if reason:
             plans.setdefault("feedback", {})[draft["_by"]] = dict(

@@ -31,6 +31,9 @@ function compare(card, unit, distanceUnit) {
   return el("div", { class: "enc-compare" }, source, proposed);
 }
 
+const restoredNote = () => el("div", { class: "banner-alert warn" },
+  "尚未收到新版，当前显示的是原草案。请重新核对后再确认。");
+
 function review(view, act, r, part) {
   const cards = part === "cards";
   const { id, revision, map } = r;
@@ -47,6 +50,7 @@ function review(view, act, r, part) {
     buildBody(body) {
       body.classList.add("enc-form");
       body.append(el("strong", null, r.title));
+      if (r.restored) body.append(restoredNote());
       if (cards) {
         body.append(el("span", { class: "field-hint" }, "请逐张核对原卡全文、先攻、补充值和动作。确认适用于下方全部角色。"));
         for (const u of r.cards) {
@@ -116,6 +120,7 @@ export function reviewItems(reviews, current, act, opened) {
     if (r.map && !r.mapApproved) add("核对公开地图", "map");
     return el("div", { class: "enc-item" }, el("strong", null, r.title),
       el("span", { class: "field-hint" }, progress(r)),
+      r.restored && restoredNote(),
       r.blocked && el("div", { class: "banner-alert warn" }, r.blocked),
       row.childElementCount ? row : el("span", null, "你已确认，等待其他人复查。"));
   });

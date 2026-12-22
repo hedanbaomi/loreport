@@ -191,9 +191,17 @@ def exercise(browser, base, root, out):
         expect(page.get_by_test_id("encounter-review-cards")).to_be_hidden()
     expect(guest.get_by_text("等待 AI 主持按私下意见重做")).to_be_visible()
     expect(host.get_by_text("等待 AI 主持按私下意见重做")).to_be_hidden()
+    command(guest, "game.encounter_cancel", guest.get_by_test_id("encounter-cancel-request"))
+    for page in (host, guest):
+        expect(page.get_by_text("尚未收到新版", exact=False)).to_be_visible()
+        expect(page.get_by_test_id("encounter-review-cards")).to_be_visible()
+    assert not view()["game"]["encounters"]["reviews"][0]["playersApproved"]
+    decide(guest, "cards", "rejected", "restored-original")
+    expect(guest.get_by_text("等待 AI 主持按私下意见重做")).to_be_visible()
     redo, = view(guest)["game"]["encounters"]["requests"]
     answer(server, memory, admin, root, redo["id"], seats)
     for page in (host, guest):
+        expect(page.get_by_text("尚未收到新版", exact=False)).to_be_hidden()
         expect(page.get_by_test_id("encounter-review-cards")).to_be_visible()
         assert not any(e["channel"] == "ic" for e in view(page)["events"])
         assert "请核对霜箭射程后重新生成" not in json.dumps(view(page), ensure_ascii=False)

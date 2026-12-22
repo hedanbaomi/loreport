@@ -833,11 +833,13 @@ class App:
                     # may escape through the ordinary IC reply path.
                     rid = active["encounterRequest"]
                     if op == "bridge.reply":
+                        pending = state["game"]["encounters"]["requests"].get(rid, {})
                         scheduler.fail_job(state, seat["id"], job_id)
                         requester = active["event"]["seat"]
                         if not active.get("encounterPrepared"):
                             state["game"]["encounters"]["requests"].pop(rid, None)
-                            note = "本次未能生成战斗草案，请核对所选卡片、先攻和资料后重试。"
+                            note = ("重做未完成，已保留原草案，请重新核对或打回。" if "_revision" in pending
+                                    else "本次未能生成战斗草案，请核对所选卡片、先攻和资料后重试。")
                         else:
                             note = "战斗草案已生成，请在战斗面板核对。"
                         result = {"eventId": cmd.emit(note, [requester, seat["id"]])["id"]}

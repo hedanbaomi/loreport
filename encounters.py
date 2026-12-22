@@ -4,6 +4,7 @@ import copy
 from collections import Counter
 import json
 import time
+import unicodedata
 
 import battle_effects
 import battle_rules
@@ -414,6 +415,66 @@ def _validate_placement(room, layout, units):
         arena["tokens"].append(item)
 
 
+def _expand_revision(rows, previous):
+    """Resolve a short reference only against the source of this authorized job."""
+    used = set()
+    for raw in rows:
+        if not isinstance(raw, dict) or "previousIndex" not in raw:
+            yield raw
+            continue
+        index = raw["previousIndex"]
+        if type(index) is not int or not 0 <= index < len(previous) or index in used:
+            raise ValueError("原单位编号无效或重复，请核对本次重做名单")
+        used.add(index)
+        old = previous[index]
+        for key in ("card", "name", "hidden"):
+            if key in raw and raw[key] != old.get(key):
+                raise ValueError("引用原单位时不能更换身份、名称或隐藏状态")
+        # Derived initiative and a bound card's name always come from the card.
+        merged = {k: v for k, v in old.items() if k != "initiative"}
+        if "card" in old:
+            merged.pop("name", None)
+        merged.update((k, v) for k, v in raw.items() if k != "previousIndex")
+        if merged.get("score") is not None and "initiativeRoll" not in raw:
+            merged.pop("initiativeRoll", None)
+        yield merged
+
+
+def _label_key(row):
+    name = unicodedata.normalize("NFKC", row["name"]).casefold()
+    return "".join(
+        c for c in name if not c.isspace() and unicodedata.category(c) != "Cf"
+    )
+
+
+def _check_revision_roster(previous, units):
+    """Keep duplicates, but never turn a hidden participant into a public copy."""
+
+    def temporary(rows):
+        return Counter(
+            (_label_key(row), row["hidden"]) for row in rows if "card" not in row
+        )
+
+    original, current = temporary(previous), temporary(units)
+    if not original <= current:
+        raise ValueError("重做时需保留原草案全部临时 NPC 的名称、数量及隐藏状态")
+    hidden_cards = {r["card"] for r in previous if r["hidden"] and "card" in r}
+    for row in units:
+        if row.get("card") in hidden_cards:
+            row["hidden"] = True
+
+    # Count protected labels across both card and temporary units. An already
+    # visible namesake may move, but may not reveal the old hidden position.
+    hidden = {(_label_key(r), r["at"]) for r in previous if r["hidden"]}
+    protected = {name for name, _ in hidden}
+    protected.update(_label_key(r) for r in units if r["hidden"])
+    for name in protected:
+        if current[name, False] > original[name, False]:
+            raise ValueError("重做不能新增与隐藏单位同名的公开棋子")
+    if any(not r["hidden"] and (_label_key(r), r["at"]) in hidden for r in units):
+        raise ValueError("公开同名棋子不能占用原隐藏单位的位置")
+
+
 def _prepare(room, seat, data, plans, ruleset, job):
     tactical.fields(
         data,
@@ -428,12 +489,9 @@ def _prepare(room, seat, data, plans, ruleset, job):
         or not 1 <= len(raw) <= MAX_ROSTER
     ):
         raise ValueError("战斗模板须为版本 1，含 1 至 32 个单位")
-    if (
-        len(encode(data).encode()) > MAX_DRAFT_BYTES
-        or len(plans["drafts"]) >= MAX_PLANS
-    ):
-        raise ValueError("草案过多或内容过大，请删去旧草案或精简本次遭遇")
-    request = None
+    if len(encode(data).encode()) > MAX_DRAFT_BYTES:
+        raise ValueError("战斗模板超过 128 KiB，请只保留本次遭遇的相关能力")
+    request = previous = None
     if "request" in data:
         _require(not room["settings"].get("frozen"), "AI 已冻结")
         request = plans["requests"].get(_id(data, "request"))
@@ -460,30 +518,18 @@ def _prepare(room, seat, data, plans, ruleset, job):
         _check_cards(room, request["_cards"])
         if request.get("scene") and request["scene"] != data.get("scene"):
             raise ValueError("请使用申请指定的地形")
+        if "_revision" in request:
+            previous = plans["drafts"][request["_revision"]["draft"]]
+            raw = _expand_revision(raw, previous["units"])
+    if previous is None and len(plans["drafts"]) >= MAX_PLANS:
+        raise ValueError("草案过多，请删去旧草案")
     layout = _layout(room, data)
     stamps = {}
     units = [_unit(room, row, ruleset, stamps) for row in raw]
     if request and set(stamps) != set(request["cards"]):
         raise ValueError("请在模板中逐一绑定选中的本团角色卡，不要添加其他角色卡")
-    if request and "_previous" in request:
-        # Reusing terrain does not inherit any tokens. A retry must resubmit the
-        # full roster, including duplicate names, and keep hidden NPCs private.
-        def roster(rows):
-            return Counter(
-                (row["name"].strip().casefold(), row["hidden"])
-                for row in rows
-                if "card" not in row
-            )
-
-        previous = request["_previous"]["units"]
-        if not roster(previous) <= roster(units):
-            raise ValueError("重做时需保留原草案全部临时 NPC 的名称、数量及隐藏状态")
-        hidden_cards = {
-            row["card"] for row in previous if "card" in row and row["hidden"]
-        }
-        for row in units:
-            if row.get("card") in hidden_cards:
-                row["hidden"] = True
+    if previous:
+        _check_revision_roster(previous["units"], units)
     _validate_placement(room, layout, units)
     draft = dict(
         id=uid(),
@@ -509,6 +555,8 @@ def _prepare(room, seat, data, plans, ruleset, job):
                 draft["_scene"] = data["scene"]
     if len(encode(draft).encode()) > MAX_DRAFT_BYTES:
         raise ValueError("战斗模板超过 128 KiB，请只保留本次遭遇的相关能力")
+    if previous:
+        del plans["drafts"][previous["id"]]
     if request:
         del plans["requests"][request["id"]]
     plans["drafts"][draft["id"]] = draft
@@ -764,12 +812,16 @@ def project(room, seat, maps):
             if req["host"] == seat["id"] and stored.get("_feedback"):
                 req["feedback"] = stored["_feedback"]
             if "_revision" in stored:
-                req["previous"] = copy.deepcopy(stored["_previous"])
+                prior = plans["drafts"][stored["_revision"]["draft"]]
+                req["previous"] = copy.deepcopy(
+                    {k: prior[k] for k in ("name", "map", "units", "notes")}
+                )
                 req["reviewPart"] = stored["_revision"]["part"]
         for group in ("drafts", "templates"):
             result[group] = [
                 _public(row)
                 for row in plans.get(group, {}).values()
+                if group != "drafts" or not reviews.revising(plans, row["id"])
                 if seat.get("kind") == "human"
                 or (
                     group == "drafts"
@@ -951,7 +1003,7 @@ def _discard(room, seat, data, plans, emit, job):
         _require(editor, "仅真人主持可丢弃草案")
         if plans.get("starting"):
             raise ValueError("正在等待先攻，请先完成或取消")
-        draft = plans["drafts"].get(identifier)
+        draft = reviews.available_draft(plans, identifier)
         if not draft or draft["revision"] != revision:
             raise ValueError("草案已更新或已处理")
         del plans["drafts"][identifier]
@@ -1050,7 +1102,7 @@ def apply(con, room, seat, op, data, emit, *, job=None):
         return {"status": data["decision"]}
     tactical.fields(data, {"id", "revision"}, "战斗模板确认")
     identifier = _id(data)
-    draft = plans["drafts"].get(identifier)
+    draft = reviews.available_draft(plans, identifier)
     if not draft or draft["revision"] != _id(data, "revision"):
         raise ValueError("草案已更新或已处理")
     _require(rooms.human(seat), "战斗模板必须经真人复查，AI 不得确认或丢弃")
