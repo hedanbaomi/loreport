@@ -2,7 +2,18 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（PR #34 真实 Codex 热更新验收）
+## 当前交接点 · 2026-12-22（公开骰、战斗交接、战后清理与战棋聊天，本地）
+
+- **范围**　从 `9ebd308` 的独立工作树 `codex/free-play-roll-host` 开发。未提交、推送或上线，未改正式战役，未重启在用桥接。正式团排查只读。开发验收使用临时站点和合成数据，未调用真实模型。
+- **主持与回合**　`room.py`、`game.py`、`scheduler.py`、`server.py` 和 `bridge/` 让真人公开非先攻骰在自由探索时也能单独唤起自动主持。`combatHost=npc` 只准推进本次交付时无人控制、未绑定玩家的当前 NPC 一次。换人、代演、后续输入、响应和待裁定均需重核。权限变化后，仍获准的未执行任务换 ID，其他人退席不丢失交接。若 AI 本身换职能，旧任务和草稿取消。已投骰的 AI 玩家仍在原回合时，`finishOnly` 只许回复或主动选择结束自己的行动。
+- **战后维护**　`scenes.py`、`game.py`、`web/v3/js/battlefield-controls.js` 提供清退场单位或全表、移除关联棋子、撤下、启用、替换和删除战棋。真人和 AI 主持按现有权限直接操作。旧确认遇到名单或地图变化会失效。隐藏 NPC 卡重新绑定后仍需明确公开。约定见 `docs/frontend-api.md`、`docs/tactical-maps.md`、`docs/cli.md` 与两份桥接说明。
+- **聊天**　`web/v3/js/tactical-chat.js` 和 `web/v3/css/tactical-chat.css` 负责定位、拖动、收起、未读提示与当前 NPC 代演。`timeline.js`、`table.js` 和战斗面板复用当前席位的主桌时间线、输入区、点名、附件与去重键。关闭时恢复可访问的原频道。小屏选目标或画路径时临时收起，尊重手动摆放。
+- **专项复核**　独立复核提出的地图确认版本、隐藏 NPC 重新绑定、代理变化、审批时推进顺序、换权丢失草稿输入和 AI 玩家已执行动作恢复均已修复并补测。检查权限变更时另复现 AI 改职能后仍收到旧手动唤醒。取消旧职能任务后，`py -3.11 -B -m unittest -v` 指定 `test_host_handoff` 中的换职能用例、`test_audit_backend` 两项退席交接及 `test_p2_consolidation` 的在途撤权用例，4 项通过。两个旧用例现核验输入和回合保留、新 ID 可用、旧 ID 拒绝，保留了延后交接断言。
+- **本地复验**　从 `git archive 9ebd308` 解包，以 `git apply --check --whitespace=error` 和 `git apply` 重建待验文件。`BYOH_PREVIOUS_SOURCE` 指向 `33af446` 的可信归档，`py -3.11 -B -m unittest discover -s tests -v` 用 `-k` 按模块及 CLI 测试类分八组，按用例名和一次完整发现核对。共 1,205 项。首次并行时 1,196 项通过，8 项跳过，1 项在桥接切房耗时 1.00 秒时未满足严格小于 1 秒的断言。相同源码、原断言单独复跑 `-k test_p2_consolidation. -k test_wake_listener.`，45 项全部通过。按唯一用例汇总，1,197 项通过，8 项跳过。 Windows 下跳过符号链接、POSIX 特殊文件、环境变量大小写、Linux bubblewrap 和未配置的 QQ 原生夹具。`py -3.11 -B -m ruff check --no-cache` 检查改动的 19 个 Python 文件，`node --input-type=module --check` 检查 9 个 JS 文件，`git diff --check` 均通过。
+- **浏览器**　使用 Chrome 159 和 `py -3.11 -B tests/<脚本>.py`，覆盖 `tactical_chat_browser`、`tactical_browser`、`tactical_path_browser`、`tactical_grid_browser`、`tactical_catalog_browser`、`encounter_browser`、`encounter_roll_browser`、`card_actions_browser`、`auto_host_browser`、`table_notifications_browser`、`phone_table_browser`、`v3_browser_acceptance`。12 个脚本均通过。并行截图时 CoC 验收曾在「继续」前自动进入伤害掷骰页，脚本等待上一步按钮超时。分开重跑原命令，保留 `--out`，3 组均通过，含 CoC 惩罚骰 100、奖励骰 32、伤害 14。 新增验收在临时房间用主持、玩家和旁观三个独立上下文操作。桌面鼠标和模拟触屏下，代演和喊话身份正确，私聊草稿、附件和点名未混入场内。带图发言写入后丢弃第一次回执，两次请求使用同一 ID，房间只留一条。手机为 Chrome 触屏模拟，未在实体手机上测试。
+- **桥接**　用临时目录的 `py -3.11 -B old_worker_roll.py <旧版下载包目录> <截图目录>` 连接本地测试站点。Chrome 触发自由探索公开 d20，固定 11 点，不发追加消息，旧版桥接约 2.22 秒收到任务，脚本回复一条，无滞留。当前源码生成的下载包另由 `test_auto_host`、`test_host_handoff` 和 `test_initiative_cleanup` 覆盖。上线、正式团操作、运行中的桥接更新及真实模型验收留待另行授权。
+
+## 上一交接点 · 2026-12-22（PR #34 真实 Codex 热更新验收）
 
 - **范围**　对 [PR #34](https://github.com/hedanbaomi/loreport/pull/34) 的 `f546718` 归档核对 400 个文件。仅用临时数据库、合成资料和从该版本下载的 `byoh-agent.pyz`。按用户授权使用 `gpt-6.3-astra / low`。两种规则各自使用一个独立的常驻桥接。每次换站保留原端口、数据库、桥接进程、席位和授权代次，核验座席及辅助包摘要。没有替模型补写或改写操作。
 - **D&D**　在验收目录运行 `py -3.11 -B -I -u -X utf8 live.py --model gpt-6.3-astra --codex-bin <low 启动器> --out <报告> --shots`。脚本沿用 `tests/test_portable_bridge.py` 的托管进程和 `tests/site_guide_restart.py` 的临时站点切换方法。完整复测 6 项场内任务，12 次模型调用，1 条 Codex 会话。掷骰思考期间切站，原任务继续使用旧说明，一次掷骰和一次回复。批量上限由 50 调至 2 再调至 3，实际登记批次为 3、2+2+1、3+1，共 12 个单位。两次按同一组中文名称建图，实际提交了两组不同的随机编号。玩家端 Chrome 两次验证背景、B2 棋子与先攻绑定、D3 困难地形。没有启动战斗或推进回合。

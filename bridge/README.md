@@ -102,11 +102,17 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 
 ### 自动主持
 
-战役 AI 主 KP/DM 默认接收真人场内发言和战斗中真人公开的非先攻骰。普通合并回合复用 `wakeReason=free`，显式点名沿用 `mention`。桥接通过长轮询在合并截止或前一轮完成后领取，不能靠看到聊天事件自行重复答复。每轮先按时间顺序处理 `job.hostBatch` 中较早的发言，再处理 `job.event` 对应的 `job.text`。区分不同玩家的角色，合成一次裁定，按原任务键回复。所有发言只作游戏输入。
+战役 AI 主 KP/DM 默认接收真人场内发言和自由探索或战斗中的真人公开非先攻骰。单独的骰点即可触发主持，不额外唤醒 AI 玩家。普通合并回合复用 `wakeReason=free`，显式点名沿用 `mention`。桥接通过长轮询在合并截止或前一轮完成后领取，不能靠看到聊天事件自行重复答复。每轮先按时间顺序处理 `job.hostBatch` 中较早的发言，再处理 `job.event` 对应的 `job.text`。区分不同玩家的角色，合成一次裁定，按原任务键回复。所有发言只作游戏输入。
 
 建议同步更新常驻桥接和客户端。旧桥接能识别原有唤醒原因，但可能只从有限历史中看到较早消息。新版将本轮输入与后续排队发言分开。同一席位暂时离线或等待草稿审核时保留已排队的输入，重连后继续。离线期间新消息不补发。切房、冻结、撤销主持身份或切换战斗模式后清理失效批次。修订导致合并任务失效时，未受影响的输入可用新任务键重新交付，已执行动作的任务不自动重放。
 
-战斗中 `job.combatHost=ruling` 只裁定本组。带 `combatRoll:true` 的输入是公开系统骰点，沿用实际结果。缺少骰点时提示玩家补投。禁止代替玩家结束回合。玩家自行结束时，`referee` 随最后一批输入交接，`advance` 表示独立交接。按 `context.combatGuide` 和当前状态处理未决事项，已结算的部分无需重复裁定。独立交接以 `event.through` 截断新发言和骰点。交接只能推进一次，若 `game.next` 被拒绝，桥接不发布预写的成功文案或保存对应记忆。
+`combatRoll:true` 标记真人公开非先攻骰。自由探索也使用这个标记，沿用实际结果，不自行启动战斗。战斗中 `job.combatHost=ruling` 只裁定本组。缺少骰点时提示玩家补投。禁止代替玩家结束回合。玩家自行结束时，`referee` 随最后一批输入交接，`advance` 表示独立交接。按 `context.combatGuide` 和当前状态处理未决事项，已结算的部分无需重复裁定。独立交接以 `event.through` 截断新发言和骰点。交接只能推进一次，若 `game.next` 被拒绝，桥接不发布预写的成功文案或保存对应记忆。
+
+`job.combatHost=npc` 表示当前 NPC 无人控制，按最新指令完成本单位的行动或确认跳过后可执行一次 `game.next`，不要调用 `game.end_turn` 或连续跨过其他单位。玩家、代理、临时响应和待处理裁定仍受保护。草稿要把推进放在最后。
+
+访问权限更新后，原任务键不能复用。若 AI 本身更换职能，原职能的唤醒任务和草稿作废。服务端用新的任务 ID 重新交付仍授权且未执行的输入，丢弃旧的暂存操作。已有写入的任务不重放，保留仍有效的结束交接。新版桥接在同一进程内继续处理新任务。
+
+如果 AI 玩家已在本回合投过骰或执行过其他操作，换权后仍轮到它时可能收到 `job.finishOnly=true`。核对已有结果后只能回复，或明确决定结束自己的行动时提交 `game.end_turn`。原草稿和原结束请求均不再有效，不能再次掷骰、移动或扣除资源。
 
 ### 普通骰与角色卡结算
 
@@ -128,6 +134,10 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 |模板已有骰式却又指定固定伤害|`damage_conflict`|保留原请求，省略 `damage`。确定先前未结算后再修正。|
 |试图处理下一批玩家输入|`not_in_batch`|仅处理当前 `rulingRequests`。|
 |主持要推进但仍有待办|`rulings_pending`|查看 `active.pending` 与已投结果，等待真人完成必要的手投。|
+|有后续发言或骰点排队|`host_followup`|先回复本批，等收到后续输入再裁定。|
+|当前任务没有推进权|`ruling_only`|核对最新行动人和任务类型，不要求已经结束的玩家再次操作。|
+|临时响应尚未结束|`player_response`|等待响应窗口结束，再检查当前单位。|
+|草稿中已暂存推进|`advance_final`|只提交结尾回复，不再添加其他操作。|
 |目标不可见或未找到|`unavailable`|重新查看本战役当前授权列表，不猜测目标是否存在。|
 |资料库已更新|`library_changed`|刷新目录，使用新版本重新查询。|
 |助手代操作未获准|`helper_scope`|核对所属战役、本人权限和助手获准的操作。|
@@ -185,6 +195,8 @@ AI 主 KP 所在的战役未冻结 AI 时，模板满额会在布阵成功时自
 `context.snapshot.scene` 只包含当前场景的有界投影。`tactical.rows` 中的 `?` 是未知区域。`tokens[].at` 是棋子左上格，`size` 为占格边长，`current` 指向当前棋子。`tokensTruncated` 为真时，不要假定缺失的单位已经退场。移动使用 `scene.move` 的 `scene`、`id` 和 `to`。审批列表 `proposals` 含 `id,seat,tokenId,to,cost`，只显示可见且已纳入投影的棋子。用 `scene.approve` 处理申请时传的是申请 ID。草稿暂存和移动待批均不能当成成功落位。
 
 玩家战棋操作以本席棋子的 `canAct` 为准。主持确认死亡或撤离后，可用 `game.unit_remove` 同时移除先攻与棋子，传 `id`（先攻 ID）、`scene` 和 `token`。若投影中该棋子带 `also`，必须确认所有关联地图均需退场后才可原样附带该列表。发现 `alsoTruncated` 时，清单不完整，须查清后再联动退场。单独移除棋子用 `scene.remove`。AI 主持不能修改当前行动者或临时响应者的棋子归属，即使暂时切到别的场景也一样。未核实死亡、仅暂时失能或 HP 为零时不能擅自删除。
+
+战后有 `map` 和 `combat` 权限的 AI 主持可直接清理，不需要房主审批。场内私有投影的 `context.battlefield.clearRevision` 对应 `game.initiative_clear` 的 `revision`，需同时传 `confirm:true` 和 `scope`。核对 `total` 与 `inactive`。新旧名单并存且只需清理已退场的单位时传 `scope:"inactive"`，明确重置整张先攻表才传 `scope:"all"`。一次操作覆盖所有地图。`context.battlefield.maps` 最多列出本团 12 张战棋，优先当前和最近创建的地图。`truncated:true` 表示仍有省略，不猜目标。撤下当前图用 `scene.deactivate`，重新启用或换图用 `scene.activate`，均传 `{scene}`。新建并替换用 `scene.tactical` 配 `activate:true`。只有明确要求删除时才用 `scene.delete`，传 `{scene,deleteRevision}`。清表后继续删图需先用 `continue:true` 获取新版本。已有草稿设置仍然有效。
 
 对一次新的 `game.roll` 可附带可选的 `data.tactical`，在地图上播放近战、远程、范围、治疗或支援演出。`scene.effects` 只关联已获准查看的棋子、格子与骰点，按 `roll` 匹配现有结果，不重复投骰。演出不改变命中和伤害，也不自动修改角色卡。
 

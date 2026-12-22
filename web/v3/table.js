@@ -463,7 +463,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       },
     }),
     scenes: createScenesPanel({ act, roomId }),
-    combat: createCombatPanel({ act }),
+    combat: createCombatPanel({ act, stage }),
     studio: createStudioPanel({
       act,
       roomId,
@@ -513,7 +513,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
 
   function getUnreadCount(snap, ch) {
     if (!unreadSeeded || !snap) return 0;
-    const readingActiveChannel = ch === stage.getChannel() && (tool === "messages" || (!compact.matches && tool !== "scenes"));
+    const readingActiveChannel = ch === stage.getChannel() && readingMessages();
     if (readingActiveChannel) return 0;
     const meId = snap.me?.id;
     if (ch.startsWith("terminal/")) {
@@ -524,6 +524,10 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     }
     const lastId = lastReadEventByChannel.get(ch) ?? 0;
     return getEventsForChannel(snap, ch).filter((ev) => typeof ev.id === "number" && ev.id > lastId && ev.seat !== meId).length;
+  }
+
+  function readingMessages() {
+    return stage.battleReading() ?? (tool === "messages" || (!compact.matches && tool !== "scenes"));
   }
 
   function syncUnreadTracking(snap) {
@@ -538,8 +542,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       for (const ch of allChannels) markChannelRead(snap, ch);
       return;
     }
-    const readingMessages = tool === "messages" || (!compact.matches && tool !== "scenes");
-    if (readingMessages) {
+    if (readingMessages()) {
       markChannelRead(snap, stage.getChannel());
     }
   }
@@ -673,7 +676,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     party.root.hidden = bigMap || (collapsed.matches && !people);
     work.hidden = reading || people;
     for (const btn of dock.children) btn.setAttribute("aria-pressed", String(btn.dataset.tool === tool));
-    if (reading || (!compact.matches && !bigMap)) {
+    if (readingMessages()) {
       markChannelRead(view, stage.getChannel());
     }
     if (!work.hidden) {

@@ -581,6 +581,9 @@ def _campaign_projection(room, seat):
 
     rules = game.project(room, seat)
     maps = scenes.project(room, seat, visible_rolls=rules.get("rolls", ()))
+    if (can(seat, "combat") and can(seat, "map") and not room.get("archived")
+            and room.get("kind") != "lounge" and (revision := scenes.cleanup_revision(room))):
+        rules["initiativeClear"] = {"revision": revision}
     if room.get("game", {}).get("encounters"):
         rules["encounters"] = encounters.project(room, seat, maps)
     result = {"game": rules, "scenes": maps}
@@ -1175,10 +1178,7 @@ class Commands:
                     for cid, card in old.get("cards", {}).items()
                     if card.get("npc")
                 }
-            combat_roll = (
-                op == "game.roll" and human(s) and before[0] == "combat"
-                and d.get("initiative") is not True
-            )
+            host_roll = op == "game.roll" and human(s) and d.get("initiative") is not True
 
             def emit_roll(text, audience=None):
                 event = self.emit(text, audience)
@@ -1205,8 +1205,13 @@ class Commands:
             if op == "game.roll" and "tactical" in d:
                 cue = scenes.prepare_effect(room, s, d["tactical"], can(s, "combat"))
             prior_save = encounter_runtime.legacy_save(room, job, payload) if op == "game.roll" else None
-            res = game.apply(room, s, op, payload, emit_roll if combat_roll else self.emit)
+            res = game.apply(room, s, op, payload, emit_roll if host_roll else self.emit)
             g = room.get("game", {})
+            if (op in ("game.unit", "game.unit_batch", "game.unit_remove", "game.order",
+                       "game.mode", "game.collect", "game.initiative_auto", "game.initiative_roll")
+                    or (op == "game.roll" and d.get("initiative") is True and g.get("collecting"))):
+                # Never let an identical new roster reuse an old confirmation.
+                g["_rosterRevision"] = uid()
             if prior_save is not None:
                 roll = g["rolls"][-1]
                 prior_save["priorRolls"] = [dict(attribute=payload["attribute"], total=roll["total"])]
@@ -1630,7 +1635,7 @@ class Commands:
                 raise ValueError("缺少审批决定")
 
             def apply_staged(actor, action, payload):
-                scheduler.check_intent(room, actor, action, payload)
+                scheduler.check_intent(room, actor, action, payload, work_id=d.get("id"))
                 return Commands(con, room, actor).run(action, payload)
 
             scheduler.review(
@@ -2078,6 +2083,10 @@ class Commands:
                 subject["wake"] = "mention"
                 subject.pop("_wakeExplicit", None)
             subject["wake"] = scheduler.wake_mode(r, subject)
+            if subject["role"] != access_before[0]:
+                # A manual wake (or draft) belongs to the old role. It must
+                # not be reissued to this seat as a different participant.
+                scheduler.cancel(r, subject["id"])
             if previous_wake == "host" and subject["wake"] != "host":
                 scheduler.maintain(r)
         if (

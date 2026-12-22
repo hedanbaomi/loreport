@@ -1,0 +1,136 @@
+/* Keep the same authorized timeline and composer, within the battle palette. */
+.tac-modal .modal-body { position: relative; }
+.tac-modal .modal-body:has(.battle-chat) .tac-readout { top: 8px; bottom: auto; }
+.battle-chat {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  width: min(348px, 32vw, calc(100% - 16px));
+  height: clamp(246px, 34dvh, 326px);
+  min-width: 288px;
+  max-width: calc(100% - 16px);
+  border: 1px solid #bfa76e94;
+  border-radius: 13px;
+  background: #0c2025f5;
+  box-shadow: 0 8px 32px #0008, inset 0 0 0 2px #04181c40;
+  color: #f7f0de;
+  color-scheme: dark;
+  overflow: hidden;
+  font: 13px/1.5 var(--font-sans);
+  --scroll-thumb: #77958d;
+}
+.battle-chat.dragging { box-shadow: 0 10px 30px #000c; border-color: var(--gold); }
+.battle-chat.minimized { width: max-content; min-width: 0; height: auto; border-radius: 24px; }
+.battle-chat-head {
+  display: flex; align-items: center; gap: 6px; padding-right: 6px;
+  background: linear-gradient(104deg, #224442, #173134);
+  border-bottom: 1px solid var(--edge); flex: none;
+}
+.minimized .battle-chat-head { border: 0; }
+.battle-chat-grip {
+  display: flex; flex: 1 0 auto; gap: 9px; align-items: center;
+  color: var(--gold); font-weight: 650; letter-spacing: .05em; cursor: grab;
+  user-select: none; touch-action: none; padding: 0 8px 0 12px; min-height: 38px;
+}
+.battle-chat-grip:active { cursor: grabbing; }
+.battle-chat-grip svg { display: none; }
+.battle-chat-grip:focus-visible { outline: 1px solid var(--mint); outline-offset: -3px; border-radius: 10px; }
+.battle-chat-handle {
+  width: 10px; height: 15px;
+  background: radial-gradient(circle at center, #dadbbeae 1.1px, transparent 1.5px) 0 0 / 5px 5px;
+}
+.battle-chat-count { border-radius: 18px; padding: 1px 7px; color: #1c2828; font-weight: 700; background: var(--gold); }
+.battle-chat .battle-chat-toggle, .battle-chat .battle-chat-proxy {
+  background: transparent; min-height: 29px; padding: 3px 8px; font-size: 12px;
+}
+.battle-chat .battle-chat-toggle { font-size: 20px; border-color: transparent; line-height: 1; }
+.battle-chat.minimized .battle-chat-toggle { font-size: 13px; color: var(--mint); }
+.battle-chat .battle-chat-proxy { color: var(--mint); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.battle-chat [hidden], .battle-chat .msg-actions, .battle-chat .composer-toolbar-right,
+.battle-chat .lp-portrayal-banner, .battle-chat .lp-portrayal-manage, .battle-chat .lp-portrayal-reset,
+.battle-chat .first-line > *, .battle-chat .msg-seat-sub, .battle-chat .channel-system .msg-header,
+.battle-chat .composer-notice:not(:has(> :first-child:not(:empty))):not(:has(.font-mono:not([hidden]))),
+.battle-chat .stage-composer:has(textarea:disabled) :is(.composer-input-row, .composer-toolbar) {
+  display: none !important;
+}
+.battle-chat-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.battle-chat .stage-timeline { gap: 0; padding: 0 10px; scrollbar-width: thin; }
+.battle-chat .first-line::before { content: "还没有场内消息"; color: #aac4bf; font-size: 13px; }
+.battle-chat .msg-card {
+  background: transparent; border: 0; border-bottom: 1px solid #a9d2ca21; border-radius: 0;
+  flex: none; padding: 8px 2px; word-break: break-word; color: inherit;
+}
+.battle-chat .msg-card:last-child { border-bottom: none; }
+.battle-chat .msg-header { margin: 0 0 3px; gap: 4px; }
+.battle-chat .msg-speaker { gap: 5px; }
+.battle-chat .msg-identity, .battle-chat .channel-ic .msg-identity { color: var(--mint); font: 650 13px/1.35 var(--font-sans); }
+.battle-chat .msg-card.is-ai .msg-identity, .battle-chat .msg-speaker:has(.is-npc) .msg-identity { color: var(--gold); }
+.battle-chat .msg-speaker .lp-avatar { height: 20px; width: 20px; font-size: 11px; border-color: #badad354; }
+.battle-chat .msg-speaker .badge { color: #bfd6ce; background: #1c393a; border-color: #45615d; font-size: 10px; padding: 0 5px; }
+.battle-chat .msg-time { font-size: 10px; color: #aac3ba; }
+.battle-chat .msg-body { color: #f1f4e9; font: 13px/1.6 var(--font-sans); }
+.battle-chat .msg-card.channel-system { padding-block: 6px; }
+.battle-chat .msg-card.channel-system .msg-body { color: #adc6bf; font-size: 12px; }
+.battle-chat .jump-bottom-btn { right: 7px; bottom: 5px; padding: 4px 9px; min-height: 26px; font-size: 12px; border-radius: 20px; }
+.battle-chat .stage-composer {
+  flex: none; display: grid; grid-template-columns: auto minmax(0,1fr); gap: 0;
+  padding: 7px 9px; border-top: 1px solid #93b9a943; background: #10292b;
+  max-height: 62%; overflow: auto;
+}
+.battle-chat .stage-composer > * { grid-column: 1 / -1; min-width: 0; }
+.battle-chat .stage-composer .composer-toolbar { grid-column: 1; grid-row: 5; align-self: end; margin: 0 5px 1px 0; }
+.battle-chat .stage-composer .composer-input-row { grid-column: 2; grid-row: 5; gap: 5px; }
+.battle-chat .stage-composer .composer-notice { grid-row: 6; color: #cddece; font-size: 11px; }
+.battle-chat .composer-toolbar-left { gap: 1px; flex-wrap: nowrap; }
+.battle-chat .compact-mention, .battle-chat .composer-toolbar-left button {
+  display: grid; place-items: center; width: 28px; min-height: 32px; padding: 0;
+  position: relative; color: var(--mint); background: transparent; border-color: transparent;
+}
+.battle-chat .compact-mention > span { display: inline; font: 600 17px/1 var(--font-mono); }
+.battle-chat .compact-mention select { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; opacity: 0; cursor: pointer; }
+.battle-chat .compact-mention:focus-within { outline: 1px solid var(--mint); border-radius: 5px; }
+.battle-chat .composer-toolbar-left button span { display: none; }
+.battle-chat .composer-textarea {
+  min-width: 0; min-height: 34px; max-height: 80px; padding: 6px 8px;
+  border-color: #587370; background: #091f22; color: #f7f6ec;
+  border-radius: 7px; font: 13px/1.5 var(--font-sans);
+}
+.battle-chat .composer-textarea::placeholder { color: #b3c6c0; }
+.battle-chat .composer-textarea:focus { border-color: var(--mint); }
+.battle-chat .composer-send-btn {
+  min-height: 34px; height: 34px; padding: 0 11px; border: none; border-radius: 7px;
+  background: #99dfc9; color: #10332e; font-size: 13px; font-weight: 700;
+}
+.battle-chat .lp-portrayal { margin-bottom: 6px; }
+.battle-chat .lp-portrayal-bar { flex-wrap: nowrap; }
+.battle-chat .lp-portrayal-label { color: #abc8c0; }
+.battle-chat .lp-portrayal select.lp-portrayal-select {
+  background: #132f30; border-color: #456960; color: var(--pale); flex: 1;
+  min-width: 0; max-width: none; opacity: 1; overflow: hidden; text-overflow: ellipsis;
+}
+.battle-chat .mention-chips:not(:empty) { padding-bottom: 5px; }
+.battle-chat .mention-chip button { min-height: 18px; min-width: 20px; padding: 0 3px; }
+@media (max-width: 960px), (max-height: 560px) {
+  .tac-modal .modal-body:has(.battle-chat) .tac-zoom { top: 8px; bottom: auto; }
+}
+@media (max-width: 960px) {
+  .battle-chat { width: min(312px, calc(100% - 16px)); min-width: 0; height: clamp(201px, 28dvh, 260px); }
+  .battle-chat .composer-textarea { font-size: 16px; }
+  .battle-chat .composer-send-btn { height: 38px; }
+  .battle-chat .battle-chat-toggle, .battle-chat .battle-chat-proxy { min-height: 36px; }
+}
+@media (max-height: 560px) {
+  .battle-chat { width: 278px; min-width: 0; height: 192px; }
+  .battle-chat .stage-composer { padding: 4px 7px; }
+  .battle-chat .stage-composer .lp-portrayal { margin-bottom: 3px; }
+}
+@media (max-width: 450px) {
+  .minimized .battle-chat-label, .minimized .battle-chat-handle { display: none; }
+  .minimized .battle-chat-grip svg { display: block; }
+  .minimized .battle-chat-grip { padding-inline: 9px; }
+  .minimized .battle-chat-head { padding-right: 2px; gap: 0; }
+  .minimized .battle-chat-count { padding-inline: 4px; font-size: 11px; }
+}

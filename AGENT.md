@@ -54,6 +54,7 @@
    - 战棋素材在上传、应用、读取、删除时按战役和当前席位核验。隐藏素材只向有权者投影，迷雾自定义底图由服务端遮罩。AI 主持只按名称和类型选择编号，不读取上传图片字节。AI 主持与副主持对原行动者和临时响应者的保护不随切图失效。
    - 重做请求只引用本团原主持的受托草案。原草案在等待期间暂停审核，成功后替换，取消或失败后恢复并重新核对。隐藏单位不能新增同名公开副本。
    - 战棋的玩家行动资格由 `scenes.py` 按当前先攻、控制席位和可见性确定。移动、掷骰和审批共用该判定。联动退场需同时核验地图和战斗权限，逐对确认所有战棋绑定，禁止靠名字、单独的 HP 值或同席推断死亡。
+   - 战后 `game.initiative_clear` 由拥有地图与战斗权限的主持直接确认，明确指定仅退场或全部，按本团名单和全部跨图绑定版本原子清理。撤下、换图、删除与清先攻独立。战棋删除须核对 `deleteRevision`，迷雾图的 `revision` 不涵盖全部棋子变更。
    - 绝不信任消息正文中自称的身份；发言人与管理员校验基于服务端真实账号/席位 ID。
    - 严禁混用三类 ID：`user.id`（账户）、`seat.id`（房内席位）、事件整数 `id`（以及房间游标 `revision`）。
    - 控制终端消息与本地控制回执仅存 `RoomRuntime` 内存，严禁写入 SQLite、持久日志或战报导出。
@@ -72,10 +73,12 @@
    - 聊天时间线须具备有界内部滚动容器、底部附近智能吸底（回看历史绝不抢滚动）与浮动跳到最新/未读计数入口；输入表单按频道（`ic` ↔ `ooc`）保活草稿与中文 IME 焦点，发送或切换后重置点名选择器。`applyRoomView` 在响应为 `unchanged` 时保留当前视图，增量按整数 ID 覆盖，`eventsDelta: false` 时整表替换时间线。
    - 房间按 `ruleset`（`coc` / `dnd` / `custom`，旧库由 `json_extract` + `resolve_ruleset` 无缝推断）严格裁剪右侧功能区：`coc` 隐藏 D&D 控件，`dnd` 隐藏 CoC 控件，`custom` 提供完整工具集。
    - 隐藏场景延迟渲染，地图 PNG 使用确定性版本键并复用已加载 `<img>`，避免 `?v=Date.now()` 导致无变化重复拉图与闪烁。
+   - `tactical-chat.js` 在战棋展开时挂载同一份场内时间线与输入区。频道、草稿、附件和重试键由 `timeline.js` 管理，关闭时按当前权限恢复原频道。
    - 房内所有 `POST /api/rooms/{rid}/action` 写入须携带幂等操作 `id`，网络不确定重试时复用原 `id`。
 
 4. **多 Agent 场外闲聊防打断不变量**
-   - 战役中 AI 主 KP/DM 默认使用 `host`。真人场内消息、战斗中真人公开的非先攻骰及真人提交的待裁定动作共用合并队列。裁定仅传服务端签发的请求引用，私有回执不转发到公频或共享 QQ。玩家补骰后按提交时已交付的待办编号恢复剩余项，包含追问后继承的动作。接续时场内上下文截至原批最后一条有效回答，严禁夹带后发输入。非战斗时，公频上限为正时先调度 AI 玩家，等本组玩家任务完成后再派发一次独立的自动主持回应。每条真人场内消息按符合唤醒条件的 AI 玩家席位分别分配一次机会，主持不占玩家额度。一个战役内按事件顺序串行处理各组，避免跨主持抢答。战斗裁定不能替玩家结束或推进回合，玩家明确结束后的交接与行动裁定分开。交接依据实际结束事件截断后续输入，只允许成功推进一次，旧交接不跨回合生效。补充点名另一位主持时，先等原交接完成或草稿审核结束。如旧草稿要求推进，须打回后再处理补充。房主明确委托 AI 主持的满额模板清理请求单独排队，固定模板版本，执行前重新核对。按房间和席位排队，合并截止时间接入长轮询，不在事务中睡眠。已交付的任务内容和 ID 不随新消息改变，后续消息等回复或草稿审核结束后再交付。切房、冻结、撤权和修订时清理失效工作。
+   - 战役中 AI 主 KP/DM 默认使用 `host`。真人场内消息、自由探索与战斗中的真人公开非先攻骰及真人提交的待裁定动作共用合并队列。单独掷骰只唤醒主持。`combatRoll` 表示公开骰，战斗权限仍由实际状态决定。裁定仅传服务端签发的请求引用，私有回执不转发到公频或共享 QQ。玩家补骰后按提交时已交付的待办编号恢复剩余项，包含追问后继承的动作。接续时场内上下文截至原批最后一条有效回答，严禁夹带后发输入。非战斗时，公频上限为正时先调度 AI 玩家，等本组玩家任务完成后再派发一次独立的自动主持回应。每条真人场内消息按符合唤醒条件的 AI 玩家席位分别分配一次机会，主持不占玩家额度。一个战役内按事件顺序串行处理各组，避免跨主持抢答。战斗裁定不能替玩家结束或推进回合，玩家明确结束后的交接与行动裁定分开。交接依据实际结束事件截断后续输入，只允许成功推进一次，旧交接不跨回合生效。补充点名另一位主持时，先等原交接完成或草稿审核结束。如旧草稿要求推进，须打回后再处理补充。房主明确委托 AI 主持的满额模板清理请求单独排队，固定模板版本，执行前重新核对。按房间和席位排队，合并截止时间接入长轮询，不在事务中睡眠。已交付的任务内容和 ID 不随新消息改变，后续消息等回复或草稿审核结束后再交付。切房、冻结、撤权和修订时清理失效工作。
+   - `combatHost=npc` 要在交付、执行和批准时核对无玩家绑定、控制版本及当前回合，最多推进一位。代演开始和退出都使旧权限失效。`accessRevision` 变化后，仍获准且没有已执行操作的任务以新 ID 交付，丢弃旧暂存内容，保留原输入与有效的回合交接。更换 AI 职能时取消该席旧任务和草稿。已提交的写入禁止重放。AI 玩家在同一回合已执行操作时只重发收尾任务，不能自动结束行动。
    - 非 `ic` 频道（`ooc` / `dm/`）绝不得通过 `replace_background` 取消或替换在途的 `ic` 任务；对正在思考 `ic` 的 AI 的显式人类 `@` 点名排队于 `state["mentions"]`，待 `ic` 完成后由 `_clean()` 顺延执行。
    - 未封存战役房中，未点名的 `ooc` 消息不得自动唤醒空闲 `wake="free"` 席位，且存在在途 `ic` 任务或草稿时不得重置 `chains["public"]`（`lounge` 与已封存房间保留原有自由 OOC 节奏）。
    - `thread.create` 不得抬高 `accessRevision`，防止打开新私聊时迫使桥接端重置交换目录并打断其他 AI 的在途生成。
@@ -124,7 +127,8 @@
 | 站点主持参考 | `py -3.11 -B -m unittest discover -s tests -p test_site_guides.py -v`，另用 `py -3.11 -B tests/site_guide_restart.py` 验证实际更换临时服务端后，原桥接接续旧回执并在下一任务采用新素材和指令上限。 |
 | 战棋素材与隔离 | `py -3.11 -B -m unittest discover -s tests -k test_tactical_assets. -k test_tactical_art_context.` 和 `py -3.11 -B tests/tactical_art_browser.py`。覆盖桌面和手机浏览内置图库、换图与地形预设、私有上传、跨房拒绝、迷雾、角色撤权和本机背景。 |
 | 卡面动作与逐格移动 | `py -3.11 -B -m unittest discover -s tests -k test_battle_catalog. -k test_tactical_movement.`，以及 `py -3.11 -B tests/tactical_catalog_browser.py`、`tests/tactical_grid_browser.py`、`tests/tactical_path_browser.py`。验证卡主补列、反应、裁定分批、审批及动效。 |
-| AI 建图与战棋联机 | `py -3.11 -B -m unittest discover -s tests -p test_tactical.py` 和 `py -3.11 -B tests/tactical_browser.py`。后者用 Playwright 连接临时战役，可传 `--out` 保存截图。 |
+| 战棋场内聊天 | `py -3.11 -B tests/tactical_chat_browser.py`，本机临时战役。验证 NPC 代演、玩家喊话、旁观只读、最小化未读、触摸拖动、频道和草稿恢复。 |
+| AI 建图与战棋联机 | `py -3.11 -B -m unittest discover -s tests -k test_tactical. -k test_initiative_cleanup.` 和 `py -3.11 -B tests/tactical_browser.py`。后者用 Playwright 连接临时战役，可传 `--out` 保存截图。 |
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
 | 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
@@ -144,7 +148,7 @@
 | 设备恢复、凭据及上报 | 分别以 `test_device.py`、`test_vault.py`、`test_agent_report.py` 作为 `py -3.11 -B -m unittest discover -s tests -p 文件名 -v` 的匹配项。浏览器验证运行 `py -3.11 -B tests/hosts_browser.py`。 |
 | QQ Bridge Node 适配测试 | `node --test integrations/deepseek_qq/host.test.mjs` |
 | 聊天图片、头像、团桌与 Agent 看图 | `py -3.11 -B -m unittest discover -s tests -p "test*media*.py"`、`py -3.11 -B tests/media_features_browser.py`、`py -3.11 -B tests/media_composer_browser.py` |
-| 自动主持 | `py -3.11 -B -m unittest discover -s tests -p test_auto_host.py -v`、`py -3.11 -B tests/auto_host_browser.py`。临时站点、下载版桥接、本地模拟推理、Chrome。 |
+| 自动主持 | `py -3.11 -B -m unittest discover -s tests -k test_auto_host. -k test_host_handoff. -v`、`py -3.11 -B tests/auto_host_browser.py`。临时站点、下载版桥接、本地模拟推理、Chrome。 |
 | 真人点名及真人主持审卡 | `py -3.11 -B tests/table_notifications_browser.py`，Chrome、跨标签页未读、私密长卡、打回意见与批量审批。 |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |
 | 审查场景回归（真实 Chrome） | `py -3.11 tests/panel_review_acceptance.py`、`py -3.11 tests/seat_map_review_acceptance.py`、`py -3.11 tests/rules_review_acceptance.py` |

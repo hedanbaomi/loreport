@@ -415,7 +415,16 @@ def apply(room, seat, op, data, emit):
     scene = _scene(room, data.get("scene"))
     if not _visible(scene, seat):
         raise PermissionError("场景不可见")
-    if action == "activate":
+    if action == "deactivate":
+        _require_manager(seat)
+        if "tactical" not in scene or scene["id"] != state.get("active"):
+            raise ValueError("请重新选择当前战棋地图")
+        if not between_battles(room):
+            raise ValueError("请先结束战斗、先攻收集和待裁定操作，再撤下战棋地图")
+        state["active"] = None
+        if scene["visibility"] == "all":
+            emit("当前战棋地图已撤下，可重新启用")
+    elif action == "activate":
         _require_manager(seat)
         state["active"] = scene["id"]
         if scene["visibility"] == "all":
@@ -488,6 +497,14 @@ def apply(room, seat, op, data, emit):
             raise ValueError("请先处理此战棋地图的待裁定动作")
         if _protected_pieces(room, seat, scene, _units(room)):
             raise PermissionError("主持裁定不能删除包含行动或响应棋子的地图")
+        if "tactical" in scene:
+            if not between_battles(room):
+                raise ValueError("请先结束战斗、先攻收集和待裁定操作，再删除战棋地图")
+            if data.get("deleteRevision") != deletion_revision(room, scene):
+                raise ValueError("战棋地图已变化或缺少删除版本，请刷新后重新确认")
+            if encounter.get("scene") == scene["id"]:
+                # Retain saved templates and cards, not a runtime bound to a deleted board.
+                room["game"]["encounters"].pop("active")
         state["items"].remove(scene)
         if state["active"] == scene["id"]:
             state["active"] = None
@@ -694,6 +711,72 @@ def _turn_stamp(room, scene, token):
     return stamp
 
 
+def between_battles(room):
+    game = room.get("game", {})
+    plans = game.get("encounters", {})
+    active = plans.get("active", {})
+    return (
+        game.get("mode", "free") == "free"
+        and not any(game.get(key) for key in ("current", "reaction", "proxy", "collecting"))
+        and not (plans.get("starting") or active.get("rolling") or active.get("pending"))
+    )
+
+
+def initiative_links(room, ids):
+    """Only real bindings count, never a matching name, seat or token ID."""
+    return [
+        (scene, token) for scene in room.get("scenes", {}).get("items", ())
+        for token in scene.get("tokens", ()) if token.get("initiative") in ids
+    ]
+
+
+def _revision(stamp):
+    data = json.dumps(stamp, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def _incoming_links(items):
+    """Index the exact references scene.delete would reset, once per projection."""
+    links = {}
+    for other in items:
+        if target := other.get("link"):
+            links.setdefault(target, []).append([other["id"]])
+        for node in other.get("nodes", ()):
+            if target := node.get("link"):
+                links.setdefault(target, []).append([other["id"], node["id"]])
+    return links
+
+
+def deletion_revision(room, scene, incoming=None):
+    """The image revision omits e.g. zero-sight pieces, titles, marks and proposals."""
+    if incoming is None:
+        incoming = _incoming_links(room["scenes"]["items"])
+    return _revision([
+        room.get("id"), room.get("game", {}).get("_rosterRevision"),
+        room["scenes"].get("active") == scene["id"], scene, incoming.get(scene["id"], []),
+    ])
+
+
+def cleanup_revision(room):
+    """Pin the whole roster and its cross-map bindings, not unrelated chat."""
+    game = room.get("game", {})
+    if not game.get("initiative") or not between_battles(room):
+        return None
+    active = game.get("encounters", {}).get("active", {})
+    stamp = [
+        room.get("id"), room.get("accessRevision", 0), game.get("_rosterRevision"),
+        game["initiative"], room.get("scenes", {}).get("active"),
+        active.get("id"), active.get("turn"),
+        [[s["id"], s["name"], s.get("revision"), t] for s, t in initiative_links(room, _units(room))],
+    ]
+    return _revision(stamp)
+
+
+def check_cleanup(room, revision):
+    if not isinstance(revision, str) or revision != cleanup_revision(room):
+        raise ValueError("仅可在战斗、先攻收集和待裁定操作结束后清理，请刷新并核对先攻表和地图绑定")
+
+
 def prepare_retirement(room, seat, data):
     """Never leave an invisible blocker when the corresponding initiative ID disappears."""
     uid = data.get("id")
@@ -707,8 +790,10 @@ def prepare_retirement(room, seat, data):
     if not linked and not any(key in data for key in ("scene", "token", "also")):
         return []
     _require_manager(seat)
-    if not data.get("scene") or data["scene"] != state.get("active"):
-        raise ValueError("请在当前战棋地图上确认退场，或先解除先攻绑定")
+    if "cleanupRevision" in data:
+        check_cleanup(room, data["cleanupRevision"])
+    elif not data.get("scene") or data["scene"] != state.get("active"):
+        raise ValueError("旧地图上的棋子需要在战斗结束后核对绑定，或切换到对应战棋再确认退场")
     also = data.get("also", [])
     if not isinstance(also, list) or len(also) + 1 != len(linked):
         raise ValueError("战棋绑定有变化或涉及多张地图，请核对全部关联棋子")
@@ -1169,6 +1254,7 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
     game = room.get("game", {})
     units = _units(room)
     output = {"active": state["active"], "items": []}
+    incoming = _incoming_links(state["items"]) if _manager(seat) else None
     visible_ids = {s["id"] for s in state["items"] if _visible(s, seat)}
     if output["active"] not in visible_ids:
         output["active"] = None
@@ -1201,6 +1287,8 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
             if "tactical" in scene:
                 visible = _cell_visibility(scene, seat, eligible)
                 base["tactical"] = tactical.project(scene, visible)
+                if _manager(seat):
+                    base["deleteRevision"] = deletion_revision(room, scene, incoming)
                 if (not _manager(seat) and scene.get("fog", True)
                         and base["tactical"]["theme"].startswith("room:")):
                     # Only the seat-specific background route may expose those pixels.

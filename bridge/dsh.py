@@ -1229,6 +1229,8 @@ _ERROR_LIKE_PROSE = re.compile(
 
 def _instructions(prompt, *, retry_hint=None, has_images=False, has_image_tool=False):
     job = prompt["job"]
+    if job.get("finishOnly"):
+        return TURN_INSTRUCTIONS + transport.FINISH_ONLY
     channel = job["channel"]
     card = prompt["context"].get("master_card")
     has_docs = isinstance(card, dict) and card.get("documents") is True and bool(card.get("text"))
