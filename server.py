@@ -502,6 +502,8 @@ class App:
                     or job.get("seat") not in (item.get("audience") or ())):
                 return False
             cue = {k: item[k] for k in ("id", "version", "seat", "at", "kind", "hidden")}
+            if type(ref.get("through")) is int and ref["through"] > item["id"]:
+                cue["through"] = ref["through"]
             item.clear()
             item.update(cue, channel="ic", name="系统", identity="系统", portrayal="system",
                         text="战棋行动等待主持裁定，请核对本次待裁定项。", encounterRuling=request)

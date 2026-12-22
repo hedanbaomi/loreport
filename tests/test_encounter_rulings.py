@@ -260,6 +260,12 @@ class RefereeTests(unittest.TestCase):
         self._pending_damage_on_end(click_first=True)
 
     def test_manual_damage_must_not_lose_the_second_action_in_the_same_batch(self):
+        self._continue_pending_damage(clarify=False)
+
+    def test_manual_damage_resumes_inherited_ruling_after_clarification(self):
+        self._continue_pending_damage(clarify=True)
+
+    def _continue_pending_damage(self, *, clarify):
         self.cmd["units"][0]["actions"].append(
             dict(name="短鸣", kind="control", check="manual", slot="bonus")
         )
@@ -273,6 +279,19 @@ class RefereeTests(unittest.TestCase):
         self.assertEqual(
             [r["id"] for r in items], [first["request"], second["request"]]
         )
+        if clarify:
+            self.ask(job)
+            answer = self.pl.action(
+                self.room_id,
+                "chat.send",
+                dict(channel="ic", text="两项都是 DC 15", mentions=[self.seat]),
+            )
+            job, items = self.prompt()
+            self.assertFalse(job["hostBatch"])
+            self.assertNotIn("encounterRuling", job["event"])
+            self.assertEqual(
+                job["rulingRequests"], [first["request"], second["request"]]
+            )
         reply = self.server.action(RULE, self.save(first), "save-first", job=job["id"])
         self.assertEqual(reply["status"], "waiting")
         self.ask(job, "wait-for-player")
@@ -282,6 +301,28 @@ class RefereeTests(unittest.TestCase):
         self.assertNotEqual(job["id"], follow["id"])
         self.assertEqual([r["id"] for r in rest], [second["request"]])
         self.assertEqual(follow["combatHost"], "ruling")
+        self.assertEqual(follow["event"]["encounterRuling"], second["request"])
+        self.assertFalse(follow["hostBatch"])
+        self.assertNotIn("两项都是 DC", json.dumps(follow, ensure_ascii=False))
+        if clarify:
+            self.assertEqual(follow["event"]["through"], answer["id"])
+            later = dict(id=answer["id"] + 1, kind="human", channel="ic", text="下一批")
+            events = client._turn_events(
+                follow, [answer, later, dict(later, channel="system")]
+            )
+            self.assertEqual(events, [answer])
+        self.assertFalse(any(k.startswith("_") for k in rest[0]))
+        self.server.action(
+            RULE,
+            dict(
+                id=self.active()["id"], request=second["request"], decision="resolved"
+            ),
+            "finish-second",
+            job=follow["id"],
+        )
+        self.ask(follow, "done")
+        self.assertFalse(self.active()["pending"])
+        self.assertFalse(self.server.state()["jobs"])
         self.assertFalse(self.view()["game"]["ended"])
         self.assertEqual(len(self.view()["game"]["rolls"]), 2)
 

@@ -279,6 +279,14 @@ def _first_group(state):
     )
 
 
+def host_reference(event, ruling=None):
+    """Only server event coordinates. Delivery rechecks version and audience."""
+    ref = {k: event[k] for k in ("id", "channel", "seat", "version")}
+    if ruling:
+        ref["encounterRuling"] = ruling
+    return ref
+
+
 def _queue_host(room, state, sid, event, explicit, players, connecting, deliveries, deferred, *, ruling=None):
     """Public inputs and typed ruling references share the same combat ordering."""
     import encounters
@@ -305,9 +313,7 @@ def _queue_host(room, state, sid, event, explicit, players, connecting, deliveri
         queue.append(dict(id=uuid.uuid4().hex, start=now, events=[], bytes=0, mention=False,
                           combatRound=combat))
     group = queue[-1]
-    ref = {k: event[k] for k in ("id", "channel", "seat", "version")}
-    if ruling:
-        ref["encounterRuling"] = ruling
+    ref = host_reference(event, ruling)
     group["events"].append(ref)
     group["bytes"] += size
     # A maintenance request cannot replace the preceding story trigger or
@@ -1212,7 +1218,7 @@ def wake_referee(room, actor, seat_id, event):
 
 
 def resume_after_ruling(room, waiting):
-    """Deliver the player's existing end signal once after their last manual die."""
+    """Resume open rulings or the existing end signal after the last manual die."""
     state = _state(room)
     game = combat_state(room)
     if game.get("encounterWaiting"):
@@ -1220,14 +1226,22 @@ def resume_after_ruling(room, waiting):
     if not game.get("ended"):
         sid = waiting["by"]
         live = {rid for rid, _ in game.get("encounterRulings", ())}
-        refs = [r for r in waiting.get("remainingRulings", ())
-                if r["encounterRuling"] in live]
+        remaining = live.intersection(waiting.get("remainingRulings", ()))
+        active = room.get("game", {}).get("encounters", {}).get("active", {})
+        refs = [copy.deepcopy(r["_rulingRef"]) for r in active.get("pending", ())
+                if r["id"] in remaining]
+        # Reuse the event cursor of the question/answer job, never its text.
+        # Without it an older receipt would cut off the player's clarification.
+        for ref in refs:
+            through = waiting.get("rulingThrough")
+            if type(through) is int and through > ref["id"]:
+                ref["through"] = through
         if (not refs or not auto_host(room, room["seats"].get(sid))
                 or any(state.get("hosting", {}).values())):
             return
         now = time.time()
         state.setdefault("hosting", {}).setdefault(sid, []).append(dict(
-            id=uuid.uuid4().hex, events=refs, epoch=_chain(state, "ic")["epoch"],
+            id=uuid.uuid4().hex, events=refs[-HOST_BATCH_SIZE:], epoch=_chain(state, "ic")["epoch"],
             combatRound=_combat_round(room), due=now, start=now, sealed=True,
             bytes=0, mention=False))
         _release_hosts(room, state, now)
@@ -1643,11 +1657,11 @@ def encounter_wait(room, waiting=None):
             work["beforeEncounterWait"] = True
             if (waiting and waiting.get("ruling") and waiting["by"] == work["seat"]
                     and "hostBatch" in work and work.get("combatRound")):
-                # The bridge stops at the first human die. Keep only other
-                # ruling refs, never replay the accompanying public messages.
+                # Follow-up answers may carry only inherited IDs. Freeze the
+                # delivered set, never the player's accompanying messages.
+                waiting["rulingThrough"] = work["event"].get("through", work["event"]["id"])
                 waiting["remainingRulings"] = [
-                    copy.deepcopy(r) for r in [*work["hostBatch"], work["event"]]
-                    if r.get("encounterRuling") and r["encounterRuling"] != waiting["ruling"]
+                    rid for rid in work.get("rulingRequests", ()) if rid != waiting["ruling"]
                 ]
             closing = "finishTurn" in work or work.get("finishArchive") or any(
                 item.get("op") in _CLOSE_OPS for item in work.get("intents", [])

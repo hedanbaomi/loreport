@@ -93,6 +93,19 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
                 formula="2d6",
                 notes="单体寒潮，敏捷豁免，DC 15。伤害 2d6，成功减半。该目标已确定有优势和额外 1d4。",
             )
+        if scenario == "followup":
+            pl.action(rid, "game.encounter_auto", dict(enabled=False))
+            first.update(
+                name="冰雾装置",
+                origin="item",
+                formula="2d6",
+                notes="先启动的单体装置。敏捷豁免。DC 需询问使用人，与法术 DC 无关。伤害 2d6，成功减半。没有消耗。",
+            )
+            second.update(
+                name="雷鸣装置",
+                origin="item",
+                notes="在冰雾结算后触发的附赠动作。感知豁免。DC 需询问使用人，与法术 DC 无关。失败受 4 点雷鸣伤害，成功减半。没有消耗。",
+            )
         if scenario == "clarify":
             first.update(
                 name="寒潮装置",
@@ -273,14 +286,29 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
             site.ready(rid)
             log("downloaded bridge ready", model, scenario)
             requests = [post(0, "E3" if scenario == "area" else "E4")]
-            if scenario in ("batch", "manual"):
+            if scenario in ("batch", "manual", "followup"):
                 requests.append(post(1, "E2"))
-            if scenario == "manual":
+            if scenario == "followup":
                 wait_for(lambda _: len(posts()) == 1)
+                before = view()["game"]
+                assert len(before["encounters"]["active"]["pending"]) == 2
+                assert not before["rolls"]
+                answer = pl.action(
+                    rid,
+                    "chat.send",
+                    dict(
+                        channel="ic",
+                        text="冰雾 DC 15，雷鸣 DC 14，按顺序处理。",
+                        mentions=[sid],
+                    ),
+                )
+                requests.append(answer["id"])
+            if scenario in ("manual", "followup"):
+                wait_for(lambda _: len(posts()) == (2 if scenario == "followup" else 1))
                 (die,) = pl.api(url)["game"]["encounters"]["rollRequests"]
                 assert die["kind"] == "damage"
                 (saved,) = view()["game"]["rolls"]
-                assert (
+                assert scenario == "followup" or (
                     len(saved["detail"][0]["values"]) == 2
                     and saved["detail"][1]["dice"] == "1d4"
                 )
@@ -311,12 +339,12 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
                 wait_for(lambda active: active and not posts(), 65)
                 requests.append(post(1, "E2"))
                 assert not posts()
-            wait_for(
-                lambda _: (
-                    len(posts())
-                    >= (2 if scenario in ("during", "clarify", "manual") else 1)
-                )
+            count = (
+                3
+                if scenario == "followup"
+                else (2 if scenario in ("during", "clarify", "manual") else 1)
             )
+            wait_for(lambda _: len(posts()) >= count)
             time.sleep(3)
             final = view()["game"]
             hp = {
@@ -380,14 +408,9 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
                     "configured model effort changed"
                 )
             received = [q for items in jobs.values() for q in items]
-            assert received == (
-                requests + [requests[-1]] if scenario == "manual" else requests
-            )
-            assert (
-                len(posts())
-                == len(jobs)
-                == (2 if scenario in ("during", "clarify", "manual") else 1)
-            )
+            continuation = [requests[1]] if scenario in ("manual", "followup") else []
+            assert received == requests + continuation
+            assert len(posts()) == len(jobs) == count
             assert all(
                 r["seat"] == (sid if r["system"] == "dnd" else pc) for r in rolls
             )
@@ -397,7 +420,7 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
                 damage = [r["total"] for r in rolls if r["expression"].lower() == "2d6"]
                 assert len(damage) == 1, damage
                 saves = [("E4", 3, 15, damage[0]), ("E2", -3, 15, damage[0])]
-            elif scenario == "manual":
+            elif scenario in ("manual", "followup"):
                 damage = [r["total"] for r in rolls if r["expression"].lower() == "2d6"]
                 assert len(damage) == 1
                 saves = [("E4", 3, 15, damage[0]), ("E2", 5, 14, 4)]
@@ -415,7 +438,7 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
                     and s["data"].get("decision") == "save"
                     and s["data"].get("dc") == dc
                 ]
-                if scenario == "manual" and pos == "E4":
+                if scenario in ("manual", "followup") and pos == "E4":
                     assert rule["receipt"]["status"] == "waiting"
                 else:
                     assert rule["receipt"]["status"] in ("resolved", "miss")
@@ -435,7 +458,7 @@ def exercise(model, binary, scenario, output, *, expect_low=False):
                 for i in steps
             )
             assert len([i for i in steps if i["op"] == "game.encounter_rule"]) == (
-                2 if scenario in ("batch", "during", "manual") else 1
+                2 if scenario in ("batch", "during", "manual", "followup") else 1
             )
             log("PASS", scenario, model)
     finally:
@@ -448,7 +471,7 @@ if __name__ == "__main__":
     p.add_argument("--codex-bin")
     p.add_argument(
         "--scenario",
-        choices=["single", "batch", "during", "area", "clarify", "manual"],
+        choices=["single", "batch", "during", "area", "clarify", "manual", "followup"],
         required=True,
     )
     p.add_argument("--out", type=Path)

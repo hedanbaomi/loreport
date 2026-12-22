@@ -5,6 +5,8 @@
 ## 当前交接点 · 2026-12-22（战棋选技、主持裁定与逐格移动）
 
 - **[PR #31](https://github.com/hedanbaomi/loreport/pull/31)**　基于 `a93e25a` 的独立分支 `codex/tactical-actions-paths`。正式数据只作只读核对，仓库测试与真实模型验收均用临时站点和合成卡。原工作树的独立改动未带入。
+- **补骰后续接**　连发两项、主持追问、玩家一次补齐两个 DC 后，第一项手投伤害会漏唤醒第二项。现在 `room.py`、`game.py`、`scheduler.py` 只保留本回合已派发的未决动作引用。`server.py` 再验事件和受众，`bridge/client.py` 只将原批截止前有效的场内回答作为历史交给接续任务。不得重放追问或已结算动作。
+- **组合验证**　`e1f3dde` 按下方四组运行全量 1,106 项，1,098 通过、8 项环境跳过。新增用例先复现空任务，修复后 `py -3.11 -B -m unittest discover -s tests -p test_encounter_rulings.py -v` 12 项通过。首次真实模型接续时再次追问 DC，修正历史截止范围后复跑 `tests/kp_ruling_probe.py --scenario followup --model gpt-6.3-astra --codex-bin <低推理启动器> --expect-low`。一次追问得到两个 DC，NPC 依序得到 6 和 13，玩家投 9。伤害依次为 9 和 4，各落账一次，剩余待办为零，玩家回合未变。已补测下一批消息和骰点不进入这次上下文。
 - **复审结果**　补上主持代掷时的优势和额外骰，玩家已结束行动后才补投伤害时恢复一次主持收尾，未结束时仅恢复同批其他未决动作。原始复现为额外 1d4 和优势漏计，以及已结束后补投仍无主持任务。提取器不再把反应单列和换入清单的子标题视为普通动作。使用配置一致的真实 Codex 主持及一次性站点运行下方裁定脚本的 `batch`、`during`、`area`、`clarify`、`manual` 5 项均通过。手投场景中 2d20 取高、卡面加值及 1d4 合计 15，玩家点投 2d6 得 9，减半扣 4，随后第二项独立结算，未推进玩家回合。另一次长卡试验明确固定提供方和合成卡资料后，模型读库并提取 27 项，动作时机逐项一致。
 - **复审验证**　`36f0651` 点位按四组重跑下方全量发现，348、235、263、256 项共 1,102，1,094 通过，8 个环境跳过。复审修复后用 `py -3.11 -B -m unittest discover -s tests -v` 按 `-k` 选 `test_encounter_rulings.`、`test_auto_host.`、`test_encounter_guide.`、`test_battle_catalog.`、`test_encounter_runtime.`、`test_battle_rules.`、`test_scheduler.` 共 137 项全通过。新脚本 `tests/kp_ruling_probe.py` 仅在用户明确授权时传 `--model`，自动化回归不访问真实模型。
 - **审查及实测修复**　首版在主持追问后丢失待办，环级标题会错误恢复换入项，独立「反应」标记未应用。真实 Codex 又复现了默认 DC、手写扣血参数错误以及多目标校验拒绝。现在 `game.py`、`scheduler.py` 按任务截止时的已提交记录保留未完待办，AI 未处理完不能推进。主持用 `game.encounter_rule decision=save` 提交 NPC 豁免依据，`encounter_runtime.py`、`battle_rules.py` 同一事务内处理豁免、一次共享伤害和一次资源费用。复杂控制留存已投结果，玩家选择手动投伤害时等待本人。非本批请求不可执行。

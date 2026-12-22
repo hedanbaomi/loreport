@@ -1135,7 +1135,7 @@ class Commands:
                 if res.get("status") == "manual" and receipt:
                     current = room["game"]["encounters"]["active"]
                     request = scenes._item(current["pending"], res["request"])
-                    request["_event"] = receipt["id"]
+                    request["_rulingRef"] = scheduler.host_reference(receipt, res["request"])
                     host_id = scheduler.combat_host(room, (
                         candidate["id"] for candidate in room["seats"].values()
                         if scheduler.auto_host(room, candidate)

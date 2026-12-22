@@ -81,8 +81,8 @@ def hot_summary(state):
     plans = state.get("encounters", {})
     active_board = plans.get("active", {})
     outstanding = [
-        [r["id"], r["_event"]] for r in active_board.get("pending", [])
-        if r.get("_event") and r.get("_turn") == active_board.get("sequence", active_board.get("turn"))
+        [r["id"], r["_rulingRef"]["id"]] for r in active_board.get("pending", [])
+        if r.get("_rulingRef") and r.get("_turn") == active_board.get("sequence", active_board.get("turn"))
     ]
     character_names = {}
     npc_cards = {}
