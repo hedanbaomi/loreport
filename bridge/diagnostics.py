@@ -240,6 +240,10 @@ _RULES = {
         "额外调整仅适用于 d20 检定和豁免",
     ),
     "roll_attribute": ("找不到对应属性。按当前卡上的实际名称核对 card 和 attribute，勿猜加值。", "属性不存在"),
+    "roll_location": (
+        "手动增减或送审时，请把原骰点编号放在 data.change.roll，移除 data.roll。核对是否已结算，勿重掷或重复扣值。",
+        "数值变更的骰点编号应放在 change.roll",
+    ),
     "roll_duplicate": (
         "已投过先攻或已提交结算。查看原骰点和回执，禁止重投、重复应用或改用手动扣值。",
         "本轮先攻收集已提交过先攻骰，不能重复掷骰",
@@ -593,8 +597,8 @@ def describe(status, code=None, *, op=None, helper=False, writing=False, pairing
         elif status in (400, 403, 422) and op in _FALLBACKS:
             reason = ("请求校验未通过。" if status != 403 else reason) + _FALLBACKS[op]
     if status in (400, 422) and code in ("card_missing", "card_change", "bad_request", "invalid_fields"):
-        if op == "game.change":
-            reason += CARD_DELTA
+        if op in ("game.change", "game.request"):
+            reason += CARD_DELTA.replace("game.change", op)
         elif op == "game.settle":
             reason += ROLL_SETTLEMENT
     if writing and (status >= 500 or status in (408, 429)):

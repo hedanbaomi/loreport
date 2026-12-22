@@ -1128,9 +1128,13 @@ def reserve_ai_settlement(room, seat, work, op, data):
     if op == "game.settle":
         roll_id = data.get("roll")
         resource = data.get("key", "HP")
-    elif op == "game.change":
+    elif op in ("game.change", "game.request"):
         change = data.get("change")
-        if not isinstance(change, dict) or change.get("kind") != "core" or "roll" not in change:
+        if not isinstance(change, dict) or change.get("kind") != "core":
+            return
+        if "roll" in data:
+            raise ValueError("数值变更的骰点编号应放在 change.roll")
+        if "roll" not in change:
             return
         roll_id = _settlement_roll(room.get("game", {}), seat, change["roll"])["id"]
         resource = change.get("key")

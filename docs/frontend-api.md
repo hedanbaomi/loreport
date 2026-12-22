@@ -447,7 +447,7 @@ AI 主持只在有效任务的 `GET /api/bridge/state` 收到有界目录和摘�
 | `card_rename` / `card_delete` | 由 `game.card_rename` / `game.card_delete` 在审核开启时自动生成；`card_rename` 携带 `name`，`card_delete` 无额外必填字段。 |
 | `import` | `{kind,core,archive}`，各最多 200 项，`core` 值为整数，`archive` 同上。数值覆盖同名键，不同的栏目内容用换行合并。文本表单使用 `game.import` 生成此对象。 |
 
-AI 席位通过 `/api/bridge/action` 提交普通骰结算时，`game.settle` 使用 `data.roll`。按特殊规则调整原骰点可用 `game.change` 的 `data.change.roll` 关联 `core` 变更。两条路径按当前任务、原骰点、目标卡和资源名共用一次额度。更换操作 ID 重复提交会返回 400。不同目标可共享同一骰点。已提交的待审和草稿也会占用该次结算，明确拒绝的操作不占用。网关异常后沿用原操作 ID 与参数获取原回执。未关联骰点的独立数值操作仍按操作 ID 去重。
+AI 席位通过 `/api/bridge/action` 提交普通骰结算时，`game.settle` 使用 `data.roll`。按特殊规则调整原骰点可用 `game.change` 或 `game.request` 的 `data.change.roll` 关联 `core` 变更。后两种操作把骰号误填在 `data.roll` 会返回 400。三条路径按当前任务、原骰点、目标卡和资源名共用一次额度。更换操作 ID 重复提交会返回 400。不同目标可共享同一骰点。已提交的待审和草稿也会占用该次结算，明确拒绝的操作不占用。网关异常后沿用原操作 ID 与参数获取原回执。未关联骰点的独立数值操作仍按操作 ID 去重。
 
 [变更实现](../game.py#L566) · [文本拆解](../game.py#L396) · [资料面板模板入口](../web/v3/js/studio-panel.js) · [回执重放](../server.py#L210) · [投影与审批测试](../tests/test_game.py#L40)
 

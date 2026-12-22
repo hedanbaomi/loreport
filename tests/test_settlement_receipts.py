@@ -132,6 +132,7 @@ class ContinuationTests(unittest.TestCase):
             ("game.change", dict(status="applied", after=9876), "角色卡已更新"),
             ("game.settle", dict(status="applied", targetName="隐身人"), "已结算"),
             ("game.settle", dict(pending=True, status="pending"), "尚未生效"),
+            ("game.request", dict(pending=True, status="pending"), "尚未生效"),
             ("game.change", dict(staged=True), "尚未生效"),
             ("game.settle", dict(accepted=True), "未获确认"),
             ("game.change", {}, "未获确认"),
@@ -157,6 +158,26 @@ class ContinuationTests(unittest.TestCase):
                 for sensitive in ("待核对", "隐身人", "9876"):
                     self.assertNotIn(sensitive, result["text"])
                 self.assertNotIn("memory", result)
+
+    def test_request_and_unverified_result_stop_even_with_a_second_refusal(self):
+        for op, answer in (
+            ("game.request", dict(status="pending", pending=True)),
+            ("game.encounter_rule", dict(accepted=True)),
+        ):
+            result = dict(text="全都成功", memory={"campaign": []})
+            result["continue"] = True
+            data = dict(change=dict(kind="core"))
+            client._settlement_feedback(
+                prompt(1)["job"],
+                result,
+                [dict(data=data), dict(data={})],
+                [dict(op=op, ok=True, result=answer), dict(op="game.settle", ok=False)],
+            )
+            self.assertFalse(result["continue"])
+            self.assertIn("未获确认", result["text"])
+            self.assertNotIn("memory", result)
+            if op == "game.request":
+                self.assertIn("审核", result["text"])
 
     def test_partial_failure_cannot_be_overwritten_by_later_success(self):
         result = dict(text="已完成")
@@ -195,6 +216,84 @@ class SettlementHTTP(unittest.TestCase):
         for before, after in zip(cards, g["cards"]):
             self.assertEqual(after["core"]["HP"], before["core"]["HP"] - roll["total"])
         self.assertFalse(g["ended"])
+
+    def _request_and_settle(self, request_first):
+        roll = self.act("game.roll", {"expression": "1d6"}, "die")
+        card = self.site.pc
+        hp = self.site.view()["game"]["cards"][0]["core"]["HP"]
+        delta = dict(
+            kind="core", key="HP", action="delta", value=-roll["total"], roll=roll["id"]
+        )
+        actions = [
+            ("game.request", dict(card=card, change=delta)),
+            ("game.settle", dict(card=card, roll=roll["id"])),
+        ]
+        if not request_first:
+            actions.reverse()
+        result = self.act(*actions[0], "first")
+        self.assertEqual(result, self.act(*actions[0], "first"))
+        with self.assertRaises(client.HTTPFailure) as denied:
+            self.act(*actions[1], "second")
+        self.assertEqual(denied.exception.code, "roll_duplicate")
+        if request_first:
+            self.assertTrue(result["pending"])
+            self.assertEqual(self.site.view()["game"]["cards"][0]["core"]["HP"], hp)
+            self.site.human("game.review", dict(id=result["requestId"], approve=True))
+        game = self.site.view()["game"]
+        self.assertEqual(game["cards"][0]["core"]["HP"], hp - roll["total"])
+        self.assertFalse([r for r in game["requests"] if r["status"] == "pending"])
+        self.assertEqual(len(game["rolls"]), 1)
+
+    def test_wrong_roll_field_cannot_silently_become_an_unrelated_adjustment(self):
+        roll = self.act("game.roll", {"expression": "1d6"}, "die")
+        card = self.site.pc
+        data = dict(card=card, roll=roll["id"])
+        self.act("game.settle", data, "normal")
+        before = self.site.view()["game"]
+        delta = dict(kind="core", key="HP", action="delta", value=-roll["total"])
+        for op in ("game.change", "game.request"):
+            with self.assertRaises(client.HTTPFailure) as denied:
+                self.act(op, dict(data, change=delta), "other-" + op)
+            self.assertIn("change.roll", denied.exception.diagnostic(op)["error"])
+        after = self.site.view()["game"]
+        self.assertEqual(before["cards"], after["cards"])
+        self.assertEqual(before["requests"], after["requests"])
+
+    def test_request_then_settle_before_approval_counts_only_once(self):
+        self._request_and_settle(True)
+
+    def test_settle_then_request_cannot_create_a_second_charge(self):
+        self._request_and_settle(False)
+
+    def test_masked_replay_of_evicted_roll_stops_batch_and_response_generation(self):
+        self.submit([dict(op="game.roll", data=dict(expression="1d6"))] * 2)
+        with patch("game.MAX_ROLLS", 1):
+            with fixtures.lose_first_reply("game.roll") as seen:
+                with self.assertRaises(client.HTTPFailure):
+                    self.sync()
+            other = self.site.human("game.roll", dict(expression="1d8"))
+            action = self.site.server.action
+            with patch.object(self.site.server, "action", wraps=action) as requests:
+                self.sync()
+            self.assertEqual(
+                [
+                    c.args[2]
+                    for c in requests.call_args_list
+                    if c.args[0] == "game.roll"
+                ],
+                [seen[0]["id"]],
+            )
+            self.assertEqual(self.site.view()["game"]["rolls"][0]["id"], other["id"])
+        # The human's intervening public die may wake a new, independent batch.
+        self.assertNotIn(
+            self.job["id"], [j["id"] for j in self.site.server.state()["jobs"]]
+        )
+        (text,) = [
+            e["text"]
+            for e in self.site.view()["events"]
+            if e.get("seat") == self.site.seat and e["channel"] == "ic"
+        ]
+        self.assertIn("无法核实", text)
 
     def test_adjusted_damage_and_full_amount_share_the_roll_reservation(self):
         roll = self.act("game.roll", {"expression": "1d6"}, "roll")

@@ -40,6 +40,7 @@ SCENARIOS = (
     "free_stale",
     "free_change",
     "free_uncertain",
+    "free_masked",
     "library",
 )
 # Test-only entry point for this worker. Forward the exact invocation, stdin,
@@ -496,6 +497,11 @@ def execute(opts):
                 item.update(http=status, result="rejected", board=stats())
                 log("refused", status, item["fields"])
                 raise
+            if scenario == "free_masked" and op == "game.roll" and faults == 1:
+                # HTTP succeeded but the stored roll is no longer disclosable.
+                assert answer.status == 200
+                item.update(http=200, result="accepted_only", board=stats())
+                return handler.send(200, dict(accepted=True))
             result = json.loads(answer.body)
             item.update(
                 result=result.get("status"),
@@ -746,8 +752,11 @@ def check(report):
         assert any(row.get("errorCode") == "library_file" for row in receipts)
         assert final == report["initial"]
         return
-    if s == "free_uncertain":
-        assert [r["http"] for r in tx] == [502, 403] and tx[1]["samePayload"]
+    if s in ("free_uncertain", "free_masked"):
+        end = 403 if s == "free_uncertain" else 200
+        assert [r["http"] for r in tx] == [502, end] and tx[1]["samePayload"]
+        if s == "free_masked":
+            assert tx[1]["result"] == "accepted_only"
         assert len(rp) == len(dice) == 1 and report["faults"] == 1
         assert final == dict(report["initial"], rolls=1)
         assert "无法核实" in report["replies"][0]

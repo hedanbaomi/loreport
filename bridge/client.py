@@ -4137,7 +4137,7 @@ def process_once(
                         if "rolls" in game:
                             game["rolls"] = [roll for roll in game["rolls"] if "eventId" not in roll]
                     if job["step"] == 2 and job.get("channel") == "ic" and any(
-                        r.get("op") in ("game.change", "game.settle") and r.get("httpStatus") in (400, 422)
+                        r.get("op") in ("game.change", "game.request", "game.settle") and r.get("httpStatus") in (400, 422)
                         and not r.get("deliveryNotice") for r in job.get("action_receipts", ())
                     ):
                         # Only references cross the correction boundary. Re-check
@@ -4620,8 +4620,22 @@ def _prepare_hint(data):
 
 
 def _unverified_write(receipts):
-    """A failed replay cannot establish whether the original write committed."""
-    return any(row.get("deliveryNotice") and not row.get("ok") for row in receipts)
+    """Stop if replay failed or the server withheld a required result."""
+    for row in receipts:
+        if row.get("deliveryNotice") and not row.get("ok"):
+            return True
+        if row.get("op") not in (
+            "game.roll", "game.settle", "game.change", "game.request",
+            "game.encounter_act", "game.encounter_rule",
+        ) or not row.get("ok"):
+            continue
+        answer = row.get("result")
+        if not isinstance(answer, dict) or answer.get("accepted") or answer.get("omitted"):
+            return True
+        if (row.get("deliveryNotice") and row.get("op") == "game.roll" and not answer.get("staged")
+                and (not answer.get("id") or type(answer.get("total")) is not int)):
+            return True
+    return False
 
 
 def _settlement_feedback(job, result, intents, receipts):
@@ -4633,7 +4647,7 @@ def _settlement_feedback(job, result, intents, receipts):
         if not isinstance(data, dict):
             continue
         change = data.get("change")
-        if op == "game.change":
+        if op in ("game.change", "game.request"):
             if not isinstance(change, dict) or change.get("kind") != "core":
                 continue
         elif op not in ("game.settle", "game.encounter_act", "game.encounter_rule"):
@@ -4643,7 +4657,7 @@ def _settlement_feedback(job, result, intents, receipts):
         if not row.get("ok"):
             if op == "game.encounter_act":
                 result["continue"] = False
-            states.append("unknown")
+            states.append("refused")
             continue
         if not isinstance(answer, dict) or answer.get("accepted") or answer.get("omitted"):
             states.append("unknown")
@@ -4651,8 +4665,8 @@ def _settlement_feedback(job, result, intents, receipts):
         status = answer.get("status")
         if answer.get("staged") or answer.get("pending") or status == "pending":
             states.append("pending")
-        elif op in ("game.change", "game.settle"):
-            states.append("card" if status == "applied" else "unknown")
+        elif op in ("game.change", "game.settle", "game.request"):
+            states.append("card" if status == "applied" and op != "game.request" else "unknown")
         elif op == "game.encounter_rule" and data.get("decision") != "save":
             states.append("handled" if status in ("resolved", "cancel") else "unknown")
         elif status in ("resolved", "miss", "saved"):
@@ -4662,12 +4676,14 @@ def _settlement_feedback(job, result, intents, receipts):
     if not states:
         return
     failed = any(not row.get("ok") for row in receipts)
-    if not failed and ("pending" in states or "unknown" in states):
+    if "pending" in states or "unknown" in states:
         # Do not ask the model to replace a draft or an unverifiable receipt.
         result["continue"] = False
     if result.get("continue") is True and job["step"] < MAX_STEPS - 1:
         return
-    if failed or "unknown" in states:
+    if "pending" in states and (failed or "unknown" in states):
+        result["text"] = "部分操作待审核，另有操作未获确认。请核对记录，勿重复提交。"
+    elif failed or "unknown" in states:
         result["text"] = "有操作未获确认，请以当前记录为准，先不要重复提交。"
     elif "pending" in states:
         result["text"] = "有操作已提交审核，尚未生效。请勿重复提交。"

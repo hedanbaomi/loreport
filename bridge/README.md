@@ -113,7 +113,7 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 有读写角色卡权限的主持在场内收到 `context.settlementGuide`。战棋动作和豁免按 `encounterGuide` 执行，已自动结算的伤害、治疗与资源不得再扣。独立的普通骰按以下顺序处理。
 
 1. 用 `game.roll` 投一次，设置 `continue:true`。在成功回执中核对 `result.id` 和 `total`。
-2. 全额伤害用 `game.settle`，例如 `{"card":"CARD_ID","roll":"ROLL_ID","key":"HP","direction":"damage"}`。治疗用 `"heal"`。按特殊规则增减数值时改用 `game.change`。例如原骰为 4、伤害翻倍时，提交 `{"card":"CARD_ID","change":{"kind":"core","key":"HP","action":"delta","value":-8,"roll":"ROLL_ID"}}`。同一笔效果只提交其中一种。
+2. 全额伤害用 `game.settle`，例如 `{"card":"CARD_ID","roll":"ROLL_ID","key":"HP","direction":"damage"}`。治疗用 `"heal"`。按特殊规则增减数值时改用 `game.change`。例如原骰为 4、伤害翻倍时，提交 `{"card":"CARD_ID","change":{"kind":"core","key":"HP","action":"delta","value":-8,"roll":"ROLL_ID"}}`。需要主动送审时 `game.request` 使用与 `game.change` 相同的 `change.roll`。三种方式对同一笔效果只提交一种。
 3. 第三步修正卡号或变更格式时，`context.previousRolls` 仅保留本任务首步成功且当前仍可见的普通骰。只有拒绝原因已经消除、目标明确时才重提失败项。目标不确定就停下核实。`pending` 或 `staged` 需要审核，`waiting` 需要真人掷骰，`saved` 只确认豁免。
 4. Codex 与独立 DSH 可在场内以 `continue:true` 提交有操作、无对白的中间回复。最终发言仍须有内容。最后一步才提交结算时，桥接按实际回执给出简短结果，不再额外调用一次模型，不转述私密数值，也不把操作前的猜测写入记忆。
 
@@ -132,7 +132,7 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 |资料库已更新|`library_changed`|刷新目录，使用新版本重新查询。|
 |助手代操作未获准|`helper_scope`|核对所属战役、本人权限和助手获准的操作。|
 
-网关错误、限流和断线都可能导致提交结果不明确。桥接只在授权和任务仍有效时，用原参数、同一操作 ID 重取回执，不能把未确认的指令当成拒绝或成功。恢复后的 `deliveryNotice` 告知曾经中断，请以当前回执为准。若恢复请求也被拒绝，原操作是否生效仍不明确。桥接停止本批后续操作和模型续轮，提示核实记录。辅助 CLI 返回的 `actionId` 供本人核对。仅重试原操作时使用原参数和 `--action-id`，不要重新生成或换号。模型服务或本机 Webhook 故障会注明来源，先检查对应端点。
+网关错误、限流和断线都可能导致提交结果不明确。桥接只在授权和任务仍有效时，用原参数、同一操作 ID 重取回执，不能把未确认的指令当成拒绝或成功。恢复后的 `deliveryNotice` 告知曾经中断，请以当前回执为准。若恢复请求被拒绝，或服务端只返回 `accepted:true` 而无法核对实际结果，桥接停止本批后续操作和模型续轮，提示核实记录。辅助 CLI 返回的 `actionId` 供本人核对。仅重试原操作时使用原参数和 `--action-id`，不要重新生成或换号。模型服务或本机 Webhook 故障会注明来源，先检查对应端点。
 
 ### 主持建立战斗顺序
 

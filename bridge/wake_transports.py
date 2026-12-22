@@ -2254,7 +2254,7 @@ def _silent_action(response):
     return all(
         (row["op"] == "game.roll" and client.valid_reply(row["data"].get("expression")))
         or row["op"] in ("game.settle", "game.encounter_act", "game.encounter_rule")
-        or (row["op"] == "game.change" and isinstance(row["data"].get("change"), dict)
+        or (row["op"] in ("game.change", "game.request") and isinstance(row["data"].get("change"), dict)
             and row["data"]["change"].get("kind") == "core")
         for row in rows
     )
