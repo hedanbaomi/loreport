@@ -21,7 +21,7 @@ _OPTIONS = {
     "onSave": ("half", "negate"),
     "origin": ("class", "spell", "weapon", "item", "other"),
     "advantage": ("normal", "advantage", "disadvantage"),
-    "slot": ("action", "bonus"),
+    "slot": ("action", "bonus", "reaction"),
 }
 _FIELDS = (
     set(_TEXT)
@@ -184,6 +184,8 @@ def normalize_actions(actions, ruleset):
             action["formula"] = formula
         _validate_effects(action, ruleset)
         action.setdefault("slot", "action")
+        if action["slot"] == "reaction":
+            action["manual"] = True
         result.append(action)
     return result
 
@@ -313,7 +315,7 @@ def preflight(action, source, targets):
     if action.get("manual") or check == "manual":
         return "此动作需要主持裁定"
     if "range" not in action or (
-        kind in ("damage", "heal") and "formula" not in action
+        kind in ("damage", "heal") and "formula" not in action and "_fixed" not in action
     ):
         return "缺少范围或骰式"
     if kind in _EFFECT_TYPES and ("effect" not in action or "formula" in action):
@@ -546,7 +548,7 @@ def advance(
     if (
         not targets
         or len({t["id"] for t in targets}) != len(targets)
-        or (len(targets) > 1 and "area" not in action)
+        or (len(targets) > 1 and "area" not in action and not action.get("_gmArea"))
     ):
         raise ValueError("动作目标无效")
     if action["kind"] == "zone":
@@ -617,7 +619,10 @@ def advance(
 
     kind = action["kind"]
     amount = None
-    if affected and kind in ("damage", "heal"):
+    if affected and "_fixed" in action:
+        # Only an authorized GM ruling may supply literal, non-random damage.
+        amount = action["_fixed"]
+    elif affected and kind in ("damage", "heal"):
         formula = action["formula"]
         if kind == "damage" and outcomes and outcomes[0]["critical"]:
             formula = _critical(formula)

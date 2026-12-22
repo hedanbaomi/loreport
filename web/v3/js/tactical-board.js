@@ -126,11 +126,63 @@ export function mountBoard(parent, pick) {
   }
   const observer = new ResizeObserver(() => resize(true));
   observer.observe(port);
+  let drawing = false, stroke, drawnClick = false;
+  function setDrawing(enabled) {
+    drawing = Boolean(enabled);
+    port.classList.toggle("is-drawing", drawing);
+    if (!drawing) stroke = null;
+  }
+  // Invert the diamond projection. Crossing a grid corner counts as one diagonal.
+  function position(e) {
+    const origin = grid.at(0, 0), bounds = plane.getBoundingClientRect();
+    const u = ((e.clientX - bounds.left) / scale - origin.left) / 128;
+    const v = ((e.clientY - bounds.top) / scale - origin.top) / 64;
+    return { x: u + v + .5, y: v - u + .5 };
+  }
+  function drawTo(e) {
+    const end = position(e);
+    const { x, y } = stroke;
+    const dx = end.x - x, dy = end.y - y;
+    // Pointer coordinates may be rounded to device pixels after zooming.
+    const pixels = Math.hypot((dx - dy) * 64, (dx + dy) * 32) * scale;
+    const corner = 1.5 / Math.max(pixels, 1);
+    const sx = Math.sign(dx), sy = Math.sign(dy);
+    let col = Math.floor(x), row = Math.floor(y);
+    const lastCol = Math.floor(end.x), lastRow = Math.floor(end.y);
+    while (stroke && (col !== lastCol || row !== lastRow)) {
+      const tx = col === lastCol ? Infinity : (col + Number(dx > 0) - x) / dx;
+      const ty = row === lastRow ? Infinity : (row + Number(dy > 0) - y) / dy;
+      if (tx <= ty + corner) col += sx;
+      if (ty <= tx + corner) row += sy;
+      const cell = grid.at(col, row);
+      if (!cell) { stroke = null; return; }
+      pick(cell, { drag: true });
+    }
+    if (stroke) Object.assign(stroke, end);
+  }
+  // Keep a fast paint gesture out of the browser's scroll/fling detector.
+  // A fling can consume the next tap on Undo even with pointer capture.
+  port.addEventListener("touchstart", e => {
+    if (drawing && e.cancelable && e.target.closest(".tac-tile")) e.preventDefault();
+  }, { passive: false });
   port.addEventListener("pointerdown", e => {
+    drawnClick = false;
+    if (drawing && e.isPrimary && e.button === 0 && e.target.closest(".tac-tile")) {
+      drawnClick = true;
+      port.setPointerCapture(e.pointerId);
+      stroke = { ...position(e), id: e.pointerId };
+      pick(grid.cells.get(e.target.closest(".tac-tile").dataset.cell), { drag: true });
+      return;
+    }
     if (e.pointerType !== "mouse" || e.button !== 0) return;
     drag = { x: e.clientX, y: e.clientY, left: port.scrollLeft, top: port.scrollTop };
   });
   port.addEventListener("pointermove", e => {
+    if (stroke?.id === e.pointerId) {
+      for (const sample of e.getCoalescedEvents?.() || []) if (stroke) drawTo(sample);
+      if (stroke) drawTo(e);
+      return;
+    }
     if (!drag || !e.buttons) return;
     const dx = drag.x - e.clientX, dy = drag.y - e.clientY;
     if (Math.hypot(dx, dy) < 5 && !drag.moving) return;
@@ -138,9 +190,16 @@ export function mountBoard(parent, pick) {
     drag.moving = true;
     port.scrollTo(drag.left + dx, drag.top + dy);
   });
-  port.addEventListener("pointercancel", () => { drag = null; });
-  port.addEventListener("pointerup", () => { drag = null; });
+  function endDrag(e) {
+    if (stroke?.id === e.pointerId) {
+      if (e.type === "pointerup") drawTo(e);
+      stroke = null;
+    }
+    drag = null;
+  }
+  for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) port.addEventListener(event, endDrag);
   plane.addEventListener("click", e => {
+    if (drawnClick && e.detail) return;
     const item = e.target.closest("[data-cell]");
     if (item) pick(grid.cells.get(item.dataset.cell));
   });
@@ -149,11 +208,51 @@ export function mountBoard(parent, pick) {
     if (cell) readout.textContent = describe(cell);
   });
 
+  const walks = new Map();
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  function stopAllWalks() {
+    for (const node of walks.keys()) stopWalk(node);
+  }
+  reducedMotion.addEventListener?.("change", stopAllWalks);
+  function placement(cell, size) {
+    return {
+      ...point(grid.center({ at: cell.id, size })),
+      zIndex: 11 + cell.x + cell.y + 2 * (size - 1),
+    };
+  }
+  function stopWalk(node) {
+    walks.get(node)?.cancel();
+    walks.delete(node);
+  }
+  function walk(node, old, token) {
+    const motion = token.motion;
+    const reduced = reducedMotion.matches;
+    const same = old && old.size === token.size && old.at === token.at && old.motion?.id === motion?.id;
+    if (same && !reduced && motion) return;
+    stopWalk(node);
+    if (!node.animate || reduced || !old || old.size !== token.size || !motion?.id ||
+        motion.id === old.motion?.id || motion.from !== old.at || !Array.isArray(motion.route) ||
+        motion.route.at(-1) !== token.at || old.at === token.at) return;
+    const move = grid.trace(old, motion.route);
+    if (!move) return;
+    const frames = [grid.cells.get(old.at), ...move.path].map(cell => ({
+      ...placement(cell, token.size),
+      easing: "cubic-bezier(.31,.13,.69,.87)",
+    }));
+    const animation = node.animate(frames, { duration: Math.min(3600, 180 * move.path.length + 110) });
+    walks.set(node, animation);
+    animation.onfinish = () => {
+      if (walks.get(node) === animation) walks.delete(node);
+    };
+  }
+
   function describe(cell) {
     return [cell.id, cell.name, cell.token?.name, ...(cell.marks || [])].filter(Boolean).join(" · ");
   }
   function update(next, view) {
     const first = scene?.id !== next.id;
+    const previous = first ? [] : scene.tokens;
+    if (first) stroke = null;
     scene = next;
     const battle = view.game?.encounters?.active;
     grid = gridFor(scene, battle?.scene === scene.id ? battle.zones : []);
@@ -197,6 +296,7 @@ export function mountBoard(parent, pick) {
       cells.delete(id);
     }
     for (const [id, node] of tokens) if (!scene.tokens.some(t => t.id === id)) {
+      stopWalk(node);
       node.remove();
       tokens.delete(id);
     }
@@ -210,10 +310,10 @@ export function mountBoard(parent, pick) {
       const life = vitals(view.game, t);
       const anchor = grid.cells.get(t.at);
       const size = Math.min(2.15, 1 + 0.46 * (t.size - 1));
-      Object.assign(node.style, point(grid.center(t)), {
+      Object.assign(node.style, placement(anchor, t.size), {
         width: px(68 * size), height: px(122 * size),
-        zIndex: 11 + anchor.x + anchor.y + 2 * (t.size - 1),
       });
+      walk(node, previous.find(old => old.id === t.id), t);
       node.dataset.side = t.side;
       node.dataset.cell = t.at;
       node.dataset.unit = t.id;
@@ -264,5 +364,11 @@ export function mountBoard(parent, pick) {
     plane.append(fx);
     setTimeout(() => fx.remove(), 1500);
   }
-  return { update, preview, play, focus: () => changeZoom("focus"), destroy: () => observer.disconnect() };
+  function destroy() {
+    observer.disconnect();
+    stroke = drag = null;
+    reducedMotion.removeEventListener?.("change", stopAllWalks);
+    stopAllWalks();
+  }
+  return { update, preview, play, setDrawing, focus: () => changeZoom("focus"), destroy };
 }

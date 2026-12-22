@@ -28,7 +28,7 @@ export function actionText(a, unit) {
   const self = a.kind === "check";
   const check = self && a.check === "dnd" ? "D&D 检定" : self && a.check === "none" ? "普通骰" : checks[a.check];
   return [
-    origins[a.origin], a.slot === "bonus" ? "附赠动作" : "动作", kinds[a.kind], check, a.attribute,
+    origins[a.origin], a.slot === "reaction" ? "反应" : a.slot === "bonus" ? "附赠动作" : "动作", kinds[a.kind], check, a.attribute,
     self && a.check === "dnd" && (a.dc || a.dcKey ? "DC " + (a.dc ?? a.dcKey) : "只报点数"),
     a.check === "save" && ("DC " + (a.dc ?? a.dcKey ?? "待定")),
     a.onSave && (a.onSave === "half" ? "成功伤害减半" : "成功免除"),
@@ -36,7 +36,7 @@ export function actionText(a, unit) {
     effectText(a.effect),
     rollText(a),
     a.bonus ? (a.bonus > 0 ? "奖励" : "惩罚") + Math.abs(a.bonus) + " 骰" : "",
-    a.formula, a.range === 0 ? "仅自己" : a.range == null ? "距离待定" : a.range + " " + unit,
+    a.formula, a.range === 0 ? "仅自己" : a.range == null ? (a.kind === "special" ? "" : "距离待定") : a.range + " " + unit,
     a.resource && ("消耗 " + a.resource + " × " + (a.cost ?? "待定")),
   ].filter(Boolean).join(" · ");
 }
@@ -53,10 +53,15 @@ export function rulings(active, scene, act) {
   const name = id => scene?.tokens.find(t => t.id === id)?.name || "未知单位";
   return el("div", { class: "enc-list", "data-testid": "encounter-rulings" },
     el("strong", null, "待裁定 · " + active.pending.length),
-    el("small", null, "请先手动处理数值，再标记完成。撤销会释放本回合占用的动作。"),
+    el("small", null, "请先核对已有骰点与效果，再标记完成。未掷骰时撤销可释放本回合的动作。"),
     active.pending.map(p => {
       const row = el("div", { class: "enc-item" }, el("b", null, name(p.actor) + " → " + (p.to && !p.target ? p.to : name(p.target))),
-        el("span", null, p.name + " · " + p.reason), p.notes && el("small", null, p.notes));
+        el("span", null, p.name + " · " + p.reason),
+        p.rule && el("small", null, actionText(p.rule, scene?.unit || "格")),
+        p.notes && el("small", null, p.notes),
+        p.saves?.map(save => el("small", null,
+          name(save.target) + " · 豁免 " + save.total + (save.success ? " 成功" : " 失败") + "，请勿重投")),
+        p.priorRolls?.map(roll => el("small", null, "已有豁免骰 " + roll.total + "，请核对原记录")));
       const decide = async decision => {
         const buttons = row.querySelectorAll("button");
         if (buttons[0].disabled) return;

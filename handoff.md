@@ -2,7 +2,22 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-22（PR #30 重做名单与大草案修复）
+## 当前交接点 · 2026-12-22（战棋选技、主持裁定与逐格移动）
+
+- **[PR #31](https://github.com/hedanbaomi/loreport/pull/31)**　基于 `a93e25a` 的独立分支 `codex/tactical-actions-paths`。正式数据只作只读核对，仓库测试与真实模型验收均用临时站点和合成卡。原工作树的独立改动未带入。
+- **补骰后续接**　连发两项、主持追问、玩家一次补齐两个 DC 后，第一项手投伤害会漏唤醒第二项。现在 `room.py`、`game.py`、`scheduler.py` 只保留本回合已派发的未决动作引用。`server.py` 再验事件和受众，`bridge/client.py` 只将原批截止前有效的场内回答作为历史交给接续任务。不得重放追问或已结算动作。
+- **组合验证**　`e1f3dde` 按下方四组运行全量 1,106 项，1,098 通过、8 项环境跳过。新增用例先复现空任务，修复后 `py -3.11 -B -m unittest discover -s tests -p test_encounter_rulings.py -v` 12 项通过。首次真实模型接续时再次追问 DC，修正历史截止范围后复跑 `tests/kp_ruling_probe.py --scenario followup --model gpt-6.3-astra --codex-bin <低推理启动器> --expect-low`。一次追问得到两个 DC，NPC 依序得到 6 和 13，玩家投 9。伤害依次为 9 和 4，各落账一次，剩余待办为零，玩家回合未变。已补测下一批消息和骰点不进入这次上下文。
+- **复审结果**　补上主持代掷时的优势和额外骰，玩家已结束行动后才补投伤害时恢复一次主持收尾，未结束时仅恢复同批其他未决动作。原始复现为额外 1d4 和优势漏计，以及已结束后补投仍无主持任务。提取器不再把反应单列和换入清单的子标题视为普通动作。使用配置一致的真实 Codex 主持及一次性站点运行下方裁定脚本的 `batch`、`during`、`area`、`clarify`、`manual` 5 项均通过。手投场景中 2d20 取高、卡面加值及 1d4 合计 15，玩家点投 2d6 得 9，减半扣 4，随后第二项独立结算，未推进玩家回合。另一次长卡试验明确固定提供方和合成卡资料后，模型读库并提取 27 项，动作时机逐项一致。
+- **复审验证**　`36f0651` 点位按四组重跑下方全量发现，348、235、263、256 项共 1,102，1,094 通过，8 个环境跳过。复审修复后用 `py -3.11 -B -m unittest discover -s tests -v` 按 `-k` 选 `test_encounter_rulings.`、`test_auto_host.`、`test_encounter_guide.`、`test_battle_catalog.`、`test_encounter_runtime.`、`test_battle_rules.`、`test_scheduler.` 共 137 项全通过。新脚本 `tests/kp_ruling_probe.py` 仅在用户明确授权时传 `--model`，自动化回归不访问真实模型。
+- **审查及实测修复**　首版在主持追问后丢失待办，环级标题会错误恢复换入项，独立「反应」标记未应用。真实 Codex 又复现了默认 DC、手写扣血参数错误以及多目标校验拒绝。现在 `game.py`、`scheduler.py` 按任务截止时的已提交记录保留未完待办，AI 未处理完不能推进。主持用 `game.encounter_rule decision=save` 提交 NPC 豁免依据，`encounter_runtime.py`、`battle_rules.py` 同一事务内处理豁免、一次共享伤害和一次资源费用。复杂控制留存已投结果，玩家选择手动投伤害时等待本人。非本批请求不可执行。
+- **修复后验证**　`py -3.11 -B -m unittest discover -s tests -v` 按 `-k` 运行裁定、卡面、提示、战场、模板、桥接与 QQ 投影相关 7 个模块，95 通过、3 个外部 QQ 环境跳过。另重跑 Chrome 的 `tactical_catalog_browser`、`encounter_roll_browser`、`encounter_browser`，3 组通过。使用 `tests/kp_ruling_probe.py --model MODEL --codex-bin EXE --expect-low --scenario 场景` 对合成数据调用经授权的真实 Codex。原始日志和模型对话不入库。以下全量统计为首次提交前的基线。
+- **选技**　`battle_catalog.py`、`encounters.py`、`encounter_reviews.py` 和 `web/v3/js/tactical.js` 将已确认动作与本人卡面补充分开。使用原动作序号或本人档案精确名称，原档变化时停用补列。补充项、反应及明确交主持的法术不自动掷骰或扣值。响应窗口、视野、占用、距离、回合仍由服务端核对。手动骰式在「自定义掷骰」中。卡面识别有格式边界，保留原文供查漏。
+- **主持**　`room.py`、`scheduler.py`、`server.py` 和 `bridge/` 仅把真人成功提交的私下请求编号交给本团在线自动主持。旧批次不能处理新请求，取消保留其他输入和已投回执。共享 QQ 和公共记忆不收私有提示。建模优先传动作相关原文及缺失栏目，待裁定提供规则摘要和可见 NPC 棋子到卡号的映射。旧卡缺数据时仍须主持核对，不猜区域、数值或效果。
+- **移动**　`tactical.py`、`scenes.py`、`encounter_runtime.py` 校验自动与手画路线，审批复核原路径和费用。走出蛛网又在末步入网仍需豁免，未绑定棋子也按困难地形计费。仅向移动时和当前都能看到整条路线的真人提供动效。`web/v3/js/tactical-{board,grid}.js` 等负责触控、审批预览和实际轨迹。桌面与移动浏览器均可逐格点选、拖动、撤一步和清空。
+- **回归**　设置 `BYOH_PREVIOUS_SOURCE` 指向隔离的上一版源码，运行 `py -3.11 -B -m unittest discover -s tests -v`，按模块用 `-k` 分为四组。最终各 250、286、236、322 项。与独立发现的 1,094 个测试 ID 逐项匹配，通过 1,086，跳过 8，失败 0。5 项依赖非 Windows 行为或链接权限，3 项依赖外部 QQ 兼容程序。首轮文档示例数量和绕行格已订正，现按顺序实际执行并核对步耗。
+- **浏览器与包**　设置 `PYTHONPATH=.` 与 `CHROMIUM`，依次运行 `py -3.11 -B tests/<名称>.py`。九组全部通过，名称为 `tactical_catalog_browser`、`tactical_grid_browser`、`tactical_path_browser`、`tactical_browser`、`encounter_browser`、`encounter_roll_browser`、`encounter_review_browser`、`auto_host_browser`、`dice_animation_browser`。Chrome 手机模拟，未验真机，桥接以脚本回执实测，未调用真实模型。三种 `tests/pack_colab.py` 清单分别 57、58、59 项，Docker COPY 清单隔离导入、两个下载包 CRC 及 `--help` 通过，未构建容器。改动 Python 的 `ruff check`、7 个 JS 模块的 `node --input-type=module --check` 和 `git diff --check` 通过。
+
+## 上一交接点 · 2026-12-22（PR #30 重做名单与大草案修复）
 
 - **复审补充**　独立复审在 `b6e7f47` 发现重做省略顶层备注时原文丢失。`encounters.py` 现默认继承原稿的 `notes`，仅显式空字符串才会清除。`bridge/encounter_guide.py` 按预算只给本次委托的原主持备注。新增连续三轮复查测试，先复现 `KeyError: notes`，再验证继承、清除及玩家保密。运行 `py -3.11 -B -m unittest discover -s tests -v` 加 `-k` 分别执行重做、复核、反馈、提示、模板、权限、助手、立绘和素材相关的 10 个模块（88 项）与 `test_bridge_https`、`test_agent_setup`、`test_agent_download`（8 项），共 96 项通过、0 跳过。`py -3.11 -B tests/encounter_review_browser.py --out <临时目录>` 2 组通过。下方全量回归为补充备注用例之前的统计。
 

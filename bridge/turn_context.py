@@ -21,6 +21,7 @@ EVENT_FIELDS = (
     "identity",
     "portrayal",
     "combatRoll",
+    "encounterRuling",
     "text",
     "knowers",
     "at",
@@ -106,7 +107,8 @@ def validate_memory(job, context, memory):
     allowed = {
         key
         for key, e in sources.items()
-        if wake._safe_event(e, channel, audience)
+        if not e.get("encounterRuling")
+        and wake._safe_event(e, channel, audience)
         and (audience is None or e.get("channel") == channel)
     }
     if audience is None and (bound := story.scope(snapshot, job)):
@@ -578,7 +580,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     if "events" in snapshot:
         view["events"] = list(reversed(recent))
     compact = {"snapshot": view} if "snapshot" in context else {}
-    if turn["job"].get("combatHost") != "advance":
+    if turn["job"].get("combatHost") != "advance" or turn["job"].get("rulingRequests"):
         compact.update(encounter_guide.build(snapshot, turn["job"]))
     if player:
         if previous := player_cards.previous(context, turn["job"]):

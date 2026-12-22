@@ -9,7 +9,7 @@
 import { api } from "./api.js";
 import { hasPerm, isRoomWritable } from "./contract.js";
 import { clear, el, openModal, toast } from "./dom.js";
-import { choices, sideNames } from "./tactical-grid.js";
+import { choices, proposalPath, sideNames } from "./tactical-grid.js";
 
 const NODE_KIND_LABELS = {
   clue: "线索",
@@ -1270,7 +1270,9 @@ export function createScenesPanel({ roomId, act }) {
             const requester = seatMap.get(p.seat) || "玩家";
             const tokenName = tokenMap.get(p.token) || p.token;
             const dest = Array.isArray(p.path) && p.path.length ? p.path[p.path.length - 1] : null;
-            const destStr = dest ? ` → (${Math.round(dest.x)}, ${Math.round(dest.y)})` : "";
+            const path = proposalPath(scene, p);
+            const destStr = path ? ` ${path} · 消耗 ${p.cost} 格` :
+              dest ? ` → (${Math.round(dest.x)}, ${Math.round(dest.y)})` : "";
             const acceptBtn = admin
               ? el("button", {
                   type: "button",

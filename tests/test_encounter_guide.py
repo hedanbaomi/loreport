@@ -103,3 +103,37 @@ class EncounterGuideTest(unittest.TestCase):
         self.assertNotIn("SECRET", str(result))
         self.assertNotIn("request", result["encounter"])
         self.assertIn("game.encounter_prepare", result["encounterGuide"])
+
+    def test_explicit_template_keeps_card_sources_when_board_and_old_draft_are_large(self):
+        self.job.pop("encounterRequest")
+        self.job.update(hostBatch=[{"text": "按角色准备战棋模版"}], text="开始准备")
+        self.data["drafts"] = [dict(id="old", revision="v1", notes="字" * 9500)]
+        self.data["active"]["actors"][0]["actions"].append({"name": "旧招" * 15000})
+        archive = self.view["game"]["cards"][0]["archive"]
+        archive.update(背景="篇" * 15000, 法术="戏法：冰丝、星弓", 能力="鸣铃：反应。")
+        self.view["game"]["cards"].append(dict(id="pc2", name="友人", core={"HP": 12},
+                                               archive={"特性": "闪耀：附赠动作。"}))
+        result = build(self.view, self.job, budget=12000)
+        self.assertNotIn("SECRET", str(result))
+        self.assertIn("card.query", result["encounterGuide"])
+        self.assertIn("reaction", result["encounterGuide"])
+        self.assertIn("已准备", result["encounterGuide"])
+        source = result["encounter"]
+        self.assertTrue(source["truncated"])
+        self.assertNotIn("active", source)
+        first, second = source["cards"]
+        self.assertEqual(first["archive"]["法术"], archive["法术"])
+        self.assertEqual(first["archive"]["能力"], archive["能力"])
+        self.assertEqual(first["omittedSections"], ["背景"])
+        self.assertEqual(second["archive"]["特性"], "闪耀：附赠动作。")
+
+    def test_only_current_player_gets_own_extra_actions(self):
+        self.job.pop("encounterRequest")
+        actor = self.data["active"]["actors"][0]
+        actor["cardActions"] = [dict(name="防壁", slot="reaction", notes="本人的能力", unrelated="SECRET")]
+        self.assertNotIn("cardActions", str(build(self.view, self.job)))
+        self.me["role"] = "pl"
+        result = build(self.view, self.job)
+        self.assertNotIn("SECRET", str(result))
+        self.assertIn("cardAction", result["encounterGuide"])
+        self.assertEqual(result["encounter"]["active"]["actors"][0]["cardActions"][0]["slot"], "reaction")

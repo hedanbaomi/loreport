@@ -1121,7 +1121,35 @@ class Commands:
             import encounters
 
             allow(s["role"] != "observer")
-            return encounters.apply(con, room, s, op, d, self.emit, job=job)
+            if op == "game.encounter_act" and human(s):
+                # Only a successful declaration may queue a referee. Capture
+                # its own private receipt, never arbitrary chat or dice events.
+                receipt = None
+
+                def capture(text, audience=None):
+                    nonlocal receipt
+                    receipt = self.emit(text, audience)
+                    return receipt
+
+                res = encounters.apply(con, room, s, op, d, capture, job=job)
+                if res.get("status") == "manual" and receipt:
+                    current = room["game"]["encounters"]["active"]
+                    request = scenes._item(current["pending"], res["request"])
+                    request["_rulingRef"] = scheduler.host_reference(receipt, res["request"])
+                    host_id = scheduler.combat_host(room, (
+                        candidate["id"] for candidate in room["seats"].values()
+                        if scheduler.auto_host(room, candidate)
+                        and channel_access(room, candidate, "ic", True)
+                        and visible(room, candidate, receipt)
+                        and _ai_online(con, room["id"], candidate)
+                    ))
+                    if host_id:
+                        scheduler.on_encounter_ruling(room, host_id, receipt, res["request"])
+                return res
+            res = encounters.apply(con, room, s, op, d, self.emit, job=job)
+            if op == "game.encounter_rule" and d["decision"] != "save":
+                scheduler.retire_ruling(room, d["request"].strip(), s["id"])
+            return res
         if op.startswith("game."):
             allow(s["role"] != "observer")
             old = room.get("game", {})
@@ -1176,8 +1204,12 @@ class Commands:
             cue = None
             if op == "game.roll" and "tactical" in d:
                 cue = scenes.prepare_effect(room, s, d["tactical"], can(s, "combat"))
+            prior_save = encounter_runtime.legacy_save(room, job, payload) if op == "game.roll" else None
             res = game.apply(room, s, op, payload, emit_roll if combat_roll else self.emit)
             g = room.get("game", {})
+            if prior_save is not None:
+                roll = g["rolls"][-1]
+                prior_save["priorRolls"] = [dict(attribute=payload["attribute"], total=roll["total"])]
             if op == "game.unit_remove":
                 encounter_runtime.retire(room, d["id"])
                 for board, token in retirement:

@@ -292,7 +292,7 @@ def _shared_game(state, seat, owner_game):
 
 
 def _shared_scenes(state, seat, owner_scenes):
-    projected = scenes.project(state, seat)
+    projected = scenes.project(state, seat, include_motion=False)
     # Relative distances depend on a different origin for each seat. Only
     # expose absolute coordinates of tokens that both seats can actually see.
     for scene in projected["items"]:
@@ -391,7 +391,7 @@ def read(con, grant, state, actor):
             view["game"] = _game_view(projected, sid, scopes)
         if "scenes" in scopes:
             if owner_scenes is None:
-                owner_scenes = scenes.project(state, actor)
+                owner_scenes = scenes.project(state, actor, include_motion=False)
             view["scenes"] = owner_scenes if seat is actor else _shared_scenes(state, seat, owner_scenes)
         if seat is actor and ENCOUNTER_ACTIONS.intersection(actions):
             import encounters

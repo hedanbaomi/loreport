@@ -3,7 +3,7 @@ import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
 import { el, openModal, toast } from "./dom.js";
 import { mountBoard, figure } from "./tactical-board.js";
 import { canUploadArt, openArtLibrary } from "./tactical-assets.js";
-import { personalTheme, sideNames, vitals } from "./tactical-grid.js";
+import { personalTheme, proposalPath, sideNames, vitals } from "./tactical-grid.js";
 import { button, cardControls, designMap, diceControls } from "./tactical-controls.js";
 
 import { waitingControl } from "./encounter-rolls.js";
@@ -97,6 +97,7 @@ function mountBattle(modal, act, id) {
   const board = mountBoard(main, pick);
   const profile = box("profile");
   const modes = box("modes");
+  const manualModes = box("manual-modes");
   const hint = box("hint");
   const options = box("options");
   const result = el("output", { class: "tac-result", "aria-live": "polite" });
@@ -106,37 +107,139 @@ function mountBattle(modal, act, id) {
   const removal = box("removal");
   const skills = box("skills");
   const rulingsBox = box("rulings");
-  const panel = box("panel", profile, skills, modes, hint, options, confirm, result, rulingsBox, record, queue, removal);
+  const panel = box("panel", profile, skills, modes, manualModes, hint, options, confirm, result, rulingsBox, record, queue, removal);
   main.append(panel);
   body.append(roster, main);
   let view, scene, game, system, grid, actor, target, routes, aim, dice;
   let mode = "inspect", digest, turnKey, settleKey, pending = false;
-  let seen, actionIndex;
+  let seen, choice = "", drawing = false, stroke = [], compactSkills;
   const encounter = () => game.encounters?.active;
+  function repertoire() {
+    const active = encounter();
+    if (!actor || active?.scene !== id) return null;
+    return active.actors.find(t => t.token === actor.id);
+  }
   function acting() {
     const active = encounter();
     if (!writable() || !actor || active?.waiting || active?.scene !== id || active.current !== actor.id ||
         game.mode !== "combat" || game.ended) return null;
-    return active.actors.find(t => t.token === actor.id && t.canAct);
+    const row = repertoire();
+    return row?.canAct ? row : null;
+  }
+  function selectedAction(row = repertoire()) {
+    if (!choice || !row) return null;
+    if (choice.startsWith("card:")) return row.cardActions?.find(a => a.name === choice.slice(5));
+    return row.actions[Number(choice)];
+  }
+  function reasonFor(row, a) {
+    if (a.slot === "reaction" && !game.reaction) return "等待响应";
+    const slot = game.reaction ? "reaction" : (a.slot || "action");
+    if (row.used?.includes(slot)) return "已用";
+    if (!acting()) return "仅查看";
+    return "";
+  }
+  function chooseAction(key) {
+    if (pending) return;
+    choice = key;
+    setMode(key ? "skill" : "inspect");
   }
   function renderSkills() {
-    const available = acting();
+    const row = repertoire();
+    const approved = row?.actions || [], extra = row?.cardActions || [];
+    compactSkills = Boolean(approved.length || extra.length);
+    panel.classList.toggle("has-actions", compactSkills);
+    const showSource = skills.querySelector("details")?.open && skills.dataset.actor === actor?.id;
     skills.replaceChildren();
-    if (!available?.actions.length) return;
+    skills.dataset.actor = actor?.id || "";
+    if (!compactSkills) return;
     const picker = el("select", { "aria-label": "角色动作", "data-testid": "encounter-action" },
-      el("option", { value: "" }, "选择角色动作…"),
-      available.actions.map((a, index) => {
-        const used = available.used?.includes(a.slot || "action");
-        return el("option", { value: index, disabled: used },
-          a.name + (used ? " · 已用" : game.reaction || manualOnly(a) ? " · 交主持" : ""));
-      }));
-    picker.value = mode === "skill" ? String(actionIndex) : "";
-    picker.addEventListener("change", () => {
-      actionIndex = Number(picker.value);
-      setMode(picker.value ? "skill" : "inspect");
-    });
-    skills.append(picker);
+      el("option", { value: "" }, "全部 " + (approved.length + extra.length) + " 项 · 选择法术、攻击或特性"));
+    const groups = new Map();
+    const quick = box("quick-actions");
+    const append = (a, key, group, shortcut) => {
+      const unavailable = reasonFor(row, a);
+      const manual = game.reaction || manualOnly(a);
+      const suffix = unavailable || (manual ? "交主持" : "");
+      if (!groups.has(group)) groups.set(group, el("optgroup", { label: group }));
+      groups.get(group).append(el("option", { value: key, disabled: unavailable === "已用" },
+        a.name + (suffix ? " · " + suffix : "")));
+      if (shortcut && quick.childElementCount < 4) {
+        const btn = button(a.name, () => chooseAction(key), {
+          disabled: unavailable === "已用", title: a.name + (suffix ? " · " + suffix : " · 按模板结算"),
+          "data-skill": key,
+        });
+        quick.append(btn);
+      }
+    };
+    approved.forEach((a, i) => append(a, String(i), "已确认的模板动作", true));
+    const labels = { bonus: "附赠动作", reaction: "反应" };
+    extra.forEach(a => append(a, "card:" + a.name,
+      labels[a.slot] || (a.origin === "spell" ? "卡面法术" : a.origin === "weapon" ? "武器" : "职业与种族特性"),
+      approved.length === 0 && a.slot !== "reaction"));
+    for (const g of groups.values()) picker.append(g);
+    picker.value = mode === "skill" ? choice : "";
+    picker.addEventListener("change", () => chooseAction(picker.value));
+    skills.append(el("div", { class: "tac-action-title" },
+      el("strong", null, "法术与能力"), el("span", null,
+        [approved.length && "模板 " + approved.length, extra.length && "卡面补充 " + extra.length].filter(Boolean).join(" · "))),
+      picker, quick);
+    if (extra.length) skills.append(el("small", null, "卡面补充交主持裁定，反应需等待响应窗口。"));
+    const source = vitals(game, actor).card;
+    if (source?.seat === view.me.id && !source.npc) {
+      const fields = Object.entries(source.archive || {}).filter(([key]) =>
+        /法术|咒语|戏法|能力|特性|专长|动作|反应|技能|武器|攻击|战技|spell|cantrip|feature|abilit|action|weapon|skill/i.test(key) && key !== "战棋动作");
+      if (fields.length) skills.append(el("details", { class: "tac-source", open: showSource },
+        el("summary", null, "查阅原卡法术与能力"),
+        fields.map(([key, text]) => el("div", null, el("b", null, key), el("p", null, text)))));
+    }
   }
+
+  const autoPath = button("自动寻路", () => startPath(false), { "data-testid": "route-auto" });
+  const drawPath = button("手画路线", () => startPath(true), { "data-testid": "route-draw" });
+  const undoStep = button("撤一步", () => updateStroke(stroke.slice(0, -1)), { "data-testid": "route-undo" });
+  const clearPath = button("清空", () => updateStroke([]), { "data-testid": "route-clear" });
+  const movement = box("route-controls", autoPath, drawPath, undoStep, clearPath);
+  const pathReadout = el("div", { class: "tac-route-readout", "data-testid": "route-readout" });
+  function startPath(hand) {
+    if (pending || mode !== "move" || !actor) return;
+    drawing = hand;
+    board.setDrawing(hand);
+    stroke = [];
+    result.textContent = "";
+    target = null;
+    if (hand) updateStroke([]);
+    else { routes = grid.routes(actor); refresh(); }
+  }
+  function updateStroke(steps) {
+    if (!drawing || !actor) return;
+    const route = grid.trace(actor, steps);
+    if (!route) {
+      result.textContent = steps.length > 100 ? "一次最多走 100 步。" : "请点相邻的可通行格，不能穿过墙角或其他棋子。";
+      return;
+    }
+    result.textContent = "";
+    stroke = steps;
+    target = route.path.at(-1) || null;
+    const end = target || grid.cells.get(actor.at);
+    routes = new Map();
+    if (steps.length < 100) {
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+        const step = grid.at(end.x + i, end.y + j);
+        if (!step || step === end) continue;
+        const next = grid.trace(actor, [...steps, step.id]);
+        if (next) routes.set(step, next);
+      }
+    }
+    if (target) routes.set(target, route);
+    refresh();
+  }
+  function extendStroke(cell) {
+    if (cell.id === (stroke.at(-1) || actor.at)) return;
+    const previous = stroke.at(-2) || actor.at;
+    updateStroke(stroke.length && previous === cell.id ? stroke.slice(0, -1) : [...stroke, cell.id]);
+  }
+
+
   const writable = () => isRoomWritable(view) && view.me.role !== "observer";
   const manager = () => writable() && hasPerm(view, "map");
   const label = key => actions[key][system === "coc" ? 1 : 0];
@@ -165,6 +268,10 @@ function mountBattle(modal, act, id) {
 
   function pick(cell) {
     if (!cell || pending) return;
+    if (mode === "move" && drawing) {
+      extendStroke(cell);
+      return;
+    }
     if (mode === "inspect" && cell.token) {
       select(cell.token);
       return;
@@ -182,13 +289,18 @@ function mountBattle(modal, act, id) {
 
   function setMode(next) {
     mode = next;
+    panel.dataset.actionMode = next;
+    board.setDrawing(false);
+    drawing = false;
+    stroke = [];
     target = null;
     result.textContent = "";
     routes = mode === "move" ? grid.routes(actor) : null;
-    if (mode === "skill" && acting()?.actions[actionIndex]?.range === 0) target = grid.cells.get(actor.at);
-    if (mode !== "skill" && skills.firstChild) skills.firstChild.value = "";
+    if (mode === "skill" && selectedAction()?.range === 0) target = grid.cells.get(actor.at);
+    if (mode !== "skill") choice = "";
     dice = mode !== "move" && mode !== "inspect" && mode !== "skill" ? diceControls(system, mode, refresh) : null;
-    options.replaceChildren(...(dice ? [dice.el] : []));
+    options.replaceChildren(...(mode === "move" ? [movement, pathReadout] : dice ? [dice.el] : []));
+    panel.scrollTop = 0;
     refresh();
   }
 
@@ -223,8 +335,14 @@ function mountBattle(modal, act, id) {
       removal.append(retire);
     }
     renderSkills();
-    modes.replaceChildren(...Object.keys(actions).map(key =>
-      button(label(key), () => setMode(key), { "data-mode": key, disabled: !actor && key !== "inspect" })));
+    const modeButton = key => button(label(key), () => !pending && setMode(key),
+      { "data-mode": key, disabled: !actor && key !== "inspect" });
+    modes.replaceChildren(modeButton("inspect"), modeButton("move"));
+    manualModes.replaceChildren();
+    if (compactSkills) modes.append(button("自定义掷骰", () => !pending && setMode(dice ? "inspect" : "ranged"),
+      { "data-mode": "custom" }));
+    const free = Object.keys(actions).filter(key => !["inspect", "move"].includes(key));
+    (compactSkills ? manualModes : modes).append(...free.map(modeButton));
     for (const node of roster.children) node.setAttribute("aria-pressed", String(node.dataset.id === actor?.id));
     refresh();
   }
@@ -232,11 +350,20 @@ function mountBattle(modal, act, id) {
   function refresh() {
     if (!grid) return;
     removal.hidden = mode !== "inspect" || !removal.childElementCount;
-    for (const btn of modes.children) btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
+    panel.classList.toggle("is-drawing", drawing);
+    manualModes.hidden = !compactSkills || !dice;
+    for (const btn of [...modes.children, ...manualModes.children]) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode || btn.dataset.mode === "custom" && !!dice));
+    }
+    const picker = skills.querySelector("select");
+    if (picker) picker.value = choice;
+    for (const btn of skills.querySelectorAll("[data-skill]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.skill === choice));
+    }
     const dest = target?.token;
     const info = dest && vitals(game, dest);
     aim = dice || mode === "skill" ? grid.aim(actor, target, dice?.radius(),
-      mode === "skill" ? acting()?.actions[actionIndex]?.area : null) : null;
+      mode === "skill" ? selectedAction()?.area : null) : null;
     board.preview(actor, target, routes, aim);
     const lines = [];
     let valid = false;
@@ -246,39 +373,57 @@ function mountBattle(modal, act, id) {
       if (!target) lines.push("每格 " + scene.scale + " " + scene.unit + (scene.tactical.diagonal ? " · 可斜行" : " · 仅直行"));
     } else if (mode === "move") {
       const route = routes.get(target);
-      valid = canMove() && !!route && route.path.length <= 100;
+      autoPath.setAttribute("aria-pressed", String(!drawing));
+      drawPath.setAttribute("aria-pressed", String(drawing));
+      undoStep.hidden = clearPath.hidden = !drawing;
+      undoStep.disabled = clearPath.disabled = !stroke.length;
+      pathReadout.textContent = route ? [actor.at, ...route.path.map(c => c.id)].join(" → ") : "";
+      if (drawing) pathReadout.scrollLeft = pathReadout.scrollWidth;
+      valid = canMove() && !!route?.path.length && route.path.length <= 100 && target.id !== actor.at;
       if (!canMove()) lines.push("当前仅可预览路径。");
       if (route) {
         const danger = route.path.some(p => grid.square(p, actor.size).some(c => c.kind === "hazard"));
-        lines.push(cell, "消耗 " + route.cost + " 格 · " + +(route.cost * scene.scale).toFixed(3) + " " + scene.unit);
+        lines.push(cell, route.path.length + " 步 · 消耗 " + route.cost + " 格 · " + +(route.cost * scene.scale).toFixed(3) + " " + scene.unit);
         if (route.path.length > 100) lines.push("路径超过 100 步，请分段移动。");
         if (danger) lines.push("途经危险地形，请主持裁定。");
-      } else lines.push(target ? cell + " · 无法到达" : "点选蓝色可达格，预览移动路径。");
+      } else if (target) lines.push(cell + " · 无法到达");
+      if (drawing) lines.push("点击相邻格或按住拖动，沿上一格退回。");
+      else if (!target) lines.push("点选蓝色可达格，预览移动路径。");
       confirm.textContent = !manager() && view.settings?.map_move_approval ? "申请移动" : "确认移动";
     } else if (mode === "skill") {
-      const available = acting();
-      const a = available?.actions[actionIndex];
+      const available = repertoire();
+      const a = selectedAction(available);
       if (a) {
+        const blocked = reasonFor(available, a);
+        const point = !a.area && (a.manual || a.check === "manual") && a.range !== 0;
         const checkCover = !a.area && aim?.cover && !controlled(dest, ["cover"]) &&
           (a.kind === "damage" || a.check === "dnd" || (a.check === "save" && /敏捷|dex/i.test(a.attribute)));
         lines.push(actionText(a, scene.unit));
+        const core = { ...available.localCore, ...vitals(game, actor).card?.core };
+        if (a.check === "dnd" && a.attribute && Number.isFinite(core?.[a.attribute])) {
+          const value = core[a.attribute];
+          lines.push(a.attribute + (value >= 0 ? " +" : " ") + value);
+        }
         if (a.notes) lines.push(a.notes);
-        if (a.area ? target : dest) {
+        if (blocked) lines.push(blocked === "等待响应" ? "等待主持开启你的响应窗口。" :
+          blocked === "已用" ? "当前动作已用。" : "当前仅可预览。");
+        if (a.area || point ? target : dest) {
           const distance = +(aim.length * scene.scale).toFixed(3);
           if (a.area) lines.push("范围内可见目标 · " + (aim.affected.map(t => t.name).join("、") || "无"));
-          lines.push((a.area ? target.id : dest.name) + " · " + distance + " " + scene.unit);
+          lines.push((a.area || !dest ? target.id : dest.name) + " · " + distance + " " + scene.unit);
           if (a.range != null && distance > a.range) lines.push("超出动作距离");
-          else if (aim.blocked || (a.area && ["fog", "void", "wall", "cover"].includes(target.kind))) lines.push("射线被阻挡");
+          else if (aim.blocked || ((a.area || !dest) && ["fog", "void", "wall", "cover"].includes(target.kind))) lines.push("射线被阻挡");
           else if (dest && !a.area && a.effect?.maxSize && dest.size > a.effect.maxSize) lines.push("目标体型超过上限");
           else if (a.area && a.kind === "damage" && !aim.affected.length) lines.push("请选择至少包含一个目标的区域。");
           else {
             if (checkCover) lines.push("途经掩体 · 交主持核对修正");
-            valid = !available.used?.includes(game.reaction ? "reaction" : (a.slot || "action"));
+            valid = !blocked;
           }
         } else if (a.area) lines.push(a.area.shape === "square" ? "点选方形区域的左上格。" : "点选区域中心格。");
+        else if (point) lines.push("点选棋子或落点，豁免与效果交主持裁定。");
         else lines.push("点选棋子或上方头像作为目标。");
-        confirm.textContent = (game.reaction || manualOnly(a) || checkCover
-          ? "交主持裁定" : "使用") + " · " + a.name;
+        confirm.textContent = (blocked || (game.reaction || manualOnly(a) || checkCover
+          ? "交主持裁定" : "使用")) + " · " + a.name;
       } else lines.push("当前无法使用此动作。");
     } else {
       const privateOnly = scene.visibility !== "all" || scene.fog ||
@@ -317,17 +462,19 @@ function mountBattle(modal, act, id) {
   async function perform() {
     if (pending || confirm.disabled || !target) return;
     if (mode === "move") {
-      const reply = await submit("scene.move", { scene: id, id: actor.id, to: target.id });
-      if (!reply) return;
+      const path = drawing ? { route: stroke.slice() } : { to: target.id };
+      const reply = await submit("scene.move", { scene: id, id: actor.id, from: actor.at, ...path });
+      if (!reply || !card.isConnected) return;
       setMode("inspect");
       result.textContent = (reply.pending ? "已申请移动至 " : "已移动至 ") + reply.to + " · " + reply.cost + " 格";
     } else if (mode === "skill") {
       const active = encounter();
-      const skill = acting()?.actions[actionIndex];
-      if (!skill || (!skill.area && !target.token)) return;
+      const skill = selectedAction(acting());
+      if (!skill) return;
+      const which = choice.startsWith("card:") ? { cardAction: skill.name } : { action: Number(choice) };
+      const token = !skill.area && target.token ? { target: target.token.id } : {};
       const reply = await submit("game.encounter_act", {
-        id: active.id, scene: id, actor: actor.id, ...(skill.area ? {} : { target: target.token.id }), to: target.id,
-        action: actionIndex, turn: active.turn,
+        id: active.id, scene: id, actor: actor.id, ...which, ...token, to: target.id, turn: active.turn,
       });
       if (!reply || !card.isConnected) return;
       setMode("inspect");
@@ -388,8 +535,8 @@ function mountBattle(modal, act, id) {
     game = view.game;
     system = normalizeRuleset(view);
     const key = JSON.stringify([map, personalTheme(view, map), system, game.initiative, game.current,
-      game.cards.map(({ id, name, avatar, core, resources, statuses, hp, hpMax, condition }) =>
-        [id, name, avatar, core, resources, statuses, hp, hpMax, condition]),
+      game.cards.map(({ id, name, avatar, core, resources, statuses, hp, hpMax, condition, archiveVersion }) =>
+        [id, name, avatar, core, resources, statuses, hp, hpMax, condition, archiveVersion]),
       view.seats.map(s => [s.id, s.avatar, s.name]), game.mode, game.round,
       game.ended, game.reaction, game.encounters?.active, view.me.permissions, view.me.role, view.settings?.map_move_approval, writable()]);
     if (key === digest) return;
@@ -408,12 +555,19 @@ function mountBattle(modal, act, id) {
     const priorTarget = target?.token?.id;
     target = target && grid.cells.get(target.id);
     // Never retarget a single-target check to a different occupant after a live update.
-    if ((dice || mode === "skill") && mode !== "area" && !(mode === "skill" && acting()?.actions[actionIndex]?.area) && priorTarget && target?.token?.id !== priorTarget) {
+    if ((dice || mode === "skill") && mode !== "area" && !(mode === "skill" && selectedAction()?.area) && target?.token?.id !== priorTarget) {
       target = null;
       result.textContent = "目标位置已变，请重新选择。";
     }
     if (changed || before?.id !== actor?.id || before?.at !== actor?.at) setMode("inspect");
-    else if (mode === "move") routes = grid.routes(actor);
+    else if (mode === "move" && drawing) {
+      if (grid.trace(actor, stroke)) updateStroke(stroke);
+      else {
+        updateStroke([]);
+        result.textContent = "可通行路线已变化，请重画。";
+      }
+    } else if (mode === "move") routes = grid.routes(actor);
+    else if (mode === "skill" && !selectedAction()) setMode("inspect");
     const order = new Map(game.initiative.map((u, i) => [u.id, i]));
     const sorted = [...scene.tokens].sort((a, b) => (order.get(a.initiative) ?? Infinity) - (order.get(b.initiative) ?? Infinity));
     roster.replaceChildren(...sorted.map(t => {
@@ -431,9 +585,10 @@ function mountBattle(modal, act, id) {
     const effects = encounter()?.scene === id && activeEffects(encounter(), scene, !encounter().waiting && manager() && hasPerm(view, "cards") && hasPerm(view, "combat"), submit);
     rulingsBox.replaceChildren(...[decisions, effects].filter(Boolean));
     queue.replaceChildren(...scene.proposals.map(p => {
-      const end = grid.fromXY(p.path.at(-1));
       const decide = decision => submit("scene.approve", { scene: id, id: p.id, decision });
-      return box("proposal", el("span", null, (find(p.token)?.name || "棋子") + " → " + end?.id + " · " + p.cost + " 格"),
+      return box("proposal", box("proposal-path",
+        el("span", null, (find(p.token)?.name || "棋子") + " · 消耗 " + p.cost + " 格"),
+        el("small", null, proposalPath(scene, p))),
         manager() ? [button("批准", () => decide("accept")), button("拒绝", () => decide("reject"))] : "待审批");
     }));
     renderActor();

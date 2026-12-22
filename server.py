@@ -490,6 +490,24 @@ class App:
 
     @staticmethod
     def _host_input(item, ref, job):
+        if request := ref.get("encounterRuling"):
+            # refs are server-owned. The caller already checked room, ACL,
+            # version and live visibility. Never put a private event (or its
+            # audience, text, attachments, etc.) into an IC model input.
+            acl = item.get("acl") or {}
+            if (not job.get("combatHost") or ref.get("channel") != "system"
+                    or item.get("channel") != "system" or item.get("kind") != "human"
+                    or item.get("seat") != ref.get("seat") or acl.get("permission") != "combat"
+                    or item.get("seat") not in acl.get("direct", ())
+                    or job.get("seat") not in (item.get("audience") or ())):
+                return False
+            cue = {k: item[k] for k in ("id", "version", "seat", "at", "kind", "hidden")}
+            if type(ref.get("through")) is int and ref["through"] > item["id"]:
+                cue["through"] = ref["through"]
+            item.clear()
+            item.update(cue, channel="ic", name="系统", identity="系统", portrayal="system",
+                        text="战棋行动等待主持裁定，请核对本次待裁定项。", encounterRuling=request)
+            return True
         # The bridge replies in IC. Revalidate the real event before mapping
         # a public dice result to IC, keeping its original ID and version.
         if (item.get("kind") != "human" or item.get("seat") != ref.get("seat")
@@ -546,7 +564,8 @@ class App:
                                 or not rooms.visible(state, seat, item) or not self._host_input(item, ref, job)):
                             break
                         prior.append({k: item[k] for k in (
-                            "id", "seat", "name", "identity", "portrayal", "channel", "kind", "text", "combatRoll"
+                            "id", "seat", "name", "identity", "portrayal", "channel", "kind", "text",
+                            "combatRoll", "encounterRuling"
                         ) if k in item})
                     if len(prior) != len(job["hostBatch"]):
                         continue
@@ -911,6 +930,7 @@ class App:
                                 "本次战棋操作待处理，请先提交收尾回复")
                     scheduler.allow_after_wait(state, state["scheduler"]["jobs"][job_id], op)
                     scheduler.check_intent(state, seat, op, data)
+                    scheduler.check_ruling_scope(state["scheduler"]["jobs"][job_id], op, data)
                     if seat.get("draft"):
                         result = scheduler.stage(state, seat, job_id, op, data)
                     elif op == "game.end_turn":
@@ -918,7 +938,7 @@ class App:
                     else:
                         scheduler.preserve_job(state, seat, job_id, op)
                         result = cmd.run(op, data, job=job_id)
-                        if op in ("game.encounter_act", "scene.move", "game.next", "game.focus", "scene.approve"):
+                        if op in ("game.encounter_act", "game.encounter_rule", "scene.move", "game.next", "game.focus", "scene.approve"):
                             paused = scheduler.pause_encounter(state, op, result)
                             if paused and (work := state["scheduler"]["jobs"].get(job_id)):
                                 work["encounterPause"] = paused

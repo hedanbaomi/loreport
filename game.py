@@ -79,6 +79,11 @@ def hot_summary(state):
                 "card": card_id,
             }
     plans = state.get("encounters", {})
+    active_board = plans.get("active", {})
+    outstanding = [
+        [r["id"], r["_rulingRef"]["id"]] for r in active_board.get("pending", [])
+        if r.get("_rulingRef") and r.get("_turn") == active_board.get("sequence", active_board.get("turn"))
+    ]
     character_names = {}
     npc_cards = {}
     for cid, card in cards.items():
@@ -100,6 +105,7 @@ def hot_summary(state):
         "collecting": state.get("collecting"),
         "currentUnit": current_unit,
         **({"encounterWaiting": True} if plans.get("starting") or plans.get("active", {}).get("rolling") else {}),
+        **({"encounterRulings": outstanding} if outstanding else {}),
         "proxySpeaker": proxy_speaker,
         "characterNames": character_names,
         "npcCards": npc_cards,

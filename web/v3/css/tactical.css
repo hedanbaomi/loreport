@@ -126,6 +126,9 @@
   user-select: none;
 }
 .tac-port:active { cursor: grabbing; }
+/* Keep the piece's artwork from catching the first pointer event over its tile. */
+.tac-port.is-drawing .tac-unit { pointer-events: none; }
+.tac-port.is-drawing .tac-tile { touch-action: none; cursor: crosshair; }
 .tac-sizer { position: relative; overflow: clip; }
 .tac-plane { position: absolute; transform-origin: 0 0; isolation: isolate; }
 .tac-field::before, .tac-plane::before {
@@ -228,7 +231,7 @@
   background: transparent;
   border: 0;
   overflow: visible;
-  transition: left .32s ease-out, top .32s ease-out;
+  transition: none;
 }
 .tac-unit::before {
   content: "";
@@ -368,6 +371,36 @@
 .tac-modes { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; }
 .tac-modes button { padding: 7px 0; font-size: 13px; }
 .tac-modes button:first-child { grid-column: span 2; }
+.tac-skills:not(:empty) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.tac-source { font-size: 13px; line-height: 1.55; }
+.tac-source summary { color: var(--mint); cursor: pointer; }
+.tac-source > div { margin-top: 8px; }
+.tac-source p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #c6dcd5; }
+.tac-panel[data-action-mode=skill] .tac-source { display: none; }
+.tac-action-title { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
+.tac-action-title span, .tac-skills small { font-size: 12px; color: #b1c8c3; line-height: 1.4; }
+.tac-quick-actions:not(:empty) { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.tac-quick-actions button { padding: 5px 6px; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+.tac-quick-actions button:only-child { grid-column: 1 / -1; }
+.has-actions .tac-profile { min-height: 110px; }
+.has-actions .tac-modes { grid-template-columns: 1fr 1fr 1.45fr; }
+.has-actions .tac-modes button:first-child { grid-column: auto; }
+.has-actions .tac-modes [data-mode=custom]:not([aria-pressed=true]) { background: transparent; color: #bcd1cc; }
+.tac-manual-modes:not([hidden]) { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 4px; }
+.tac-manual-modes button, .tac-route-controls button { font-size: 13px; padding: 6px 2px; }
+.tac-route-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.tac-route-controls:has(button:nth-child(3):not([hidden])) { grid-template-columns: 1.4fr 1.4fr 1fr .8fr; }
+.tac-route-readout:not(:empty) {
+  margin-top: 7px;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 6.4em;
+  overflow: auto;
+  color: var(--mint);
+}
+.tac-panel:is([data-action-mode=move], :has(.tac-dice)) .tac-skills,
+.tac-panel[data-action-mode=skill] .tac-skills small { display: none; }
+.tac-panel .tac-confirm { position: sticky; bottom: 0; z-index: 2; }
 .tac-removal { border-top: 1px solid var(--edge); padding-top: 10px; }
 .tac-removal button { color: var(--red); padding: 7px 12px; font-size: 13px; }
 .tac-hint { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 13px; overflow-wrap: anywhere; line-height: 1.48; color: #bcd1cc; }
@@ -404,6 +437,8 @@
 .tac-settle summary { cursor: pointer; font-size: 13px; color: var(--gold); overflow-wrap: anywhere; }
 .tac-proposal { display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 5px 0; border-top: 1px solid var(--edge); }
 .tac-proposal button { flex-shrink: 0; }
+.tac-proposal-path { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
+.tac-proposal-path small { color: var(--mint); line-height: 1.5; max-height: 6em; overflow: auto; }
 .tac-proposal span { overflow-wrap: anywhere; }
 @media (max-width: 760px), (max-height: 560px), (max-width: 960px) and (orientation: portrait) {
   .modal-card.tac-modal { height: 100dvh; width: 100vw; max-width: none; border: 0; border-radius: 0; }
@@ -441,6 +476,21 @@
   .tac-modes { grid-template-columns: repeat(7,minmax(0,1fr)); }
   .tac-modes button:first-child { grid-column: auto; }
   .tac-modes button { min-height: 38px; font-size: 12px; }
+  .has-actions .tac-profile { min-height: 53px; }
+  .tac-panel:not([data-action-mode=inspect]) .tac-profile,
+  .tac-panel[data-action-mode=skill] .tac-quick-actions,
+  .tac-panel[data-action-mode=skill] .tac-action-title { display: none; }
+  .tac-quick-actions button { min-height: 36px; }
+  /* Reserve a stable map viewport while the finger crosses tiles. */
+  .tac-panel.is-drawing .tac-hint { height: 3.2em; overflow: auto; }
+  .tac-panel.is-drawing .tac-route-readout {
+    margin-top: 7px;
+    height: 1.6em;
+    font-size: 12px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .tac-route-readout:not(:empty) { max-height: 3.2em; }
   .tac-hint { font-size: 12px; }
   .tac-dice { grid-template-columns: 1fr 1fr; align-items: end; }
   .tac-dice .tac-inputs:first-child { grid-column: 1 / -1; }

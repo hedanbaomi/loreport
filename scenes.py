@@ -638,13 +638,15 @@ def prepare_effect(room, seat, spec, combat_admin):
     return scene, effect
 
 
-def _battle_path(room, seat, scene, token, units, dest):
+def _battle_path(room, seat, scene, token, units, dest, *, steps=None, origin=None):
     if not _manager(seat) and not _acting(room, seat, scene, token, units):
         raise PermissionError("请在当前战棋地图上移动本回合的棋子")
     eligible = [t for t in scene["tokens"] if _token_visible(t, seat, units)]
     visible = _cell_visibility(scene, seat, eligible)
     if not _own(token, seat) and not visible(tactical.point(scene, token)):
         raise PermissionError("不能移动该棋子")
+    if origin is not None and origin != tactical.point(scene, token):
+        raise ValueError("棋子位置已变化，请重新选择路径")
     blockers = set()
     for other in eligible:
         pos = tactical.point(scene, other)
@@ -652,14 +654,44 @@ def _battle_path(room, seat, scene, token, units, dest):
             blockers.update(tactical.squares(pos, other["size"]))
     import encounter_runtime
 
-    return encounter_runtime.route(room, scene, token, dest, visible, blockers)
+    return encounter_runtime.route(room, scene, token, dest, visible, blockers, steps=steps)
 
 
-def _turn_stamp(room, token):
+def _visible_motion(motion, size, visible):
+    return all(
+        visible(cell)
+        for label in (motion["from"], *motion["route"])
+        for cell in tactical.squares(tactical.parse(label), size)
+    )
+
+
+def _record_motion(room, scene, token, path, units):
+    # Freeze the audience before this movement can reveal terrain or change sight.
+    motion = {
+        "id": _id(), "from": token["at"],
+        "route": [tactical.label(tactical.point(scene, step)) for step in path],
+    }
+    audience = {}
+    for seat in room.get("seats", {}).values():
+        if (seat.get("kind") != "human" or not _visible(scene, seat)
+                or not _token_visible(token, seat, units)):
+            continue
+        eligible = [t for t in scene["tokens"] if _token_visible(t, seat, units)]
+        if _visible_motion(motion, token["size"], _cell_visibility(scene, seat, eligible)):
+            audience[seat["id"]] = seat.get("owner")
+    scene.setdefault("_motions", {})[token["id"]] = {"motion": motion, "audience": audience}
+    # A painted route can leave a zone and re-enter it on the final step.
+    return motion["route"][-2] if len(path) > 1 else motion["from"]
+
+
+def _turn_stamp(room, scene, token):
     g = room.get("game", {})
-    return [room.get("scheduler", {}).get("turn"), g.get("mode"), g.get("round"),
+    stamp = [room.get("scheduler", {}).get("turn"), g.get("mode"), g.get("round"),
             g.get("current"), token["initiative"], token["size"], token.get("seat"),
             g.get("controlRevision", 0)]
+    if record := scene.get("_motions", {}).get(token["id"]):
+        stamp.append(record["motion"]["id"])
+    return stamp
 
 
 def prepare_retirement(room, seat, data):
@@ -710,6 +742,7 @@ def remove_token(scene, token):
         scene["effects"] = [
             e for e in scene["effects"] if tid not in (e["actor"], e.get("target"))
         ]
+    scene.get("_motions", {}).pop(tid, None)
     scene["tokens"].remove(token)
     if token.get("sight", 0) > 0 or "tactical" in scene:
         scene["revision"] = scene.get("revision", 0) + 1
@@ -838,8 +871,9 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
             if token.get("initiative") != initiative:
                 _detach(scene, token, units)
             if "tactical" in scene and any(
-                token.get(k) != values[k] for k in ("seat", "initiative", "visibility")
+                token.get(k) != values[k] for k in ("seat", "initiative", "visibility", "at", "size")
             ):
+                scene.get("_motions", {}).pop(token["id"], None)
                 scene["proposals"] = [p for p in scene["proposals"] if p["token"] != token["id"]]
             next_token = {**token, **values}
             explored_changed = _explore(room, scene, next_token, units)
@@ -861,14 +895,26 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
         ):
             raise PermissionError("不能移动该棋子")
         if battle:
-            if "to" in data:
+            steps = None
+            origin = tactical.parse(data["from"]) if "from" in data else None
+            if "route" in data:
+                if origin is None or any(k in data for k in ("to", "x", "y", "path")):
+                    raise ValueError("指定 route 时必须提供 from，并省略 to、x、y 和 path")
+                route = data["route"]
+                if not isinstance(route, list) or not 1 <= len(route) <= 100:
+                    raise ValueError("路线应包含 1 至 100 步")
+                steps = [tactical.parse(cell) for cell in route]
+                dest = steps[-1]
+            elif "to" in data:
                 if any(key in data for key in ("x", "y", "path")):
                     raise ValueError("使用 to 指定格号时请省略 x、y 和 path")
                 dest = tactical.parse(data["to"])
             else:
                 # The scene panel sends continuous coordinates. Recompute every step.
                 dest = tactical.point(scene, {k: _number(data.get(k)) for k in ("x", "y")})
-            path, cost = _battle_path(room, seat, scene, token, units, dest)
+            path, cost = _battle_path(
+                room, seat, scene, token, units, dest, steps=steps, origin=origin
+            )
             x, y = path[-1]["x"], path[-1]["y"]
         else:
             x, y = _number(data.get("x")), _number(data.get("y"))
@@ -885,7 +931,7 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
                     "token": token["id"],
                     "path": path,
                     "origin": {"x": token["x"], "y": token["y"]},
-                    **({"_turn": _turn_stamp(room, token), "cost": cost,
+                    **({"_turn": _turn_stamp(room, scene, token), "cost": cost,
                         "to": tactical.label(dest)} if battle else {}),
                 }
             )
@@ -896,14 +942,15 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
             emit("收到移动申请", audience=recipients)
         else:
             moved = (token["x"], token["y"]) != (x, y)
+            if battle:
+                previous = _record_motion(room, scene, token, path, units)
             explored_changed = _explore_path(room, scene, token, path, units)
             token.update(x=x, y=y)
             if battle:
                 import encounter_runtime
 
-                previous = token["at"]
                 token["at"] = tactical.label(dest)
-                encounter_runtime.entered(room,scene,token,emit,previous=previous)
+                encounter_runtime.entered(room, scene, token, emit, previous=previous)
             if explored_changed or (moved and token.get("sight", 0) > 0):
                 scene["revision"] = scene.get("revision", 0) + 1
         if battle:
@@ -932,13 +979,14 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
                 raise ValueError("移动申请已失效")
             dest = proposal["path"][-1]
             if "tactical" in scene:
-                if proposal.get("_turn") != _turn_stamp(room, token):
+                if proposal.get("_turn") != _turn_stamp(room, scene, token):
                     raise ValueError("回合或棋子已变化，移动申请已失效")
                 pos = tactical.point(scene, dest)
-                path, cost = _battle_path(room, requester, scene, token, units, pos)
+                steps = [tactical.point(scene, point) for point in proposal["path"]]
+                path, cost = _battle_path(room, requester, scene, token, units, pos, steps=steps)
                 if path != proposal["path"] or cost != proposal["cost"]:
                     raise ValueError("路径已变化，移动申请已失效")
-                previous = token["at"]
+                previous = _record_motion(room, scene, token, path, units)
                 token["at"] = tactical.label(pos)
             moved = (token["x"], token["y"]) != (dest["x"], dest["y"])
             explored_changed = _explore_path(room, scene, token, proposal["path"], units)
@@ -946,7 +994,7 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
             if "tactical" in scene:
                 import encounter_runtime
 
-                encounter_runtime.entered(room,scene,token,emit,previous=previous)
+                encounter_runtime.entered(room, scene, token, emit, previous=previous)
             if explored_changed or (moved and token.get("sight", 0) > 0):
                 scene["revision"] = scene.get("revision", 0) + 1
         scene["proposals"].remove(proposal)
@@ -1116,7 +1164,7 @@ def _board_apply(room, seat, scene, action, data, emit):
         raise ValueError("未知白板命令")
 
 
-def project(room, seat, *, visible_rolls=()):
+def project(room, seat, *, visible_rolls=(), include_motion=True):
     state = _state(room)
     game = room.get("game", {})
     units = _units(room)
@@ -1182,6 +1230,13 @@ def project(room, seat, *, visible_rolls=()):
                 matched = next((t for t in tokens if t["id"] == acting_id), None)
                 for projected in base["tokens"]:
                     projected["canAct"] = _acting(room, seat, scene, projected, units)
+                    record = scene.get("_motions", {}).get(projected["id"])
+                    if (include_motion and record and seat.get("kind") == "human"
+                            and seat["id"] in record["audience"]
+                            and record["audience"][seat["id"]] == seat.get("owner")
+                            and record["motion"]["route"][-1] == projected["at"]
+                            and _visible_motion(record["motion"], projected["size"], visible)):
+                        projected["motion"] = copy.deepcopy(record["motion"])
             elif unit and _unit_visible(unit, seat):
                 matched = next(
                     (

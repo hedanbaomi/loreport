@@ -70,6 +70,15 @@ class EncounterReviews(unittest.TestCase):
         result = player.action(self.room_id, REVIEW, dict(self.vote, **changes))
         self.assertEqual(status, result["status"])
 
+    def test_only_owner_sees_card_fallback_in_review(self):
+        self.pl.action(self.room_id, "game.change",
+                       dict(card=self.pc, change=dict(kind="archive", key="法术", value="已准备：寒星、火箭")))
+        self.prepare()
+        (owner,) = self.plans()["reviews"]
+        (guest,) = self.plans(self.pl)["reviews"]
+        self.assertNotIn("寒星", str(owner))
+        self.assertEqual([a["name"] for a in guest["cards"][0]["cardActions"]], ["寒星", "火箭"])
+
     def test_separate_approvals_deploy_once(self):
         self.assertTrue(self.plans()["canRequest"])
         self.assertFalse(self.plans(self.pl)["canRequest"])

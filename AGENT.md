@@ -16,7 +16,7 @@
 | `game.py` | 权威骰点/检定（通用 / CoC / D&D）、先攻队列、战斗轮调度、双层角色卡、审核申请与变动台账 |
 | `scenes.py` | 战术网格地图（Pillow 迷雾像素裁剪与 AI 局部裁图）与无限画布线索白板 |
 | `tactical.py`、`web/v3/js/tactical*.js` | 可选的战棋地图 v1。服务端校验布局、占地和路径，`scenes.py` 管权限与分席投影，战斗面板使用原生先攻、检定和角色卡。协议及样例见 [接口文档](docs/tactical-maps.md)。 |
-| `encounters.py`、`encounter_reviews.py`、`encounter_runtime.py`、`battle_rules.py`、`battle_effects.py` | 本团战斗模板、真人复核、分步掷骰和状态。仅服务器生成骰点。真人 PL 决定自己的掷骰方式。按先攻单位绑定清理退场状态，按原卡映射记生命值。清理旧模板和读取模板内容分别授权。`web/v3/js/encounter-rolls.js` 按本席回执匹配结果，`dice-display.js`、`dice-geometry.js` 与 `dice-tray.js` 只负责骰面和动画。AI 和辅助 Agent 不代审或代点。见[规则与边界](docs/encounters.md)。 |
+| `encounters.py`、`encounter_reviews.py`、`encounter_runtime.py`、`battle_rules.py`、`battle_effects.py`、`battle_catalog.py` | 本团战斗模板、真人复核、分步掷骰和状态。仅服务器生成骰点。真人 PL 决定自己的掷骰方式。按先攻单位绑定清理退场状态，按原卡映射记生命值。清理旧模板和读取模板内容分别授权。`web/v3/js/encounter-rolls.js` 按本席回执匹配结果，`dice-display.js`、`dice-geometry.js` 与 `dice-tray.js` 只负责骰面和动画。AI 和辅助 Agent 不代审或代点。见[规则与边界](docs/encounters.md)。 |
 | `bridge/encounter_guide.py`、`loreport_cli/encounter.py` | 主持与辅助 AI 只接收授权投影。私人建模请求只允许查询及一次草案提交，不得附加公开回复或自动确认。 |
 | `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
@@ -73,7 +73,7 @@
    - 房内所有 `POST /api/rooms/{rid}/action` 写入须携带幂等操作 `id`，网络不确定重试时复用原 `id`。
 
 4. **多 Agent 场外闲聊防打断不变量**
-   - 战役中 AI 主 KP/DM 默认使用 `host`。真人场内消息和战斗中真人公开的非先攻骰共用合并队列。非战斗时，公频上限为正时先调度 AI 玩家，等本组玩家任务完成后再派发一次独立的自动主持回应。每条真人场内消息按符合唤醒条件的 AI 玩家席位分别分配一次机会，主持不占玩家额度。一个战役内按事件顺序串行处理各组，避免跨主持抢答。战斗裁定不能替玩家结束或推进回合，玩家明确结束后的交接与行动裁定分开。交接依据实际结束事件截断后续输入，只允许成功推进一次，旧交接不跨回合生效。补充点名另一位主持时，先等原交接完成或草稿审核结束。如旧草稿要求推进，须打回后再处理补充。房主明确委托 AI 主持的满额模板清理请求单独排队，固定模板版本，执行前重新核对。按房间和席位排队，合并截止时间接入长轮询，不在事务中睡眠。已交付的任务内容和 ID 不随新消息改变，后续消息等回复或草稿审核结束后再交付。切房、冻结、撤权和修订时清理失效工作。
+   - 战役中 AI 主 KP/DM 默认使用 `host`。真人场内消息、战斗中真人公开的非先攻骰及真人提交的待裁定动作共用合并队列。裁定仅传服务端签发的请求引用，私有回执不转发到公频或共享 QQ。玩家补骰后按提交时已交付的待办编号恢复剩余项，包含追问后继承的动作。接续时场内上下文截至原批最后一条有效回答，严禁夹带后发输入。非战斗时，公频上限为正时先调度 AI 玩家，等本组玩家任务完成后再派发一次独立的自动主持回应。每条真人场内消息按符合唤醒条件的 AI 玩家席位分别分配一次机会，主持不占玩家额度。一个战役内按事件顺序串行处理各组，避免跨主持抢答。战斗裁定不能替玩家结束或推进回合，玩家明确结束后的交接与行动裁定分开。交接依据实际结束事件截断后续输入，只允许成功推进一次，旧交接不跨回合生效。补充点名另一位主持时，先等原交接完成或草稿审核结束。如旧草稿要求推进，须打回后再处理补充。房主明确委托 AI 主持的满额模板清理请求单独排队，固定模板版本，执行前重新核对。按房间和席位排队，合并截止时间接入长轮询，不在事务中睡眠。已交付的任务内容和 ID 不随新消息改变，后续消息等回复或草稿审核结束后再交付。切房、冻结、撤权和修订时清理失效工作。
    - 非 `ic` 频道（`ooc` / `dm/`）绝不得通过 `replace_background` 取消或替换在途的 `ic` 任务；对正在思考 `ic` 的 AI 的显式人类 `@` 点名排队于 `state["mentions"]`，待 `ic` 完成后由 `_clean()` 顺延执行。
    - 未封存战役房中，未点名的 `ooc` 消息不得自动唤醒空闲 `wake="free"` 席位，且存在在途 `ic` 任务或草稿时不得重置 `chains["public"]`（`lounge` 与已封存房间保留原有自由 OOC 节奏）。
    - `thread.create` 不得抬高 `accessRevision`，防止打开新私聊时迫使桥接端重置交换目录并打断其他 AI 的在途生成。
@@ -113,6 +113,7 @@
 | :--- | :--- |
 | 安装服务端依赖 | `py -3.11 -m pip install -r requirements.txt` |
 | 战棋素材与隔离 | `py -3.11 -B -m unittest discover -s tests -k test_tactical_assets. -k test_tactical_art_context.` 和 `py -3.11 -B tests/tactical_art_browser.py`。覆盖私有上传、跨房拒绝、迷雾、角色撤权、选用图片和本机背景。 |
+| 卡面动作与逐格移动 | `py -3.11 -B -m unittest discover -s tests -k test_battle_catalog. -k test_tactical_movement.`，以及 `py -3.11 -B tests/tactical_catalog_browser.py`、`tests/tactical_grid_browser.py`、`tests/tactical_path_browser.py`。验证卡主补列、反应、裁定分批、审批及动效。 |
 | AI 建图与战棋联机 | `py -3.11 -B -m unittest discover -s tests -p test_tactical.py` 和 `py -3.11 -B tests/tactical_browser.py`。后者用 Playwright 连接临时战役，可传 `--out` 保存截图。 |
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
 | 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
@@ -145,6 +146,7 @@
 | 战斗模板与手动掷骰 | `py -3.11 -B -m unittest discover -s tests -p "test_encounter*.py"`、`test_battle*.py`、`test_roll_modes.py`、`test_compound_dice.py`。Chrome 验收运行 `tests/encounter_browser.py`、`tests/encounter_roll_browser.py`、`tests/dice_animation_browser.py`、`tests/encounter_review_browser.py`、`tests/card_actions_browser.py`。 |
 | 可选合成战斗实测 | `tests/encounter_probe.py`、`tests/encounter_spell_probe.py`、`tests/encounter_player_probe.py` 默认只做本地检查。用户明确授权后才可指定 `--model` 调用真实模型。私下重做用 `tests/encounter_revision_probe.py --model MODEL`，同样需明确授权，追加 `--exercise-refusal` 验证提交被拒后的修正。 |
 | 主持战役记忆 | `py -3.11 -B -m unittest discover -s tests -p "test_story*.py"`。仅在用户明确授权后运行真实模型验收 `py -3.11 -B tests/kp_story_probe.py --model MODEL`，验证旧记录检索、原线程续接、撤回修订和跨战役隔离。 |
+| 可选真实 Codex 战棋裁定 | 明确授权后执行 `py -3.11 -B tests/kp_ruling_probe.py --model MODEL --scenario during`。另有 `batch`、`area`、`clarify`、`manual`、`single` 场景，临时站点运行下载版桥接，核对同名 NPC、重发、原始骰点与最终 HP。 |
 | 可选真实 Codex 自动主持 | `py -3.11 -B tests/kp_host_probe.py --model MODEL`。仅在用户明确授权调用真实模型时运行，需 psutil。三名临时玩家发言、同一请求重试、首轮推理中追加消息，核对两批输入和回帖。 |
 | 可选真实 Codex 战棋 | 仅在用户明确授权调用真实模型后运行 `py -3.11 -B tests/kp_tactical_probe.py --model MODEL --continuous`。临时站点使用两份随机合成资料，验证读库、建图、隐藏单位、先攻绑定和退场。加 `--free` 验证自由叙事阶段。可用 `--codex-bin` 指定本机 CLI，`--screenshots` 指定临时截图目录。 |
 | 可选真实 Codex 主持审卡 | `py -3.11 -B tests/kp_review_probe.py --model MODEL`。需明确授权调用真实模型。临时站点使用两份合成长卡，检查按文末标记选卡、审批回执、数值写入和保密。 |

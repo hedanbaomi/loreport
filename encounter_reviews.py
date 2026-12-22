@@ -3,6 +3,7 @@
 import copy
 import re
 
+import battle_catalog
 import game
 import tactical
 
@@ -209,6 +210,9 @@ def project(room, seat):
                             }
                         )
                     )
+                    missing = battle_catalog.card_actions(card, unit["actions"])
+                    if missing:
+                        row["cards"][-1]["cardActions"] = missing
         if map_owner:
             row["map"] = _public_map(room, seat, draft)
         result.append(row)

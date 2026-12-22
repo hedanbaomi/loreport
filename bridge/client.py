@@ -3176,11 +3176,16 @@ def _turn_events(job, events):
     if "hostBatch" not in job:
         return events
     trigger = job["event"]["id"]
+    # A resumed ruling reuses an old system receipt as its cue. The original
+    # answer is public history, not a fresh player action. Keep subsequent
+    # messages and human dice out of this job, including on lookup/retry.
+    through = job["event"].get("through") if job["event"].get("encounterRuling") else None
+    ic_cutoff = through if type(through) is int and through > trigger else trigger
     prior = {e["id"] for e in job["hostBatch"]}
     return [
         e for e in events if not (
             e.get("kind") == "human" and (
-                (e.get("channel") == "ic" and (e["id"] > trigger or e["id"] in prior))
+                (e.get("channel") == "ic" and (e["id"] > ic_cutoff or e["id"] in prior))
                 or (e.get("channel") == "system" and (e["id"] >= trigger or e["id"] in prior))
             )
         )
@@ -4403,7 +4408,7 @@ def process_once(
                 else:
                     result["text"] = "角色卡审批已处理。"
         for row in receipts:
-            if row.get("op") not in ("game.encounter_act","scene.move","scene.approve","game.next","game.focus"):
+            if row.get("op") not in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve","game.next","game.focus"):
                 continue
             answer = row.get("result") or {}
             state = answer.get("status") if isinstance(answer,dict) else None
@@ -4637,7 +4642,7 @@ def deliver_intents(server, job, memory, result, intents):
         )
         if any(row.get("result",{}).get("status") in ("waiting","manual")
                for row in receipts if isinstance(row.get("result"),dict)
-               and row.get("op") in ("game.encounter_act","scene.move","scene.approve","game.next","game.focus")):
+               and row.get("op") in ("game.encounter_act","game.encounter_rule","scene.move","scene.approve","game.next","game.focus")):
             receipt["error"] = "本轮尚在等待手动掷骰或主持裁定，后续操作未执行。"
         elif op == "game.combat.start":
             receipt["error"] = (
