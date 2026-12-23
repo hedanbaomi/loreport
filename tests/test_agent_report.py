@@ -165,6 +165,36 @@ class AgentReportTests(unittest.TestCase):
         self.assertIsNone(self.item()["bridge"])
         self.expect_http(409, self.send_report, token, self.payload(target))
 
+    def test_private_application_drafts_never_update_chat_last_reply(self):
+        from storage import uid
+        from test_auto_host import player
+
+        agent, token, _ = self.setup_agent()
+        campaign = self.make_room()
+        self.action(agent, "room", room=campaign, role="kp")
+        target = self.target(token)
+        lease = self.enter(token, target)
+        self.owner.action(campaign, "seat.update", {"seat": target["seat"], "draft": True})
+        self.owner.action(campaign, "room.settings", {"cardApproval": True})
+        pl = player(self.owner, campaign)
+        pl.action(campaign, "game.card_create", {"name":"旅人"})
+        previous = self.item()["lastReply"]
+        for withdraw in (False, True):
+            req = pl.action(campaign, "game.change", {"change":{"kind":"core", "key":"HP", "value":8}})
+            job, = self.state(lease)["jobs"]
+            self.bridge.api("/api/bridge/action", {
+                "id": uid(), "op": "game.review", "job": job["id"],
+                "data":{"id": req["requestId"], "approve": True},
+            }, token=lease)
+            self.assertEqual(self.reply(lease, job["id"]), {"draftPending": True})
+            self.assertEqual(self.item()["lastReply"], previous)
+            if withdraw:
+                pl.action(campaign, "game.request_cancel", {"id":req["requestId"]})
+            else:
+                self.owner.action(campaign, "ai.draft", {"id":job["id"], "approve":True})
+            self.assertEqual(self.item()["lastReply"], previous)
+            self.assertFalse([e for e in self.room_view(campaign)["events"] if e["channel"] == "ic"])
+
     def test_actual_reply_and_draft_review(self):
         agent, token, target = self.setup_agent()
         lease = self.enter(token, target)

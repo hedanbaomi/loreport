@@ -242,6 +242,11 @@ def _reset_thinking(room, seat_id):
 
 
 def _valid(room, work, seat):
+    if work.get("approval"):
+        if not auto_host(room, seat, retain_offline=True):
+            return False
+        if not work.get("hasActions") and not _approval_pending(room, work):
+            return False
     if work.get("finishOnly") and not _player_turn_input(room, work):
         return False
     if work.get("encounterRequest"):
@@ -530,19 +535,95 @@ def _drop_encounter(room, job):
             del requests[rid]
 
 
-def _revision_ready(state, job):
+def _approval_pending(room, work):
+    """Check only the exact server-issued reference, including after reconnect."""
+    ref = work["approval"]
+    sid = work["event"].get("seat")
+    requester = room["seats"].get(sid)
+    if not requester or requester.get("owner") != work.get("requesterOwner"):
+        return False
+    if ref["kind"] == "card":
+        return any(r["id"] == ref["id"] and r["seat"] == sid and r["status"] == "pending"
+                   for r in room.get("game", {}).get("requests", []))
+    import scenes
+
+    scene = next((s for s in room.get("scenes", {}).get("items", [])
+                  if s["id"] == ref["scene"]), None)
+    return bool(scene and scenes._visible(scene, requester) and any(
+        p["id"] == ref["id"] and p["seat"] == sid for p in scene.get("proposals", [])
+    ))
+
+
+def _approval_host(room, requester):
+    # A persisted "online" seat may have missed its last heartbeat. Prefer a
+    # live host even when the previous host has an older conversation queued.
+    recent = getattr(room, "recently_seen", None)
+    online, offline = [], []
+    for s in room.get("seats", {}).values():
+        if s["id"] == requester or not auto_host(room, s, retain_offline=True):
+            continue
+        present = accepts_jobs(s) and (recent is None or recent(s["id"]))
+        (online if present else offline).append(s["id"])
+    return combat_host(room, online) if online else None, next(iter(offline), None)
+
+
+def queue_approval(room, requester, ref):
+    """Private, one-use work. No pause window, public event, or change payload."""
+    if requester.get("role") == "observer":
+        return
+    live, fallback = _approval_host(room, requester["id"])
+    host = live or fallback
+    if not host:
+        return
+    state = _state(room)
+    jid = uuid.uuid4().hex
+    text = ("请私下核对这份角色卡申请，仅处理指定编号。" if ref["kind"] == "card" else
+            "请私下核对这份移动申请，仅处理指定编号。")
+    event = dict(id=uuid.uuid4().hex, channel="ic", seat=requester["id"], text=text)
+    # Reuse the serialized private-work queue. Never copy the application into
+    # the scheduler, player context, public conversation or a host batch.
+    job = dict(id=jid, seat=host, channel="ic", event=event, text=text, epoch=jid,
+               approval=ref, requesterOwner=requester.get("owner"),
+               wakeReason="approval", wakeBy=requester["kind"], expires=time.time() + 86400)
+    state.setdefault("encounterQueue", {})[jid] = job
+    _clean(room)
+
+
+def check_approval_scope(work, op, data):
+    ref = work.get("approval")
+    if not ref or op == "bridge.reply":
+        return
+    if (work.get("hasActions") or work.get("intents") or not isinstance(data, dict)
+            or data.get("id") != ref["id"]):
+        raise PermissionError("本次只能处理指定的一项申请")
+    if ref["kind"] == "card":
+        if op == "game.review" and set(data) == {"id", "approve"} and type(data["approve"]) is bool:
+            return
+    elif (op == "scene.approve" and set(data) == {"id", "scene", "decision"}
+          and data["scene"] == ref["scene"] and data["decision"] in ("accept", "accept_teleport", "reject")):
+        return
+    raise PermissionError("审批任务不允许执行其他操作")
+
+
+def _private_recipient(room, state, job):
     sid = job["seat"]
-    return not (_host_busy(state, sid) or state.get("hosting")
-                or state.get("mentions", {}).get(sid))
+    if job.get("approval"):
+        sid, _ = _approval_host(room, job["event"]["seat"])
+        if not sid or combat_state(room).get("encounterWaiting"):
+            return None
+    if _host_busy(state, sid) or state.get("hosting") or state.get("mentions", {}).get(sid):
+        return None
+    return sid
 
 
-def _release_revisions(state, now):
+def _release_revisions(room, state, now):
     # Wait behind IC, mentions and the preceding proposal's final receipt.
     # A private preparation neither resets nor consumes the public reply budget.
     queue = state.get("encounterQueue", {})
     for key, job in list(queue.items()):
-        if _revision_ready(state, job):
+        if sid := _private_recipient(room, state, job):
             del queue[key]
+            job["seat"] = sid
             job.update(expires=now + JOB_TTL, process=_PROCESS,
                        deadline=time.monotonic() + JOB_TTL)
             state["jobs"][key] = job
@@ -612,7 +693,7 @@ def _clean(room):
             if seat_id not in busy and _activate(room, state, job):
                 del pending[seat_id]
     _release_hosts(room, state, now)
-    _release_revisions(state, now)
+    _release_revisions(room, state, now)
     return state
 
 
@@ -649,7 +730,7 @@ def needs_clean(room):
     mentions_map = state.get("mentions", {})
     drafts_map = state.get("drafts", {})
     for work in state.get("encounterQueue", {}).values():
-        if (work["expires"] <= now or _revision_ready(state, work)
+        if (work["expires"] <= now or _private_recipient(room, state, work)
                 or not _valid(room, work, room["seats"].get(work["seat"]))):
             return True
     for lane, mapping in (("jobs", jobs_map), ("mentions", mentions_map)):
@@ -1615,7 +1696,7 @@ def jobs(room, seat_id):
         {
             **{key: job[key] for key in ("id", "seat", "channel", "text", "expires")},
             **{key: job[key] for key in ("wakeReason", "wakeBy") if key in job},
-            **{k: job[k] for k in ("encounterRequest", "encounterPrepared", "rulingRequests", "finishOnly") if k in job},
+            **{k: job[k] for k in ("encounterRequest", "encounterPrepared", "rulingRequests", "finishOnly", "approval") if k in job},
             **({"decision": "combat"} if is_combat_decision(job) else {}),
             **({"hostBatch": job["hostBatch"]} if "hostBatch" in job else {}),
             **({"combatHost": "referee" if job.get("referee") else
@@ -1686,6 +1767,13 @@ def refresh_access_jobs(room):
     # A submitted host draft (including free exploration) also belongs to
     # the old authority. Keep only its input references and human review.
     for key, draft in list(state["drafts"].items()):
+        if draft.get("approval"):
+            del state["drafts"][key]
+            draft.update(text=draft["event"].get("text", "请重新核对指定申请。"),
+                         expires=time.time() + JOB_TTL, process=_PROCESS,
+                         deadline=time.monotonic() + JOB_TTL, wakeReason="approval", wakeBy="human")
+            jobs[key] = draft
+            continue
         if "hostBatch" not in draft and not _handling_combat(draft) and draft.get("combatKind") != "turn":
             continue
         del state["drafts"][key]
@@ -1885,6 +1973,8 @@ def defer_archive(room, seat, job_id, data):
 
 
 def _send(room, state, seat, work, text, emit_chat):
+    if work.get("approval"):
+        return {"reviewed": True}  # private receipt only
     channel = work["channel"]
     check_chat(room, seat, channel, text)
     # Scheduled jobs and drafts already reserved their reply slot when activated;
@@ -1905,6 +1995,17 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
     intents = job.get("intents", [])
     finish_turn = "finishTurn" in job
     finish_archive = job.get("finishArchive", False)
+    if ref := job.get("approval"):
+        # Never forward model text (including private sheet data) to IC or to
+        # unrelated draft reviewers, even when this task requires a draft.
+        if not intents and not job.get("hasActions"):
+            fail_job(room, seat["id"], job_id)
+            return {"needsHuman": True}
+        if intents:
+            data = intents[0]["data"]
+            approved = data.get("approve", data.get("decision") != "reject")
+            kind = "角色卡" if ref["kind"] == "card" else "移动"
+            text = "建议" + ("批准" if approved else "拒绝") + kind + "申请 " + ref["id"] + "，请核对后确认。"
     archive_intent = {"op": "room.archive", "data": {"archived": True}}
     if seat.get("draft") or intents:
         event = {
@@ -1930,6 +2031,9 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
             "intents": intents,
             "intentBytes": job.get("intentBytes", 0),
         }
+        if job.get("approval"):
+            draft.update(approval=job["approval"], requesterOwner=job["requesterOwner"])
+            event["seat"] = job["event"]["seat"]
         if _player_input(room, job):
             draft.update(wakeBy=job["wakeBy"], wakeReason=job["wakeReason"])
         if job.get("beforeHost"):
@@ -1981,6 +2085,9 @@ def _reviewer(room, actor, seat, draft):
     import room as rooms
 
     channel = draft["channel"]
+    if ref := draft.get("approval"):
+        if not rooms.can(actor, "cards" if ref["kind"] == "card" else "map"):
+            return False
     return (
         actor.get("kind") == "human"
         and (actor.get("role") != "observer" or channel == "ooc")
@@ -2018,6 +2125,7 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
     _check_draft_end(draft, intents)
     _check_advance_is_last(draft, intents[:-1])
     for intent in intents:
+        check_approval_scope({**draft, "intents": []}, intent["op"], intent["data"])
         check_ruling_scope(draft, intent["op"], intent["data"])
     if intents and commit_intent is None:
         raise ValueError("当前无法应用草稿操作")

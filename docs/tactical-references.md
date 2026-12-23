@@ -15,6 +15,17 @@
 
 没有复制四个上游仓库的源码或商业 VTT 的专有实现，也没有下载它们的美术作为游戏资源。下文列的是移植评估。格边墙和多楼层方案需要额外协议，当前实现使用单格门窗。
 
+## 本次演出和场景素材
+
+| 对照模块 | 借鉴内容与移植成本 |
+| --- | --- |
+| Glenmoor Story，MIT。[动作分段](https://github.com/hyunghwan/glenmoor-story/blob/f9b3f77b7e091a31fc437246a0c9489913e996c0/src/game/scenes/BattleScene.ts#L2702-L2735)、[施放颜色与地形响应](https://github.com/hyunghwan/glenmoor-story/blob/f9b3f77b7e091a31fc437246a0c9489913e996c0/src/game/scenes/battle/scene-effects.ts#L51-L90) | 分离起手、落点和状态反馈。成本中。幕间使用投影格心和立绘锚点，飞行时长跟随距离，独立处理卡面变化。未引入 Phaser、技能系统、美术或音频。 |
+| PlanarAlly，MIT。[光晕及形状裁剪](https://github.com/Kruptein/PlanarAlly/blob/8b929895a1279b53d1fdd436d5316e34db9ec612/client/src/game/rendering/auras.ts#L21-L52)、[光照与可见层](https://github.com/Kruptein/PlanarAlly/blob/8b929895a1279b53d1fdd436d5316e34db9ec612/client/src/game/layers/variants/fowLighting.ts#L94-L140) | 光照裁剪用幕间原有的服务端 `lit` 和分席视野。客户端仅在可见亮格上根据已知灯的位置着色。成本中，须适配两种投影和夜景。 |
+| GameTable，MIT。[画布与迷雾合成](https://github.com/mnavas/gametable/blob/d7c4372737da7caf3c9ef465faf30e19ef542be4/web/components/TableCanvas.tsx#L330-L386) | 分开处理地图与独立画布。成本低。幕间把短时演出放到视口画布上，限制像素总数，切图、撤权或结束后清理。 |
+| MapTool，AGPL v3。[光源位置覆盖层](https://github.com/RPTools/maptool/blob/4b9450efb946528609d43d5d239c302e99178159/src/main/java/net/rptools/maptool/client/ui/zone/LightSourceIconOverlay.java#L24-L37) | 按地图光源位置放置图标。成本低，幕间用场景物件层排序与淡出。仅参考交互，未移植 Java 代码或图标。 |
+
+新增的 `fixtures.svg` 和 `silk.svg` 是本项目为门、窗、灯和蛛网绘制的矢量素材。火焰与雾气是[本项目生成脚本](../evidence/tactical-effects/combustion.mjs)计算的两套 24 帧图。脚本离线调用 FFmpeg 编码 WebP。运行时只使用浏览器 Canvas 2D、CSS 和 Web Audio。其余武器、光束、冰晶、护盾与传送效果直接用几何和声波合成。沿用仓库的内置立绘和背景。本次未引入外部代码、现成特效包、游戏原声或商用平台素材。
+
 ## 主持人从哪里开始
 
 [Owlbear Rodeo 入门](https://docs.owlbear.rodeo/docs/getting-started/)把预设战场和自备地图放在创建场景这一步。[Foundry 画布](https://foundryvtt.com/article/canvas-layers/)按背景、瓦片、角色、墙和光源等对象组织工具，[战斗追踪器](https://foundryvtt.com/article/combat/)允许单独管理参战者、先攻和场景关联。[PlanarAlly 文档](https://www.planarally.io/docs/)还区分建图和游玩模式。

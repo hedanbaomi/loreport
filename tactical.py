@@ -439,6 +439,18 @@ def visible_effects(scene, tokens, visible, visible_rolls):
     return result
 
 
+def teleport_path(scene, token, dest, visible, blockers, *, committing):
+    """Only the landing footprint matters. The GM adjudicates range and resources."""
+    origin = point(scene, token)
+    size = token["size"]
+    cells = squares(dest, size)
+    if (origin == dest or any(kind(scene["tactical"], p) in SOLID for p in cells)
+            or not all(visible(p) for p in cells | squares(origin, size))
+            or cells & blockers or (committing and cells & _occupied(scene, token))):
+        raise ValueError("无法传送，请核对起点、可见空地和占格")
+    return [center(scene, dest)], 0
+
+
 def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps=None):
     """Check a chosen route or find a deterministic lowest-cost route. Never route around a secret on a player's behalf."""
     board = scene["tactical"]

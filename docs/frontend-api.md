@@ -315,6 +315,14 @@ Codex 和独立 DSH 的复制文字要求首次配对、新增监听或主动配
 前端把当前站点的绝对 `/agent/setup.md` 地址与一次性配对码组成可复制的文字。配对码放在独立文本中，仅供目标 Agent 使用。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
 
 <a id="site-guides"></a>
+### 私下审核任务
+
+玩家提交待审改卡、步行或传送申请时，站点为一名启用 `host` 的 AI 主 KP 排入单独任务。提交和出队都按当前心跳优先选择在线主持。沿用现有活动席位、房间冻结和唤醒开关。任务在先前的发言和草稿之后接单，桥接离线期间新申请最多排队一天。已经接单的任务沿用 10 分钟有效期。桌面和战棋中的真人主持可随时按权限处理。撤回、其他人已处理、申请失效或主持停用后，旧任务不能再处理申请。
+
+- `job.wakeReason="approval"`。卡片指向 `job.approval={kind:"card",id}`，移动指向 `{kind:"move",scene,id}`。仅编号进入队列，任务不加入 `hostBatch`。沿用 `ic` 调度，但该任务回复不会发布到频道。桥接对模型裁剪至本条申请、对应卡片或场景，排除聊天、主人格记忆和其他申请。移动审批通过 `scene.piece` 和 `scene.proposals[].tokenId` 对照棋子。审批禁用聊天图片和回查，不刷新大厅「最近回复」。共享 QQ 会话不接私人审核。
+- 场景核准仅允许 `scene.approve` 的本次编号与场景。审卡仅允许 `game.review` 的指定 `id` 和布尔 `approve`。不得顺带改卡、掷骰、说话、推进回合或批量批准。启用草稿时由具备对应权限的真人审核。未提交决定时申请继续待审，系统私下提示申请人。
+- 新版监听器会为这类任务自动接单。手动或仅点名的 AI 沿用原唤醒方式。待审申请可随时由真人主持核对。处理完成以实际回执和申请状态为准。
+
 ### 站点主持参考 v1
 
 `GET /api/bridge/state` 和 `GET /api/helper/read` 可带请求头 `X-BYOH-Guides: 1`。不支持、未请求或无适用任务时不返回附加字段。沿用现有鉴权、限流和任务投影，不加轮询、长轮询唤醒、回合、房间事件或权限。按当前站点进程加载的内置元数据生成，随服务端版本发布。
@@ -531,7 +539,7 @@ await act("game.card_sync", {
 | `scene.fog_reset` | 必填 `scene`，可选 `seat`（仅清除指定席位的探索区）或 `exploredOnly:true`（仅清除各席位探索区）。默认未传这两个选项时会同时清空全部席位的历史探索区（`explored`）以及手动揭示/遮盖区域（`reveals`/`covers`），并递增场景 `revision`；公开场景发全员提示，私密场景仅向场景管理员发审计提示。 | 场景管理员 |
 | `scene.token` | 省略 `id` 新建，有 `id` 则局部编辑。新建必填 `name`（≤80）。可选 `x,y`（默认 500）、`sight`（0–1000，默认 0）、`hp`（−100000–100000）和 `max_hp`（0–100000）均默认 0，`status`（≤100，默认空串）、`visibility`（默认 `"all"`）、`seat`（控制席位 ID）、`initiative`（可见先攻单位 ID）。后两项默认或清除为 `null`。如有控制席位，棋子与绑定单位都须对该席位可见。 | 场景管理员，编辑目标须通过棋子可见性检查 |
 | `scene.move` | 必填棋子 `id`。战棋用 `to` 自动寻路，或用 `from,route` 指定路线。普通场景用终点 `x,y`，可选 `path` 含 1–100 个点且末点等于终点，默认单点终点。由棋子当前位置沿路径记探索。若 `settings.map_move_approval=true`，玩家只提交申请，获批才移动并更新视野。 | 通过棋子可见性检查的场景管理员，或控制该棋子的 `pl` |
-| `scene.approve` | 必填申请 `id` 与 `decision`（`accept` 或 `reject`）。接受时校验申请席位、棋子控制权、可见性与原始位置，拒绝可清理失效申请。处理成功后移除申请。 | 场景管理员 |
+| `scene.approve` | 必填申请 `id` 与 `decision`。批准步行用 `accept`，批准传送用 `accept_teleport`，拒绝用 `reject`。申请人本人可用 `withdraw` 撤回。接受时校验申请席位、棋子控制权、可见性与原始位置，拒绝可清理失效申请。处理成功后移除申请。 | 场景管理员，撤回限申请人 |
 | `scene.draw` | 必填 `path`（2–100 个点），写入一笔。 | 场景管理员 |
 | `scene.undo_draw` | 仅 `scene`，撤销最近一笔，空画布也成功。 | 场景管理员 |
 | `scene.mark` | 必填 `x,y`，可选 `text`（≤200，默认空串）、`kind`（`mark`、`terrain`、`secret`，默认 `mark`）和 `visibility`（管理员可设，默认 `"all"`）。 | 场景管理员或 `pl`，秘密标记仅管理员可建 |
@@ -607,7 +615,9 @@ await act("game.card_sync", {
 - 可为棋子或模板单位设置 `stride`，取 1–100 的整数或 `null`。设置后投影提供 `remaining`。服务器只统计本行动回合已写入的移动，临时响应不会刷新额度。超额由主持裁决，审批重算整条路径。AI 玩家当前可操作棋子的 `tactical.reach` 仅按本席可见信息估算。
 
 - `scene.tactical` 可以使用内置素材、公开图鉴编号或本团同类别的上传编号，拒绝自定义外链。首个场景默认激活，也可显式指定 `activate`。`scene.settings` 可传 `tiles:{"C3":"."}` 更新地形。也可使用 `{scene,theme}` 换战棋背景，或 `{scene,terrain:{at,name,kind,art}}` 给单格设定图例。不能同时传 `terrain` 和 `tiles`。网格类型与格长保持固定。`scene.token` 支持 `at,size,side,art`，管理员可调整位置和先攻绑定。
-- `game.roll` 可选 `data.tactical:{scene,actor,mode,to,target?,radius?,shape?}`。单体使用 `target` 棋子 ID，范围使用 `radius`，可选形状为 `square`、`circle`、`cone` 或 `line`，仅用于预览和播放。仅当前场景的合法行动者或战斗主持可附带演出。地图 `effects[]` 最多 8 条，含 `roll,actor,from,to,mode,target?,radius?,shape?`。只消费可见棋子、位置和已获授权的骰点交集，按 `roll` 去重，不重复结算。
+- `game.roll` 可选 `data.tactical:{scene,actor,mode,to,target?,radius?,shape?,visual?}`。单体使用 `target` 棋子 ID，范围使用 `radius`，可选形状为 `square`、`circle`、`cone` 或 `line`，仅用于预览和播放。仅当前场景的合法行动者或战斗主持可附带演出。地图 `effects[]` 最多 8 条，含 `roll,actor,from,to,mode,target?,radius?,shape?`。只消费可见棋子、位置和已获授权的骰点交集，按 `roll` 去重，不重复结算。
+- 可选演出字段 `visual` 是 1–24 位本地画法编号，须以小写字母开头，其余限小写字母、数字与连字符。未知或不相容的画法回落至普通骰点。自动战斗单体攻击未命中可有 `missed:true`。演出只读取授权后的新结果。
+- 战棋传送复用 `scene.move` 的 `{scene,id,from,teleportTo,source?,appearance?}`。与步行终点、路径互斥，来源仅作为 80 字以内的私下说明。只检查起终点与实际占格，确认时落点触发区域判定。地图管理员可用 `scene.settings {scene,mapRevision,freeTeleport:true}` 开放自主传送，全团移动审批优先，详见[通用传送](tactical-maps.md#传送与动作演出)。
 - `scene.move` 的 `data` 可传 `{scene,id,to:"C3"}`。`to` 与连续坐标及路径互斥。旧客户端在战棋图上给出的坐标按格吸附，服务端统一计算路径和占格。玩家开战后须在当前场景行动。移动返回 `{ok:true,to,cost,pending}`，`pending` 为真时必须等 `scene.approve`。服务端重验回合、路径与占地。
 - `scenes.items[].tactical` 含 `version,theme,rows,legend,diagonal`。迷雾下的未知格返回 `?`，图例只列可见符号。棋子额外含 `at,size,side,art,canAct`。`canAct` 表示当前玩家可以用此棋子执行战棋行动，主持权限另外核验。代理不继承原玩家视野，已隐藏的棋子不会继续探索。申请额外含 `to,cost`。俯视 PNG 与战棋菱形视图共享坐标和席位权限。战棋不创建第二份先攻表、角色卡或骰点记录。
 - 普通地图的命令和响应保持不变。完整 [字段结构](tactical-map.schema.json) 与 [示例、错误和重试](tactical-maps.md)。

@@ -346,6 +346,15 @@ def eligible_wake(turn):
         return False
     reason = job.get("wakeReason")
     actor = job.get("wakeBy")
+    if reason == "approval":
+        ref = job.get("approval")
+        context = turn.get("context")
+        snapshot = context.get("snapshot") if isinstance(context, dict) else None
+        me = snapshot.get("me") if isinstance(snapshot, dict) else None
+        return (isinstance(me, dict) and channel == "ic" and actor in ("human", "ai") and me.get("role") == "kp"
+                and bool(me.get("id")) and me.get("id") == job.get("seat")
+                and isinstance(ref, dict) and ref.get("kind") in ("card", "move")
+                and isinstance(ref.get("id"), str) and bool(ref["id"]))
     if reason == "manual":
         return actor == "human"
     if reason == "mention":
@@ -404,6 +413,8 @@ def _read_local_image(directory, args, *, require_live=False):
         raise ValueError("turn not active")
     source = _source(directory, key)
     job = source.get("job", {})
+    if job.get("approval"):
+        raise ValueError("private approvals cannot read chat images")
     snapshot = source.get("context", {}).get("snapshot", {})
     channel, audience = turn_context._scope(job, snapshot)
     target_ev_id = str(event_id)

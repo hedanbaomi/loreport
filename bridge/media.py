@@ -625,6 +625,8 @@ def _visible_events_for_turn(
     full_events: list[dict] | None = None,
 ) -> tuple[str, set | None, dict, list[dict]]:
     channel, audience, safe_event = _scope_for_turn(job, snapshot)
+    if job.get("approval"):
+        return channel, audience, {}, []
     source_events = full_events if isinstance(full_events, list) else snapshot.get("events", [])
     if not isinstance(source_events, list):
         source_events = []
@@ -1129,6 +1131,8 @@ def recall_turn_image(
     materialize: bool = True,
 ) -> dict:
     """On-demand ACL-verified recall of any visible image in the turn's room/thread."""
+    if job.get("approval"):
+        raise MediaError("私下审核不读取聊天图片", code="forbidden", retryable=False)
     if not valid_attachment_id(att_id):
         raise MediaError("无效的图片 ID", code="invalid_id", retryable=False)
     if type(event_id) not in (int, str) or not str(event_id).strip():
@@ -1515,6 +1519,8 @@ def has_unseen_images(media_state: dict | None) -> list[dict]:
 
 def has_recallable_images(media_state: dict | None, job: dict, snapshot: dict) -> bool:
     """Return True if the turn can recall a visible image that is not inlined."""
+    if job.get("approval"):
+        return False
     if isinstance(media_state, dict) and media_state.get("omitted"):
         return True
     if not isinstance(snapshot, dict):

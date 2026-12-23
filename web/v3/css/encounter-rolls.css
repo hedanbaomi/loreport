@@ -127,4 +127,4 @@
 }
 .enc-auto { cursor: pointer; font-size: 14px; min-height: 40px; }
 .enc-auto input[type="checkbox"] { width: 18px; height: 18px; }
-.tac-plane .tac-tile.is-web { background-image: repeating-linear-gradient(45deg, #beeaff85 0 2px, transparent 2px 9px); }
+.tac-plane .tac-tile.is-web { background-image: url("../media/tactical/silk.svg"); background-size: 100% 100%; }

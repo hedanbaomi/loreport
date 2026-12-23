@@ -204,6 +204,10 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   const heading = el("h1", null, "正在入桌…");
   const badge = el("span", { class: "rule-badge" });
   const alert = el("span", { class: "connection", role: "status", hidden: true }, "重连中");
+  const reviews = el("div", { class: "table-reviews", "aria-live": "polite", hidden: true });
+  const cardReview = action("", () => select("sheet"), "review-link");
+  const moveReview = action("", () => select("scenes"), "review-link");
+  reviews.append(cardReview, moveReview);
   const caption = el(
     "div",
     { class: "table-caption" },
@@ -214,6 +218,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     ),
     heading,
     badge,
+    reviews,
     alert,
   );
   bar.insertBefore(caption, nav);
@@ -643,6 +648,14 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     const pendingApprovals = (view.game?.requests || []).filter((r) => r.status === "pending").length;
     const pendingMoves = (view.scenes?.items || []).reduce((acc, sc) => acc + (sc.proposals?.length || 0), 0);
 
+    const cards = hasPerm(view, "cards") && pendingApprovals;
+    const moves = hasPerm(view, "map") && pendingMoves;
+    reviews.hidden = !cards && !moves;
+    for (const [button, kind, count] of [[cardReview, "改卡", cards], [moveReview, "移动", moves]]) {
+      button.hidden = !count;
+      const label = count ? kind + "待审 " + count : "";
+      if (button.textContent !== label) button.textContent = label;
+    }
     const badgeCounts = {
       messages: totalUnread + pendingDrafts,
       sheet: pendingApprovals,

@@ -2865,6 +2865,9 @@ class FileAdapter:
     def respond(self, job, context, *, media_state=None, refresh_media=False):
         from bridge import persona, turn_context
 
+        if job.get("approval"):
+            context = {"snapshot": context["snapshot"]}
+            media_state = None
         key = self.exchange_key(job)
         request = self.root / (key + ".request.json")
         response = self.root / (key + ".response.json")
@@ -2893,9 +2896,10 @@ class FileAdapter:
                     else job
                 )
             else:
-                context = persona.enrich(
-                    context, self.persona_exchange, blocked_roots=(self.root,)
-                )
+                if not job.get("approval"):
+                    context = persona.enrich(
+                        context, self.persona_exchange, blocked_roots=(self.root,)
+                    )
                 if media_state is not None:
                     context = dict(context, _media=media_state)
                 source_job = job
@@ -3175,6 +3179,8 @@ def parse_model_response(text):
 
 def _turn_events(job, events):
     """Do not feed queued follow-ups into a previous host decision or its retries."""
+    if job.get("approval"):
+        return []
     if not isinstance(events, list):
         return events
     if job.get("combatHost") == "advance":
@@ -3228,6 +3234,12 @@ class HTTPAdapter:
     def respond(self, job, context):
         from bridge import media, persona, turn_context
 
+        if job.get("approval"):
+            try:
+                projected = turn_context.project({"job": job, "context": context}, {})
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
+            return self._infer(projected, "Follow context.approvalGuide. No tools or memory.", [])
         if self.persona_exchange is not None:
             context = persona.enrich(context, self.persona_exchange)
         snapshot = context.get("snapshot", {}) if isinstance(context, dict) else {}
@@ -4355,6 +4367,8 @@ def process_once(
             memory.sync(latest_view, cursor)
             synced_access = latest_view.get("accessRevision")
         intents = result.get("intents", [])
+        if job.get("approval"):
+            result.pop("memory", None)
         if job.get("encounterRequest"):
             result.pop("memory", None)
             if isinstance(intents, list) and any(

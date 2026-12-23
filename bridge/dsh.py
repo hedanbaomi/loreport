@@ -1174,6 +1174,8 @@ def bind_session(config, directory, turn, *, card=None):
     ]
     if history := _history_version(turn):
         identity.append(history)
+    if job.get("approval"):
+        identity.append(job["approval"])
     if job.get("encounterRequest"):
         identity.append(job["encounterRequest"])
     if library_version := _library_version(turn):
@@ -1182,7 +1184,7 @@ def bind_session(config, directory, turn, *, card=None):
     if revision is not None or card is not None:
         identity.append(client.archive_hash([revision, card]))
     scope_id = client.archive_hash(identity)
-    explicit = config["session"] if not private and not job.get("encounterRequest") else None
+    explicit = config["session"] if not private and not job.get("encounterRequest") and not job.get("approval") else None
     binding = directory / "dsh" / scope_id
     root = binding / "sessions"
     return binding, root, scope_id, explicit
@@ -1470,6 +1472,8 @@ def _validate_mcp_server(server):
 
 
 def _step_images(media_state, job):
+    if job.get("approval"):
+        return []
     media.require_trigger_media_delivered(media_state, job.get("event"))
     if not isinstance(media_state, dict):
         return []
@@ -1487,7 +1491,7 @@ def play(listener, turn, *, attempts=1, state=None, retry_hint=None):
     directory = _exchange_dir(listener)
     if attempts > 1:
         turn = persona.refresh_turn(directory, turn)
-    media_state = turn.get("context", {}).get("_media")
+    media_state = None if turn["job"].get("approval") else turn.get("context", {}).get("_media")
     if (
         attempts > 1
         and isinstance(media_state, dict)

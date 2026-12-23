@@ -111,8 +111,46 @@ class LiveBridgeTests(unittest.TestCase):
         self.human("seat.update", {"seat": self.seat, "role": "kp"})
         return route, inventory["version"], inventory["files"][0]["id"]
 
+    def test_private_review_reaches_file_bridge_without_a_chat_or_public_reply(self):
+        self.human("seat.update", {"seat": self.seat, "role": "kp", "wake": "host"})
+        self.human("room.settings", {"cardApproval": True})
+        player = Player(self.browser.base)
+        rid = self.room_id
+        path = "/api/rooms/" + rid
+        player.api("/api/register", {"name": "提灯人", "password": "fixture-password"})
+        player.api("/api/join", {"invite": self.browser.api(path)["invite"]})
+        player.action(rid, "game.card_create", {"name": "旅人"})
+        req = player.action(rid, "game.change", {
+            "change": {"kind": "core", "key": "HP", "value": 12},
+        })["requestId"]
+        adapter = FileAdapter(self.root / "exchange")
+
+        def sync():
+            process_once(self.server, self.memory, adapter, self.owner["id"], self.policy)
+
+        sync()
+        turn = mcp_stdio.tool(adapter.root, "next_turn", {})
+        self.assertEqual(turn["job"]["approval"], {"kind": "card", "id": req})
+        self.assertEqual(turn["context"]["snapshot"]["game"]["requests"][0]["change"]["value"], 12)
+        mcp_stdio.tool(adapter.root, "reply", {
+            "key": turn["key"], "text": "仅限主持",
+            "intents": [{"op": "game.review", "data": {"id": req, "approve": True}}],
+        })
+        sync()
+        sync()
+        follow = mcp_stdio.tool(adapter.root, "next_turn", {})
+        self.assertTrue(follow["job"]["action_receipts"][0]["ok"])
+        mcp_stdio.tool(adapter.root, "reply", {"key": follow["key"], "text": "不可出现在场内"})
+        sync()
+        self.assertEqual(self.server.state()["jobs"], [])
+        state = player.api(path)
+        self.assertEqual(state["game"]["requests"][0]["status"], "approved")
+        self.assertEqual(state["game"]["cards"][0]["core"]["HP"], 12)
+        self.assertFalse([e for e in state["events"] if e["channel"] == "ic"])
+
     def test_review_receipts_for_wrong_id_and_stale_archive(self):
-        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        # Exercise the legacy explicit-wake review path, including batch decisions.
+        self.human("seat.update", {"seat": self.seat, "role": "kp", "wake": "manual"})
         self.human("room.settings", {"cardApproval": True})
         player = Player(self.browser.base)
         player.api("/api/register", {"name": "船长", "password": "fixture-password"})
@@ -160,7 +198,8 @@ class LiveBridgeTests(unittest.TestCase):
                           and e["channel"] == "ic"], ["档案已变更，请重新提交"])
 
     def test_final_review_step_does_not_claim_cancelled_edits_were_approved(self):
-        self.human("seat.update", {"seat": self.seat, "role": "kp"})
+        # Exercise the legacy explicit-wake review path, including batch decisions.
+        self.human("seat.update", {"seat": self.seat, "role": "kp", "wake": "manual"})
         self.human("room.settings", {"cardApproval": True})
         player = Player(self.browser.base)
         rid = self.room_id

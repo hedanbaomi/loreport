@@ -60,7 +60,7 @@ function isPendingApproval(res, view) {
   return Boolean(view?.settings?.cardApproval && !hasPerm(view, "cards"));
 }
 
-function describeCardChange(change) {
+export function describeCardChange(change) {
   if (!change || typeof change !== "object") return "角色卡变更";
   const vaultDesc = describeVaultImportChange(change);
   if (vaultDesc) return vaultDesc;

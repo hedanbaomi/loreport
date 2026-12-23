@@ -849,6 +849,7 @@ class App:
                     rooms.allow(type(body["accessRevision"]) is int
                                 and body["accessRevision"] == state.get("accessRevision", 0),
                                 "席位可见范围已变化")
+                scheduler.check_approval_scope(state["scheduler"]["jobs"][job_id], op, data)
                 if active.get("finishOnly"):
                     rooms.allow(op in ("bridge.reply", "game.end_turn"),
                                 "已有操作执行，当前仅可由本人结束行动或回复")
@@ -890,7 +891,12 @@ class App:
                         ).run(action, payload),
                     )
                     result = {"draftPending": True} if resolution is None else {}
-                    if isinstance(resolution, dict) and resolution.get("discarded"):
+                    if active.get("approval"):
+                        if resolution and (resolution.get("needsHuman") or resolution.get("discarded")):
+                            cmd.emit("AI 主持未作决定，申请仍待人工审核。", [active["event"]["seat"], seat["id"]])
+                            if resolution.get("discarded"):
+                                result = {"discarded": True, "reason": "no_reviewer"}
+                    elif isinstance(resolution, dict) and resolution.get("discarded"):
                         result = {"discarded": True, "reason": "no_reviewer"}
                         notice_audience = list(
                             dict.fromkeys(
@@ -912,12 +918,14 @@ class App:
                     runtime = getattr(con, "runtime", None)
                     if runtime and ("eventId" in result or "draftPending" in result):
                         runtime.save_seat_health(state["id"], seat["id"], "ok")
-                    if "draftPending" in result:
-                        agent_accounts.record_reply(con, state, seat, "draft_pending", draft=job_id)
-                    elif "discarded" in result:
-                        agent_accounts.record_reply(con, state, seat, "discarded")
-                    elif "eventId" in result:
-                        agent_accounts.record_reply(con, state, seat, "published")
+                    # The lobby lastReply describes chat, never private decisions.
+                    if not active.get("approval"):
+                        if "draftPending" in result:
+                            agent_accounts.record_reply(con, state, seat, "draft_pending", draft=job_id)
+                        elif "discarded" in result:
+                            agent_accounts.record_reply(con, state, seat, "discarded")
+                        elif "eventId" in result:
+                            agent_accounts.record_reply(con, state, seat, "published")
                 elif op == "room.archive":
                     result = scheduler.defer_archive(state, seat, job_id, data)
                 else:
@@ -961,7 +969,7 @@ class App:
             draft = (state.get("scheduler", {}).get("drafts", {}).get(data.get("id"))
                      if op == "ai.draft" else None)
             result = cmd.run(op, data)
-            if draft:
+            if draft and not draft.get("approval"):
                 draft_seat = state["seats"].get(draft["seat"])
                 if draft_seat:
                     agent_accounts.record_reply(
