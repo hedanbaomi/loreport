@@ -55,6 +55,7 @@ function setBackground(field, scene, view) {
     (n, s) => (Math.imul(n, 31) + Number(s === "?")) >>> 0, 0) : 0;
   const url = masked ? "/api/rooms/" + view.id + "/tactical-backgrounds/" + scene.id +
     "?rev=" + Number(scene.revision) + "&v=" + version : artURL(view, "background", key);
+  field.classList.toggle("is-aligned", !!scene.tactical.aligned && !personal);
   field.dataset.theme = isUpload(key) ? "uploaded" : key;
   if (url) field.style.setProperty("--world", 'url("' + url + '")');
   else field.style.removeProperty("--world");
@@ -68,7 +69,8 @@ function line(a, b, cls) {
 }
 
 export function mountBoard(parent, pick) {
-  const plane = el("div", { class: "tac-plane" });
+  const backplate = el("div", { class: "tac-backplate" });
+  const plane = el("div", { class: "tac-plane" }, backplate);
   const size = el("div", { class: "tac-sizer" }, plane);
   const port = el("div", { class: "tac-port", tabIndex: 0, "aria-label": "战场，可滚动查看" }, size);
   const layer = el("div", { class: "tac-traces" });
@@ -77,6 +79,7 @@ export function mountBoard(parent, pick) {
   const buttons = el("div", { class: "tac-zoom" });
   field.append(readout, buttons);
   parent.append(field);
+  let flat = false, lastPreview;
   let grid, scene, actor, scale = 1, zoom = null, drag;
   const cells = new Map(), tokens = new Map();
 
@@ -124,7 +127,45 @@ export function mountBoard(parent, pick) {
     type: "button", title: "显示格号", "aria-pressed": "false",
     onClick: () => labels.setAttribute("aria-pressed", String(plane.classList.toggle("is-labelled"))),
   }, "格号");
-  buttons.append(labels);
+  const projection = el("button", { type: "button", title: "切换俯视与等距", "aria-pressed": "false",
+    onClick: () => {
+      if (!grid || stroke) return;
+      flat = !flat;
+      projection.textContent = flat ? "等距" : "俯视";
+      projection.setAttribute("aria-pressed", String(flat));
+      stopAllWalks();
+      grid.project(flat);
+      layout();
+      for (const cell of grid.cells.values()) {
+        const tile = cells.get(cell.id);
+        Object.assign(tile.style, point(cell));
+        if (tile.nextElementSibling?.classList.contains("tac-prop")) Object.assign(tile.nextElementSibling.style, point(cell));
+      }
+      for (const t of scene.tokens) Object.assign(tokens.get(t.id).style, placement(grid.cells.get(t.at), t.size));
+      zoom = 1;
+      if (lastPreview) preview(...lastPreview);
+      resize(true);
+    } }, "俯视");
+  buttons.append(projection, labels);
+  port.addEventListener("wheel", e => {
+    if (!grid || stroke || !e.deltaY || e.shiftKey) return;
+    e.preventDefault();
+    const before = plane.getBoundingClientRect();
+    const x = (e.clientX - before.left) / scale, y = (e.clientY - before.top) / scale;
+    changeZoom(Math.exp(Math.max(-.3, Math.min(.3, -e.deltaY * .002))));
+    const after = plane.getBoundingClientRect();
+    port.scrollBy(after.left + x * scale - e.clientX, after.top + y * scale - e.clientY);
+  }, { passive: false });
+
+  function layout() {
+    field.classList.toggle("is-flat", flat);
+    const rows = scene.tactical.rows;
+    Object.assign(backplate.style, {
+      width: px(rows[0].length * 88), height: px(rows.length * 88),
+      left: px(flat ? 26 : rows.length * 64 + 26), top: px(flat ? 54 : 116),
+      transform: flat ? "none" : "matrix(0.72727273,0.36363636,-0.72727273,0.36363636,0,0)",
+    });
+  }
   for (const [label, action, desc] of [
     ["−", 0.78, "缩小"], ["全图", "fit", "查看全图"], ["聚焦", "focus", "聚焦角色"], ["＋", 1.28, "放大"],
   ]) {
@@ -141,6 +182,8 @@ export function mountBoard(parent, pick) {
   // Invert the diamond projection. Crossing a grid corner counts as one diagonal.
   function position(e) {
     const origin = grid.at(0, 0), bounds = plane.getBoundingClientRect();
+    if (flat) return { x: ((e.clientX - bounds.left) / scale - origin.left) / 88 + .5,
+      y: ((e.clientY - bounds.top) / scale - origin.top) / 88 + .5 };
     const u = ((e.clientX - bounds.left) / scale - origin.left) / 128;
     const v = ((e.clientY - bounds.top) / scale - origin.top) / 64;
     return { x: u + v + .5, y: v - u + .5 };
@@ -211,7 +254,10 @@ export function mountBoard(parent, pick) {
   });
   plane.addEventListener("pointerover", e => {
     const cell = grid?.cells.get(e.target.closest("[data-cell]")?.dataset.cell);
-    if (cell) readout.textContent = describe(cell);
+    if (cell) {
+      const cost = lastPreview?.[2]?.get(cell)?.cost;
+      readout.textContent = describe(cell) + (cost ? " · 消耗 " + cost + " 格" : "");
+    }
   });
 
   const walks = new Map();
@@ -258,10 +304,18 @@ export function mountBoard(parent, pick) {
   function update(next, view) {
     const first = scene?.id !== next.id;
     const previous = first ? [] : scene.tokens;
-    if (first) stroke = null;
+    if (first) {
+      stroke = null;
+      flat = !!next.tactical.aligned;
+      projection.textContent = flat ? "等距" : "俯视";
+      projection.setAttribute("aria-pressed", String(flat));
+    }
     scene = next;
     const battle = view.game?.encounters?.active;
     grid = gridFor(scene, battle?.scene === scene.id ? battle.zones : []);
+    grid.project(flat);
+    layout();
+    lastPreview = null;
     setBackground(field, scene, view);
     const active = new Set();
     for (const cell of grid.cells.values()) {
@@ -277,14 +331,20 @@ export function mountBoard(parent, pick) {
       active.add(cell.id);
       Object.assign(node.style, point(cell));
       node.dataset.kind = cell.kind;
+      node.classList.toggle("is-lit", cell.lit);
+      node.classList.toggle("is-dark", !!scene.tactical.environment?.dark && !cell.lit && cell.kind !== "fog");
+      node.dataset.memory = cell.remembered ? cell.memory : "";
+      node.dataset.object = cell.door ? (cell.door.open ? "open" : "closed") : cell.window ? "window" :
+        cell.lamp ? (cell.lamp.on ? "light" : "off") : "";
       node.classList.toggle("is-web", !!cell.web);
       node.title = describe(cell);
       node.setAttribute("aria-label", node.title);
       node.hidden = cell.kind === "void";
-      node.dataset.note = cell.marks?.length ? "◆" : /^[A-Z]$/.test(cell.symbol) ? cell.symbol : "";
+      node.dataset.note = ({ open: "门开", closed: "门闭", window: "窗", light: "☀", off: "☼" })[node.dataset.object] ||
+        (cell.marks?.length ? "◆" : /^[A-Z]$/.test(cell.symbol) ? cell.symbol : "");
       let prop = node.nextElementSibling;
       if (!prop?.classList.contains("tac-prop")) prop = null;
-      if (cell.kind !== "void" && (cell.art || ["cover", "wall", "difficult", "hazard"].includes(cell.kind))) {
+      if (!cell.window && !cell.door && cell.kind !== "void" && (cell.art || ["cover", "wall", "difficult", "hazard"].includes(cell.kind))) {
         if (!prop) {
           prop = el("span", { class: "tac-prop" });
           node.after(prop);
@@ -314,6 +374,8 @@ export function mountBoard(parent, pick) {
         plane.append(node);
       }
       const life = vitals(view.game, t);
+      const prior = node.vitals;
+      node.vitals = { hp: life.hp, tags: life.tags.join("、"), card: life.card?.id };
       const anchor = grid.cells.get(t.at);
       const size = Math.min(2.15, 1 + 0.46 * (t.size - 1));
       Object.assign(node.style, placement(anchor, t.size), {
@@ -328,28 +390,52 @@ export function mountBoard(parent, pick) {
       node.classList.toggle("is-current", scene.current === t.id);
       node.classList.toggle("is-out", life.unit?.active === false);
       node.replaceChildren(figure(t, view), el("span", { class: "tac-name" }, t.name,
-        life.ratio !== null ? el("i", { style: { width: life.ratio * 100 + "%" } }) : null));
+        life.ratio !== null ? el("i", { style: { width: life.ratio * 100 + "%" } }) : null),
+        life.tags.length ? el("span", { class: "tac-condition", title: life.tags.join("、") }, life.tags[0]) : null);
+      // A visual delta between authorized snapshots. No inference from a roll.
+      if (!first && prior && prior.card === node.vitals.card && !reducedMotion.matches) {
+        const change = life.hp != null && prior.hp != null ? life.hp - prior.hp : 0;
+        if (change || prior.tags !== node.vitals.tags) {
+          const badge = el("span", { class: "tac-change " + (change < 0 ? "is-hit" : "") },
+            change ? (change > 0 ? "+" : "") + change + " HP" : life.tags[0] || "状态解除");
+          node.append(badge);
+          badge.addEventListener("animationend", () => badge.remove(), { once: true });
+        }
+      }
     }
     plane.append(layer);
     if (first) zoom = null;
     return grid;
   }
 
-  function preview(selected, target, routes, aim) {
+  function preview(selected, target, routes, aim, inspect = false) {
+    lastPreview = [selected, target, routes, aim, inspect];
     const focus = actor?.id !== selected?.id;
     actor = selected;
     const route = routes?.get(target);
     const dest = new Set(route ? grid.square(target, actor.size) : []);
-    plane.classList.toggle("is-moving", Boolean(routes));
+    plane.classList.toggle("is-moving", Boolean(routes) && !inspect);
+    plane.classList.toggle("is-surveying", inspect);
     clear(layer);
     for (const [id, node] of cells) {
       const cell = grid.cells.get(id);
       node.classList.toggle("is-own", !!actor && cell.token === actor);
-      node.classList.toggle("is-reachable", routes?.has(cell) || false);
+      const move = routes?.get(cell);
+      const over = move && actor.remaining != null && move.cost > actor.remaining;
+      node.classList.toggle("is-reachable", Boolean(move && !over));
+      node.classList.toggle("is-over", Boolean(over));
+      node.dataset.cost = move ? String(move.cost) : "";
       node.classList.toggle("is-zone", aim?.area.includes(cell) || false);
       node.classList.toggle("is-target", cell === target || dest.has(cell));
     }
     for (const [id, node] of tokens) node.classList.toggle("is-selected", actor?.id === id);
+    for (const prop of plane.querySelectorAll(".tac-prop")) {
+      const cell = grid.cells.get(prop.previousElementSibling.dataset.cell);
+      prop.classList.toggle("is-faded", !!cell && scene.tokens.some(t => {
+        const p = grid.center(t);
+        return Math.abs(p.left - cell.left) < 70 && cell.top >= p.top && cell.top - p.top < 100;
+      }));
+    }
     if (route) {
       let last = grid.cells.get(actor.at);
       for (const step of route.path) {
@@ -362,7 +448,7 @@ export function mountBoard(parent, pick) {
   }
 
   function play(aim, mode, result) {
-    if (!aim || !plane.isConnected) return;
+    if (!aim || !plane.isConnected || reducedMotion.matches) return;
     const fx = el("div", { class: "tac-fx", "data-fx": mode });
     fx.append(line(aim.a, aim.b, "tac-travel"));
     for (const cell of aim.area) fx.append(el("i", { class: "tac-wave", style: point(cell) }));

@@ -32,6 +32,12 @@ export function openArtLibrary(initial, act) {
   const isLive = () => !signal.aborted;
   const tabs = el("div", { class: "art-tabs", role: "group", "aria-label": "素材类别" });
   const gallery = el("div", { class: "art-gallery" });
+  const search = el("input", { type: "search", "aria-label": "搜索战棋素材",
+    placeholder: "按名称或素材编号搜索", maxLength: 80, onInput: () => {
+      selected = null;
+      gallery.scrollTop = 0;
+      renderGallery();
+    } });
   const note = el("span", { class: "field-hint" });
   const file = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true,
     "aria-label": "选择战棋图片", "data-testid": "art-file" });
@@ -83,8 +89,11 @@ export function openArtLibrary(initial, act) {
       gallery.replaceChildren(monsterGallery(view, chooseItem));
       return;
     }
-    const uploaded = items.filter(item => item.kind === kind);
-    const stock = Object.entries(stocks[kind]).map(([id, name]) => ({ id, name, kind }));
+    const query = search.value.trim().toLowerCase();
+    const matches = item => [item.name, item.id, item.id === "pin" ? "头像 姓名" : ""]
+      .some(text => text.toLowerCase().includes(query));
+    const uploaded = items.filter(item => item.kind === kind && matches(item));
+    const stock = Object.entries(stocks[kind]).map(([id, name]) => ({ id, name, kind })).filter(matches);
     const section = (title, array) => el("section", null, el("h4", null, title),
       el("div", { class: "art-grid", "data-kind": kind }, array.map(item =>
         button([el("span", { class: "art-picture" }, thumbnail(view, item)),
@@ -92,7 +101,8 @@ export function openArtLibrary(initial, act) {
           () => chooseItem(item), { "data-art": item.id, "aria-label": item.name,
             "aria-pressed": String(item.id === selected?.id), title: item.name }))));
     gallery.replaceChildren(...(uploaded.length ? [section(editor ? "本团上传" : "我的上传", uploaded)] : []),
-      section("内置素材", stock));
+      ...(stock.length ? [section("内置素材", stock)] : []),
+      ...(!stock.length && !uploaded.length ? [el("p", { class: "field-hint" }, "当前分类没有符合条件的素材。")] : []));
     if (isUpload(selected?.id) && !uploaded.some(x => x.id === selected.id)) selected = null;
     updateActions();
   }
@@ -101,6 +111,8 @@ export function openArtLibrary(initial, act) {
     gallery.scrollTop = 0;
     monsters = next === "monsters";
     kind = monsters ? "token" : next;
+    search.hidden = monsters;
+    search.value = "";
     choose.hidden = monsters;
     uploadHint.hidden = monsters;
     const preset = editor ? scene?.tactical.theme : personalTheme(view, scene);
@@ -152,6 +164,7 @@ export function openArtLibrary(initial, act) {
       if (!isLive()) return;
       if (!items.some(item => item.id === result.id)) items = [...items, result];
       reset();
+      search.value = "";
       renderGallery();
       chooseItem(result);
       gallery.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
@@ -215,7 +228,7 @@ export function openArtLibrary(initial, act) {
     buildBody(body) {
       body.append(el("div", { class: "art-tools" }, tabs, choose), file, uploadBox,
         el("div", { class: "art-info" }, note, uploadHint),
-        settings, gallery);
+        settings, search, gallery);
     },
     buildFooter(footer) { footer.append(status, remove, follow, apply); },
   });

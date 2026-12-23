@@ -232,12 +232,22 @@ def _masked_background(raw, board):
         rgb = Image.new("RGB", src.size, "#0d171e")
         rgba = src.convert("RGBA")
         rgb.paste(rgba, mask=rgba.getchannel("A"))
-        image = ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
+        # Mask aligned art at source resolution before any resampling, so a
+        # filter cannot mix undisclosed pixels into a neighbouring visible cell.
+        if board.get("aligned"):
+            size = rgb.size
+            image = rgb
+        else:
+            image = ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
     mask = Image.new("L", size, 0)
     draw = ImageDraw.Draw(mask)
     for y, row in enumerate(rows):
         for x, symbol in enumerate(row):
             if symbol == "?" or tactical.kind(board, (x, y)) == "void":
+                continue
+            if board.get("aligned"):
+                w, h = size[0] / len(row), size[1] / len(rows)
+                draw.rectangle((round(x*w), round(y*h), round((x+1)*w)-1, round((y+1)*h)-1), fill=255)
                 continue
             cx, cy = (len(rows) + x - y) * 64 + 26, (x + y) * 32 + 148
             draw.polygon([(round((cx + dx) * scale), round((cy + dy) * scale))

@@ -87,6 +87,15 @@ class PreviousReleaseTests(unittest.TestCase):
                             "visibility": "all",
                         },
                     )
+                    # Some releases predate tactical maps. Exercise a real v1
+                    # character-grid save whenever the selected baseline has them.
+                    if (Path(PREVIOUS) / "tactical.py").is_file():
+                        keeper.action(rid, "scene.tactical", {
+                            "version": 1, "name": "Old crossing", "activate": True,
+                            "rows": [".~#", "..A"], "legend": {"A": {"name": "Pit", "kind": "hazard"}},
+                            "tokens": [{"at": "A1", "seat": player.api(path)["me"]["id"],
+                                        "name": "Scout", "sight": 350}],
+                        })
                     request = uid()
                     payload = {"channel": "ic", "text": "Original clue"}
                     event = player.action(rid, "chat.send", payload, request)

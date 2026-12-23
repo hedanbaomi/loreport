@@ -586,6 +586,15 @@ def _campaign_projection(room, seat):
         rules["initiativeClear"] = {"revision": revision}
     if room.get("game", {}).get("encounters"):
         rules["encounters"] = encounters.project(room, seat, maps)
+    if seat.get("kind") == "ai" and seat.get("role") == "pl":
+        import tactical
+
+        board = next((item for item in maps["items"] if item["id"] == maps["active"] and "tactical" in item), None)
+        actor = board and next((t for t in board["tokens"] if t.get("canAct")), None)
+        if actor:
+            active = rules.get("encounters", {}).get("active") or {}
+            zones = active.get("zones", ()) if active.get("scene") == board["id"] else ()
+            board["tactical"]["reach"] = tactical.movement_preview(board, actor, zones)
     result = {"game": rules, "scenes": maps}
     if room.get("scenes", {}).get("artwork"):
         from tactical_assets import catalog, project_portraits
@@ -1244,6 +1253,9 @@ class Commands:
                 g.get("ended"),
                 g.get("reaction"),
             )
+            # Reactions suspend an action without refreshing the acting piece's budget.
+            if before[:3] != after[:3]:
+                g["_movementTurn"] = uid()
             before_reaction = before[4]
             after_reaction = after[4]
             reaction_completed = (
@@ -1878,6 +1890,7 @@ class Commands:
                         item["visibility"] = _strip_seat(item["visibility"])
             if isinstance(scene.get("explored"), dict):
                 scene["explored"].pop(sid, None)
+            scene.get("_memory", {}).pop(sid, None)
             if isinstance(scene.get("proposals"), list):
                 scene["proposals"] = [
                     p for p in scene["proposals"] if p.get("seat") != sid

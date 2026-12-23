@@ -139,7 +139,26 @@ export function draftScene(data, view) {
     if (!/^[A-Z]$/.test(s) || typeof legend[s]?.name !== "string" || kind === "fog" ||
         !Object.hasOwn(symbols, kind)) throw new Error("地形未定义：" + s);
   }
-  const scene = { id: "preview", tactical: { rows, theme, legend, diagonal }, tokens: [] };
+  if (data.environment !== undefined) {
+    const env = data.environment;
+    if (!env || typeof env !== "object" || Array.isArray(env)) throw new Error("请检查动态场景。");
+    const used = new Set();
+    for (const [key, limit] of [["doors", 64], ["windows", 128], ["lights", 32]]) {
+      const values = env[key] === undefined ? [] : env[key];
+      if (!Array.isArray(values) || values.length > limit) throw new Error("请检查门窗和光源数量。");
+      for (const item of values) {
+        const at = key === "windows" ? item : item?.at;
+        if (typeof at !== "string" || !/^[a-x][1-9][0-9]?$/i.test(at)) throw new Error("请检查设施格号。");
+        const id = at.toUpperCase(), [x, y] = coords(id);
+        const s = rows[y]?.[x];
+        if (used.has(id) || !s || ["wall", "void", "cover"].includes(legend[s]?.kind || kinds[s])) {
+          throw new Error(id + " 的门窗或光源重复、越界或被地形阻挡。");
+        }
+        used.add(id);
+      }
+    }
+  }
+  const scene = { id: "preview", tactical: { rows, theme, legend, diagonal, aligned: data.aligned, environment: data.environment }, tokens: [] };
   const grid = gridFor(scene);
   const taken = new Set();
   for (const [index, spec] of tokens.entries()) {
@@ -173,15 +192,25 @@ export function gridFor(scene, zones = []) {
   const cells = new Map(), footprints = new Map();
   const at = (x, y) => cells.get(cellName(x, y));
   const fromXY = p => at(Math.floor(p.x / scene.grid_size), Math.floor(p.y / scene.grid_size));
-  const iso = (x, y) => ({ left: (rows.length + x - y) * 64 + 26, top: (x + y) * 32 + 148 });
+  let topDown = false;
+  const iso = (x, y) => topDown ? { left: x * 88 + 70, top: y * 88 + 98 } : ({ left: (rows.length + x - y) * 64 + 26, top: (x + y) * 32 + 148 });
   const width = (rows.length + cols) * 64 + 52;
   const height = (rows.length + cols) * 32 + 196;
   rows.forEach((row, y) => [...row].forEach((s, x) => {
     const id = cellName(x, y);
-    const kind = legend[s]?.kind || kinds[s];
-    const name = legend[s]?.name || labels[kind];
+    const env = scene.tactical.environment;
+    const door = env?.doors?.find(d => d.at.toUpperCase() === id);
+    const lamp = env?.lights?.find(l => l.at.toUpperCase() === id);
+    const window = env?.windows?.some(w => w.toUpperCase() === id);
+    const memory = scene.tactical.memory?.[y]?.[x];
+    const remembered = s === "?" && memory && memory !== "?";
+    const kind = door && !door.open ? "wall" : window ? "cover" : legend[s]?.kind || kinds[s];
+    const name = remembered ? "曾探索 · " + labels[kinds[memory]] :
+      door ? (door.open ? "敞开的门" : "关闭的门") : window ? "窗 · 可见不可通行" :
+      lamp ? (lamp.on ? "照明中" : "已熄灭") + " · 半径 " + lamp.radius + " 格" : legend[s]?.name || labels[kind];
     const solid = ["wall", "cover", "void", "fog"].includes(kind);
-    cells.set(id, { id, x, y, kind, solid, name, art: legend[s]?.art, symbol: s, ...iso(x, y) });
+    cells.set(id, { id, x, y, kind, solid, name, door, lamp, window, remembered, memory,
+      lit: scene.tactical.lit?.[y]?.[x] === "1", art: legend[s]?.art, symbol: s, ...iso(x, y) });
   }));
   for (const zone of zones) for (const id of zone.cells) {
     const cell = cells.get(id);
@@ -287,14 +316,46 @@ export function gridFor(scene, zones = []) {
     const lines = parts(actor).flatMap(a => targets.map(b => sightLine(a, b)));
     lines.sort((a, b) => Number(a.blocked) - Number(b.blocked) || a.length - b.length ||
       Number(a.cover) - Number(b.cover));
-    const area = shape?.shape === "square"
+    let area = shape?.shape === "square"
       ? square(target, shape.size).filter(c => c && !["void", "fog"].includes(c.kind))
       : radius || shape ? [...cells.values()].filter(c =>
       !["void", "fog"].includes(c.kind) && distance(c, target) <= (shape?.size ?? radius)) : targets;
+    // Only free-form roll cues use these templates. Encounter actions retain
+    // their server-defined square anchor and radius semantics.
+    if (shape === "circle") {
+      area = area.filter(c => Math.hypot(c.x - target.x, c.y - target.y) <= radius);
+    } else if (shape === "line" || shape === "cone") {
+      const origin = cells.get(actor.at);
+      const dx = target.x - origin.x, dy = target.y - origin.y;
+      const length = Math.max(Math.abs(dx), Math.abs(dy));
+      const allowed = c => c && !["void", "fog"].includes(c.kind);
+      area = [];
+      if (length && shape === "line") {
+        for (let n = 1; n <= radius; n++) {
+          const c = at(origin.x + Math.round(dx*n/length), origin.y + Math.round(dy*n/length));
+          if (!allowed(c)) break;
+          area.push(c);
+          if (c.kind === "wall") break;
+        }
+      } else if (length) {
+        area = [...cells.values()].filter(c => {
+          const x = c.x - origin.x, y = c.y - origin.y;
+          const forward = dx*x + dy*y;
+          return allowed(c) && distance(c, origin) <= radius && forward > 0 &&
+            Math.abs(dx*y - dy*x) <= forward && !sightLine(origin, c).blocked;
+        });
+      }
+    }
     const affected = [...new Set(area.map(c => c.token).filter(Boolean))];
     return { ...lines[0], area, affected };
   }
-  return { cells, at, fromXY, center, parts, square, width, height, routes, trace, aim };
+  function project(flat) {
+    topDown = flat;
+    this.width = flat ? cols * 88 + 52 : width;
+    this.height = flat ? rows.length * 88 + 120 : height;
+    for (const cell of cells.values()) Object.assign(cell, iso(cell.x, cell.y));
+  }
+  return { cells, at, fromXY, center, parts, square, width, height, routes, trace, aim, project };
 }
 
 /** Honor the card projection, including fuzzy health and hidden status fields. */
@@ -323,5 +384,5 @@ export function vitals(game, t) {
   }
   const ratio = Number.isFinite(hp) && max > 0 ? Math.max(0, Math.min(hp / max, 1)) : null;
   const text = Number.isFinite(hp) ? String(hp) + (max > 0 ? " / " + max : "") : card?.condition || "";
-  return { text, ratio, tags, card, unit };
+  return { text, ratio, tags, card, unit, hp: Number.isFinite(hp) ? hp : null };
 }

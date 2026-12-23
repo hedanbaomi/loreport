@@ -600,8 +600,14 @@ await act("game.card_sync", {
 
 ### 可选战棋扩展
 
+- `scene.tactical` 仍使用 v1。可加 `aligned:true` 标出校准后的本团背景。浏览器本地解析静态图片或通用 VTT 包，只上传裁好的位图，再用原建图命令提交字符格和设施。上传与建图各有回执。
+- `environment` 含 `vision`、`dark` 和三个可选数组 `doors:[{at,open}]`、`windows:[格号]`、`lights:[{at,on,radius}]`。每格最多一件设施，须在可通行的地形上。不能在棋子脚下关门。字段上限见 [Schema](tactical-map.schema.json)。
+- 地图管理者可用 `scene.settings` 提交 `{scene,door:{at,open}}` 或 `{scene,light:{at,on}}` 设置明确状态。也可传完整 `environment` 替换设施层。三种操作互斥。地形和设施修改可附 `mapRevision`，取本席地图的 `revision`，过期时刷新再操作。网络重试沿用原动作 ID。
+- 同时开启 `fog` 和 `environment.vision` 时，普通席位只收到当前可见的格子和设施。`rows` 用 `#` 表示关门，用 `+` 表示窗，旧版仍能判断通行。未知格为 `?`。`memory` 只保留不可见格上次见到的基础地形，手动遮盖优先。`lit` 以 1 标出本席看得见且有灯光的格子。辅助客户端逐格求交。普通地图与旧战棋的探索逻辑不变。
+- 可为棋子或模板单位设置 `stride`，取 1–100 的整数或 `null`。设置后投影提供 `remaining`。服务器只统计本行动回合已写入的移动，临时响应不会刷新额度。超额由主持裁决，审批重算整条路径。AI 玩家当前可操作棋子的 `tactical.reach` 仅按本席可见信息估算。
+
 - `scene.tactical` 可以使用内置素材、公开图鉴编号或本团同类别的上传编号，拒绝自定义外链。首个场景默认激活，也可显式指定 `activate`。`scene.settings` 可传 `tiles:{"C3":"."}` 更新地形。也可使用 `{scene,theme}` 换战棋背景，或 `{scene,terrain:{at,name,kind,art}}` 给单格设定图例。不能同时传 `terrain` 和 `tiles`。网格类型与格长保持固定。`scene.token` 支持 `at,size,side,art`，管理员可调整位置和先攻绑定。
-- `game.roll` 可选 `data.tactical:{scene,actor,mode,to,target?,radius?}`。单体使用 `target` 棋子 ID，范围使用 `radius`。仅当前场景的合法行动者或战斗主持可附带演出。地图 `effects[]` 最多 8 条，含 `roll,actor,from,to,mode,target?,radius?`。只消费可见棋子、位置和已获授权的骰点交集，按 `roll` 去重，不重复结算。
+- `game.roll` 可选 `data.tactical:{scene,actor,mode,to,target?,radius?,shape?}`。单体使用 `target` 棋子 ID，范围使用 `radius`，可选形状为 `square`、`circle`、`cone` 或 `line`，仅用于预览和播放。仅当前场景的合法行动者或战斗主持可附带演出。地图 `effects[]` 最多 8 条，含 `roll,actor,from,to,mode,target?,radius?,shape?`。只消费可见棋子、位置和已获授权的骰点交集，按 `roll` 去重，不重复结算。
 - `scene.move` 的 `data` 可传 `{scene,id,to:"C3"}`。`to` 与连续坐标及路径互斥。旧客户端在战棋图上给出的坐标按格吸附，服务端统一计算路径和占格。玩家开战后须在当前场景行动。移动返回 `{ok:true,to,cost,pending}`，`pending` 为真时必须等 `scene.approve`。服务端重验回合、路径与占地。
 - `scenes.items[].tactical` 含 `version,theme,rows,legend,diagonal`。迷雾下的未知格返回 `?`，图例只列可见符号。棋子额外含 `at,size,side,art,canAct`。`canAct` 表示当前玩家可以用此棋子执行战棋行动，主持权限另外核验。代理不继承原玩家视野，已隐藏的棋子不会继续探索。申请额外含 `to,cost`。俯视 PNG 与战棋菱形视图共享坐标和席位权限。战棋不创建第二份先攻表、角色卡或骰点记录。
 - 普通地图的命令和响应保持不变。完整 [字段结构](tactical-map.schema.json) 与 [示例、错误和重试](tactical-maps.md)。
@@ -619,7 +625,7 @@ await act("game.card_sync", {
 | --- | --- |
 | `POST /api/rooms/{rid}/tactical-assets?kind=background` | `kind` 取 `background`、`token` 或 `terrain`。二进制请求附 `X-Filename`，使用 URL 编码的 1–24 字素材名。也支持 JSON 的 `filename` 与 Base64 `data`。返回一项素材元数据。仅未封存战役的玩家、主持和副主持可上传，校验静态位图并重新编码。 |
 | `GET /api/rooms/{rid}/tactical-assets/{hex}` | 去掉 `room:` 前缀后的 24 位编号。上传人、地图管理员或本席投影中可见此图的成员可读，响应为私有、不缓存。其他战役不可引用或下载。 |
-| `GET /api/rooms/{rid}/tactical-backgrounds/{sceneId}` | 读取有权限的指定战棋背景。开启迷雾时，普通成员投影为 `theme:"masked"`，客户端只加载本席的等距底图，未揭示部分和界外格在服务端已遮黑。 |
+| `GET /api/rooms/{rid}/tactical-backgrounds/{sceneId}` | 读取有权限的指定战棋背景。开启迷雾时，普通成员投影为 `theme:"masked"`，客户端只加载本席底图。校准背景按原图方格遮罩，旧背景按等距菱形遮罩，未揭示部分和界外格在服务端已遮黑。 |
 | `POST /api/rooms/{rid}/tactical-assets/{hex}/delete` | 发送空对象 `{}`。本团上传者或地图管理员可以移除闲置素材。其他地图仍有绑定则拒绝，返回 `{ok:true}` 表示删除成功。 |
 
 素材保存在按房间区分的 `map_assets`，清单随战役的冷场景数据存储，不进入聊天记录、公共静态目录和个人卡库。更换图片会通知同桌更新。玩家的个人战棋背景选择按房间、席位、战棋 ID 保存在浏览器中，未改动桌面背景设置。

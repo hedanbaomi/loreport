@@ -1,5 +1,6 @@
 import { el, openModal, toast } from "./dom.js";
 import { cellName, choices, draftScene, mapExamples } from "./tactical-grid.js";
+import { workshop } from "./tactical-editor.js";
 import { mountBoard } from "./tactical-board.js";
 
 export const button = (label, action, props = {}) => el("button", { type: "button", onClick: action, ...props }, label);
@@ -12,10 +13,12 @@ const select = items => el("select", null,
   items.map(([value, label]) => el("option", { value }, label)));
 
 function bindRoster(layout, units) {
+  const blocked = new Set([...(layout.environment?.windows || []),
+    ...(layout.environment?.doors || []).filter(d => !d.open).map(d => d.at)]);
   const spots = layout.tokens.map(t => t.at);
   layout.rows.forEach((row, y) => [...row].forEach((symbol, x) => {
     const cell = cellName(x, y);
-    if (symbol === "." && !spots.includes(cell)) spots.push(cell);
+    if (symbol === "." && !blocked.has(cell) && !spots.includes(cell)) spots.push(cell);
   }));
   if (units.length > spots.length) throw new Error("可用空格不足，请先扩大地图。");
   layout.tokens = units.map((u, index) => ({
@@ -25,18 +28,22 @@ function bindRoster(layout, units) {
 }
 
 export function designMap(view, act, activate = false) {
+  view = { ...view, tacticalAssets: [...(view.tacticalAssets || [])] };
+  const controller = new AbortController();
   const units = (view.game?.initiative || []).filter(u => !u.hidden && u.active);
   const editor = el("textarea", {
     rows: "15", spellcheck: "false", "data-testid": "tactical-json", "aria-label": "战棋地图 JSON",
     style: { fontFamily: "monospace", fontSize: "13px", whiteSpace: "pre", minHeight: "150px" },
   });
-  const template = select(mapExamples);
+  const available = (view.scenes?.items || []).filter(s => s.tactical);
+  const template = select([...mapExamples, ...available.map(s => ["room/" + s.id, "本团地形 · " + s.name])]);
   template.setAttribute("aria-label", "地图示例");
   const theme = select([["", "按地图设定"], ...Object.entries(choices(view, "background"))]);
   const bind = el("input", { type: "checkbox", checked: units.length > 0, disabled: !units.length });
   const form = el("div", { class: "tac-form" });
   const preview = el("div", { class: "tac-draft", hidden: true });
   const summary = el("span", { class: "field-hint" });
+  const visual = workshop(view, editor, theme, controller.signal);
   let loading = 0, board;
   const read = () => {
     const json = JSON.parse(editor.value);
@@ -78,24 +85,42 @@ export function designMap(view, act, activate = false) {
     const key = ++loading;
     const original = editor.value;
     try {
+      const existing = available.find(s => template.value === "room/" + s.id);
+      if (existing) {
+        // Copy only the projected layout. Never copy a private roster, proposals or turn state.
+        const { version, theme, aligned, diagonal, legend, environment } = existing.tactical;
+        const { name, visibility, scale, unit, fog } = existing;
+        const rows = [...existing.tactical.rows];
+        for (const at of [...(environment?.windows || []), ...(environment?.doors || []).filter(d => !d.open).map(d => d.at)]) {
+          const x = at.charCodeAt(0) - 65, y = Number(at.slice(1)) - 1;
+          rows[y] = rows[y].slice(0, x) + "." + rows[y].slice(x + 1);
+        }
+        const layout = { version, name: (name + " · 副本").slice(0, 100), visibility, scale, unit, fog,
+          theme, aligned, diagonal, rows, legend, environment, tokens: [] };
+        if (bind.checked) bindRoster(layout, units);
+        visual.write(layout);
+        return;
+      }
       const res = await fetch("/v3/media/tactical/" + template.value + ".json");
       if (!res.ok) throw new Error("读取示例地图失败");
       const layout = await res.json();
       if (key !== loading || original !== editor.value) return;
       if (bind.checked) bindRoster(layout, units);
-      editor.value = JSON.stringify(layout, null, 2);
+      visual.write(layout);
     } catch (err) {
       toast(err.message, "error");
     }
   }
-  openModal({
+  const modal = openModal({
     title: activate ? "新建并启用战棋地图" : "新建战棋地图", wide: true,
-    onClose: () => board?.destroy(),
+    onClose: () => { controller.abort(); board?.destroy(); },
     buildBody(body) {
       body.append(form, preview);
       form.append(
         el("div", { class: "form-row" }, template, button("载入示例", fill)),
-        field("战棋背景", theme),
+        visual.importer, visual.root,
+        available.length ? el("small", { class: "field-hint" },
+          "可从上方列表复用本团地图的地形与设施。新图保留原图可见范围，不复制棋子、迷雾记录或回合。") : null,
         el("label", { class: "checkbox-row" }, bind, "载入时套用当前在场的公开先攻单位（" + units.length + "）"),
         el("span", { class: "field-hint" }, "可粘贴地图 JSON 或整条 scene.tactical 指令。A1 在左上角，. 平地，# 墙，+ 掩体，~ 浅水，! 危险，- 界外。"),
         editor,
@@ -119,6 +144,7 @@ export function designMap(view, act, activate = false) {
       footer.append(button("取消", close, { class: "btn-ghost" }), toggle, save);
     },
   });
+  modal.card.classList.add("te-modal");
 }
 
 /** Native checks and free dice share game.roll with the dice panel. */
