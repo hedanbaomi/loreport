@@ -454,8 +454,10 @@ export function mountBoard(parent, pick) {
       node.classList.toggle("is-current", scene.current === t.id);
       node.classList.toggle("is-out", life.unit?.active === false);
       node.replaceChildren(figure(t, view), el("span", { class: "tac-name" }, t.name,
-        life.ratio !== null ? el("i", { style: { width: life.ratio * 100 + "%" } }) : null),
-        life.tags.length ? el("span", { class: "tac-condition", title: life.tags.join("、") }, life.tags[0]) : null);
+        life.ratio !== null ? el("i", { style: { width: life.ratio * 100 + "%" } }) : null));
+      if (life.tags.length) {
+        node.append(el("span", { class: "tac-condition", title: life.tags.join("、") }, life.tags[0]));
+      }
       // A visual delta between authorized snapshots. No inference from a roll.
       if (!first && prior && prior.card === node.vitals.card && !reducedMotion.matches) {
         const change = life.hp != null && prior.hp != null ? life.hp - prior.hp : 0;

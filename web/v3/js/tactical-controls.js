@@ -1,4 +1,4 @@
-import { el, openModal, toast } from "./dom.js";
+import { appendChildren, el, openModal, toast } from "./dom.js";
 import { cellName, coords, choices, draftScene, mapExamples } from "./tactical-grid.js";
 import { workshop } from "./tactical-editor.js";
 import { mountBoard } from "./tactical-board.js";
@@ -116,7 +116,7 @@ export function designMap(view, act, activate = false) {
     onClose: () => { controller.abort(); board?.destroy(); },
     buildBody(body) {
       body.append(form, preview);
-      form.append(
+      appendChildren(form, [
         el("div", { class: "form-row" }, template, button("载入示例", fill)),
         visual.importer, visual.root,
         available.length ? el("small", { class: "field-hint" },
@@ -125,7 +125,7 @@ export function designMap(view, act, activate = false) {
         el("span", { class: "field-hint" }, "可粘贴地图 JSON 或整条 scene.tactical 指令。A1 在左上角，. 平地，# 墙，+ 掩体，~ 浅水，! 危险，- 界外。"),
         editor,
         el("span", { class: "field-hint" }, "示例默认向全桌公开并切换地图。建图会保留旧场景和当前回合。"),
-      );
+      ]);
       fill();
     },
     buildFooter(footer, close) {

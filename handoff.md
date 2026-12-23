@@ -2,7 +2,12 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-24（战棋行动演出、通用传送和主持收件）
+## 当前交接点 · 2026-12-24（清理战棋空值文字）
+
+- `web/v3/js/tactical-controls.js` 在建图表单使用现有 DOM 辅助函数，省略当前战役没有旧地图时的复用提示。`tactical-board.js` 仅在有状态时追加状态标记。修复前的合成战役在桌面和手机仿真各出现 1 个编辑器、5 个棋子的空值文本节点，修复后各为零。未变更战斗数据、接口或桥接。
+- 执行 `node --check` 检查以上两个文件，`node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 通过 10 项。用 `py -3.11 -B tests/<名称>_browser.py` 运行 `tactical_workshop`、`tactical`、`tactical_effects`、`tactical_vision` 和 `tactical_path`，5 个 Chrome 脚本通过，0 跳过。改卡后的棋子核对完整的「祝福 · 1 轮」。[桌面与触屏截图](evidence/tactical-workshop/README.md)来自隔离站点。
+
+## 上一交接点 · 2026-12-24（战棋行动演出、通用传送和主持收件）
 
 - `web/v3/js/tactical-{cues,paint,effects,sound}.js`、`tactical-board.js`、`tactical.js` 和 `web/v3/media/tactical/` 实现武器与法术演出、双端传送、灯光、门窗、蛛网、路径累计耗费及可选本机音效。普通步行无拖尾。动作只播本席可见的新回执，重连和预览不播放。生成脚本、[截图及复测命令](evidence/tactical-effects/README.md)随仓库提供。
 - `scenes.py`、`tactical.py`、`encounter_runtime.py` 复用移动审批。传送不按能力名授权，默认由主持核对，按图开放自主传送仍服从全团审批。仅确认落点后才处理探索和区域效果。卡片申请及待审移动由 `room.py`、`scheduler.py`、`server.py` 派给一位自动主持。桥接与 `integrations/mcp_stdio.py` 按编号接收私下任务。共享 QQ 会话排除这类任务。战棋与桌顶均有真人审批入口。
