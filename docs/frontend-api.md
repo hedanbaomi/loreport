@@ -603,7 +603,7 @@ await act("game.card_sync", {
 - `scene.tactical` 仍使用 v1。可加 `aligned:true` 标出校准后的本团背景。浏览器本地解析静态图片或通用 VTT 包，只上传裁好的位图，再用原建图命令提交字符格和设施。上传与建图各有回执。
 - `environment` 含 `vision`、`dark` 和三个可选数组 `doors:[{at,open}]`、`windows:[格号]`、`lights:[{at,on,radius}]`。每格最多一件设施，须在可通行的地形上。不能在棋子脚下关门。字段上限见 [Schema](tactical-map.schema.json)。
 - 地图管理者可用 `scene.settings` 提交 `{scene,door:{at,open}}` 或 `{scene,light:{at,on}}` 设置明确状态。也可传完整 `environment` 替换设施层。三种操作互斥。地形和设施修改可附 `mapRevision`，取本席地图的 `revision`，过期时刷新再操作。网络重试沿用原动作 ID。
-- 同时开启 `fog` 和 `environment.vision` 时，普通席位只收到当前可见的格子和设施。`rows` 用 `#` 表示关门，用 `+` 表示窗，旧版仍能判断通行。未知格为 `?`。`memory` 只保留不可见格上次见到的基础地形，手动遮盖优先。`lit` 以 1 标出本席看得见且有灯光的格子。辅助客户端逐格求交。普通地图与旧战棋的探索逻辑不变。
+- 同时开启 `fog` 和 `environment.vision` 时，普通席位只收到当前可见的格子和设施。`rows` 用 `#` 表示关门，用 `+` 表示窗，旧版仍能判断通行。未知格为 `?`。`memory` 只保留不可见格上次见到的基础地形，手动遮盖优先。`lit` 以 1 标出本席看得见且有灯光的格子。真人地图管理者还可收到场景的 `editTiles`，记录门窗覆盖前的地形符号，供复制地图时还原。辅助客户端逐格求交。普通地图与旧战棋的探索逻辑不变。
 - 可为棋子或模板单位设置 `stride`，取 1–100 的整数或 `null`。设置后投影提供 `remaining`。服务器只统计本行动回合已写入的移动，临时响应不会刷新额度。超额由主持裁决，审批重算整条路径。AI 玩家当前可操作棋子的 `tactical.reach` 仅按本席可见信息估算。
 
 - `scene.tactical` 可以使用内置素材、公开图鉴编号或本团同类别的上传编号，拒绝自定义外链。首个场景默认激活，也可显式指定 `activate`。`scene.settings` 可传 `tiles:{"C3":"."}` 更新地形。也可使用 `{scene,theme}` 换战棋背景，或 `{scene,terrain:{at,name,kind,art}}` 给单格设定图例。不能同时传 `terrain` 和 `tiles`。网格类型与格长保持固定。`scene.token` 支持 `at,size,side,art`，管理员可调整位置和先攻绑定。

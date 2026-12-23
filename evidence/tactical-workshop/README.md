@@ -17,7 +17,19 @@
 | --- | --- | --- |
 | ![门后全黑](mobile-fog.webp) | ![出现灯塔守卫](mobile-lit.webp) | ![地形记忆](mobile-memory.webp) |
 
-## 结果与复现
+## PR #37 扩图及审查复测
+
+行列上限已扩到 36。对 1296 个格号逐一做双向转换，覆盖 Z、AA 和 AJ。桌面及手机触摸模拟都在编辑器画到 AJ36 并撤销，再让棋子从 Z36 走到 AJ36。原先同耗费路径绕到第 31 行，调整前后端的寻路排序后，直线耗费 10 格。手画路线仍按提交的每一步复核。
+
+下方 Python 命令追加 `-k test_ai_diagnostics`，运行 422 项全部通过。独立审查指出两处问题，已修复并用以下命令复测。Python 108 项、Node 6 项全部通过，0 跳过。两组 Python 用例有重合。11 个浏览器脚本均通过，修正地图复制后再次运行编辑器脚本，桌面和手机均保留窗下困难地形。新增 8 × 8 像素底图配 36 × 36 格的测试，确认边界像素不会显示未授权区域。Schema 验证通过 7 份旧示例及最大地图，拒绝 6 份越界输入。
+
+```bash
+py -3.11 -B -m unittest discover -s tests -v -k test_tactical -k test_scenes -k test_helpers -k test_ai_diagnostics
+node --test tests/tactical_editor_geometry.mjs
+py -3.11 -B tests/tactical_workshop_browser.py
+```
+
+## 初版结果与复现
 
 [测试清单](checks.txt)仅记录用例名和运行结果，未保留请求正文。Python 选定 402 项全部通过，0 跳过，耗时 181.732 秒。该范围覆盖战棋、战斗模板与结算，也检查了存储升级、辅助席位和桥接。没有运行全仓所有测试。
 

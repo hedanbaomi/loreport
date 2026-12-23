@@ -395,9 +395,7 @@ def project(scene, visible):
         "".join(c if visible((x, y)) else "?" for x, c in enumerate(row))
         for y, row in enumerate(board["rows"])
     ]
-    seen = set("".join(rows))
-    legend = {key: dict(value) for key, value in board["legend"].items() if key in seen}
-    projected = {**board, "rows": rows, "legend": legend}
+    projected = {**board, "rows": rows}
     if env := board.get("environment"):
         projected["environment"] = {
             "vision": env["vision"], "dark": env["dark"],
@@ -416,6 +414,8 @@ def project(scene, visible):
         lit = illumination(board)
         projected["lit"] = ["".join("1" if (x, y) in lit and s != "?" else "0"
                                     for x, s in enumerate(row)) for y, row in enumerate(rows)]
+    seen = set("".join(rows))
+    projected["legend"] = {key: dict(value) for key, value in board["legend"].items() if key in seen}
     return projected
 
 
@@ -479,28 +479,30 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps
                 raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
             total += step
     else:
-        distances, parent = {origin: 0}, {}
-        queue = [(0, origin)]
+        # Equal-cost diagonal zigzags should not displace a direct route.
+        distances, parent = {origin: (0, 0)}, {}
+        queue = [((0, 0), origin)]
         while queue:
-            distance, pos = heapq.heappop(queue)
+            rank, pos = heapq.heappop(queue)
             if pos == dest:
                 break
-            if distance != distances[pos]:
+            if rank != distances[pos]:
                 continue
             x, y = pos
             for dx, dy in directions:
                 nxt = (x + dx, y + dy)
                 step = step_cost(pos, nxt)
-                if not step or distance + step >= distances.get(nxt, 10_000):
+                candidate = (rank[0] + step, rank[1] + int(bool(dx and dy)))
+                if not step or (nxt in distances and candidate >= distances[nxt]):
                     continue
                 parent[nxt] = pos
-                distances[nxt] = distance + step
-                heapq.heappush(queue, (distance + step, nxt))
+                distances[nxt] = candidate
+                heapq.heappush(queue, (candidate, nxt))
         if dest is None:
             # Preview stops before checking real occupants: only projected
             # blockers may affect the cost grid returned to the caller.
             distances.pop(origin)
-            return distances
+            return {pos: rank[0] for pos, rank in distances.items()}
         if dest not in parent:
             raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
         cells = []
@@ -509,7 +511,7 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps
             cells.append(at)
             at = parent[at]
         cells.reverse()
-        total = distances[dest]
+        total = distances[dest][0]
     # A hidden blocker may invalidate the route. Do not return its location or an alternate route.
     occupied = _occupied(scene, token)
     for a, b in zip([origin, *cells], cells):

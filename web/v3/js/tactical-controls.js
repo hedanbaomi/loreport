@@ -93,7 +93,7 @@ export function designMap(view, act, activate = false) {
         const rows = [...existing.tactical.rows];
         for (const at of [...(environment?.windows || []), ...(environment?.doors || []).filter(d => !d.open).map(d => d.at)]) {
           const [x, y] = coords(at);
-          rows[y] = rows[y].slice(0, x) + "." + rows[y].slice(x + 1);
+          rows[y] = rows[y].slice(0, x) + (existing.editTiles?.[at] ?? ".") + rows[y].slice(x + 1);
         }
         const layout = { version, name: (name + " · 副本").slice(0, 100), visibility, scale, unit, fog,
           theme, aligned, diagonal, rows, legend, environment, tokens: [] };

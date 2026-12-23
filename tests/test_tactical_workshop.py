@@ -92,6 +92,18 @@ class EnvironmentTests(unittest.TestCase):
         result = self.act(self.pl, "scene.move", **self.map, id=self.view()["tokens"][0]["id"], x=375, y=125)
         self.assertEqual(result["to"], "B1")
 
+    def test_editor_preserves_terrain_beneath_barriers(self):
+        self.create(rows=[".~T", "..."], legend={"T": dict(kind="hazard", name="火星", art="ashes")},
+                    environment=dict(doors=[dict(at="B1")], windows=["C1"]))
+        self.assertEqual(self.view()["editTiles"], {"B1": "~", "C1": "T"})
+        self.assertIn("T", self.view()["tactical"]["legend"])
+        self.assertNotIn("editTiles", self.view(self.pl))
+        self.assertEqual(self.view(self.pl)["tactical"]["legend"], {})
+        self.assertEqual(self.view(self.pl)["tactical"]["rows"][0], ".#+")
+        self.settings(door={"at": "B1", "open": True})
+        self.assertEqual(self.view(self.pl)["tactical"]["rows"][0], ".~+")
+        self.assertEqual(self.view()["editTiles"], {"C1": "T"})
+
     def test_36_grid_roundtrip_move_and_edit(self):
         for y in range(36):
             for x in range(36):
@@ -109,6 +121,8 @@ class EnvironmentTests(unittest.TestCase):
                           **{"from": "Z36", "route": route})
         self.assertEqual(result["cost"], 10)
         self.assertEqual(self.view(self.pl)["tokens"][0]["at"], "AJ36")
+        self.act(self.pl, "scene.move", **self.map, id=hero["id"], to="Z36")
+        self.assertEqual(self.view(self.pl)["tokens"][0]["motion"]["route"], [*reversed(route[:-1]), "Z36"])
         self.settings(tiles={tactical.label((x, y)): "." for x in range(36) for y in range(36)})
         self.settings(tiles={"ai36": "~"})
         self.assertEqual(self.view()["tactical"]["rows"][35][-2], "~")
@@ -154,6 +168,20 @@ class AlignedTests(unittest.TestCase):
     upload = test_tactical_assets.TacticalAssetTests.upload
     read_image = test_tactical_assets.TacticalAssetTests.read_image
     create = test_tactical_assets.TacticalAssetTests.create
+
+    def test_subpixel_cells_do_not_disclose_mixed_pixels(self):
+        import tactical_assets
+
+        raw = io.BytesIO()
+        Image.new("RGB", (8, 8), "white").save(raw, "PNG")
+        for extent in (1, 4, 5, 36):
+            rows = ["." * extent + "?" * (36 - extent)] * extent + ["?" * 36] * (36 - extent)
+            data, _ = tactical_assets._masked_background(raw.getvalue(), dict(aligned=True, rows=rows, legend={}))
+            with Image.open(io.BytesIO(data)) as image:
+                for x in range(8):
+                    for y in range(8):
+                        allowed = (max(x, y) + 1) * 36 <= extent * 8
+                        self.assertEqual(image.getpixel((x, y)), (255, 255, 255) if allowed else (13, 23, 30))
 
     def test_aligned_image_and_original_authorization(self):
         asset = self.upload(self.kp, "background")

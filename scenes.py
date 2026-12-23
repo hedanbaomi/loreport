@@ -1376,6 +1376,20 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
             base["tokens"] = copy.deepcopy(tokens)
             if "tactical" in scene:
                 base["tactical"] = tactical.project(scene, visible)
+                if _manager(seat) and seat.get("kind") == "human":
+                    # The legacy #/+ representation hides the terrain beneath
+                    # a closed door or window. Carry it only to the map editor.
+                    board = scene["tactical"]
+                    underlay = {
+                        tactical.label((x, y)): symbol
+                        for y, row in enumerate(board["rows"])
+                        for x, symbol in enumerate(row)
+                        if symbol != base["tactical"]["rows"][y][x]
+                    }
+                    if underlay:
+                        base["editTiles"] = underlay
+                        for symbol in set(underlay.values()) & board["legend"].keys():
+                            base["tactical"]["legend"][symbol] = dict(board["legend"][symbol])
                 if _dynamic(scene) and scene["fog"] and not _manager(seat):
                     memory = scene.get("_memory", {}).get(_seat_id(seat), {})
 

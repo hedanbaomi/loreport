@@ -271,18 +271,19 @@ export function gridFor(scene, zones = []) {
     return { path, cost };
   }
 
-  // Match the server's tie break (cost, column, row) so the preview stays stable.
+  // Match the server's tie break (cost, diagonals, column, row) so the preview stays stable.
   function routes(t) {
     const moves = new Map();
     if (!t) return moves;
     const step = movement(t);
     const start = cells.get(t.at);
     const queue = new Set([start]);
-    moves.set(start, { cost: 0, path: [] });
+    moves.set(start, { cost: 0, diagonals: 0, path: [] });
     while (queue.size) {
       let node;
       for (const next of queue) {
-        const diff = node && moves.get(next).cost - moves.get(node).cost;
+        const diff = node && (moves.get(next).cost - moves.get(node).cost ||
+          moves.get(next).diagonals - moves.get(node).diagonals);
         if (!node || diff < 0 || (diff === 0 && order(next, node) < 0)) node = next;
       }
       queue.delete(node);
@@ -292,8 +293,10 @@ export function gridFor(scene, zones = []) {
         const weight = step(node, next);
         if (!weight) continue;
         const cost = prev.cost + weight;
-        if (moves.has(next) && moves.get(next).cost <= cost) continue;
-        moves.set(next, { cost, path: [...prev.path, next] });
+        const diagonals = prev.diagonals + Number(Boolean(dx && dy));
+        const prior = moves.get(next);
+        if (prior && (prior.cost < cost || (prior.cost === cost && prior.diagonals <= diagonals))) continue;
+        moves.set(next, { cost, diagonals, path: [...prev.path, next] });
         queue.add(next);
       }
     }

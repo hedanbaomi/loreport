@@ -26,7 +26,7 @@ def layout():
         rows=[
             "..........",
             ".C......C.",
-            "...A...W..",
+            "...~...W..",
             "..I.......",
             "..........",
             ".C..F...C.",
@@ -244,7 +244,7 @@ def exercise(browser, base, mobile, out):
     press(page.get_by_role("button", name="载入示例"))
     copied = json.loads(control("tactical-json").input_value())
     assert copied["environment"] == env and not copied["tokens"]
-    assert copied["rows"][2][3] == "." and copied["rows"][1][3] == "#"
+    assert copied["rows"][2][3] == "~" and copied["rows"][1][3] == "#"
     assert len(api(page, base, path)["scenes"]["items"]) == 1
     control("edit-width").fill("36")
     control("edit-height").fill("36")
