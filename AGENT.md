@@ -73,6 +73,7 @@
    - 聊天时间线须具备有界内部滚动容器、底部附近智能吸底（回看历史绝不抢滚动）与浮动跳到最新/未读计数入口；输入表单按频道（`ic` ↔ `ooc`）保活草稿与中文 IME 焦点，发送或切换后重置点名选择器。`applyRoomView` 在响应为 `unchanged` 时保留当前视图，增量按整数 ID 覆盖，`eventsDelta: false` 时整表替换时间线。
    - 房间按 `ruleset`（`coc` / `dnd` / `custom`，旧库由 `json_extract` + `resolve_ruleset` 无缝推断）严格裁剪右侧功能区：`coc` 隐藏 D&D 控件，`dnd` 隐藏 CoC 控件，`custom` 提供完整工具集。
    - 隐藏场景延迟渲染，地图 PNG 使用确定性版本键并复用已加载 `<img>`，避免 `?v=Date.now()` 导致无变化重复拉图与闪烁。
+   - `tactical-cues.js`、`tactical-paint.js`、`tactical-effects.js` 和 `tactical-sound.js` 只播放本席可见回执。传送与普通移动共用权限和服务端落点复核。私下审批任务只处理指定编号，不发场内回复。
    - `tactical-chat.js` 在战棋展开时挂载同一份场内时间线与输入区。频道、草稿、附件和重试键由 `timeline.js` 管理，关闭时按当前权限恢复原频道。
    - 房内所有 `POST /api/rooms/{rid}/action` 写入须携带幂等操作 `id`，网络不确定重试时复用原 `id`。
 
@@ -125,6 +126,7 @@
 | :--- | :--- |
 | 安装服务端依赖 | `py -3.11 -m pip install -r requirements.txt` |
 | 站点主持参考 | `py -3.11 -B -m unittest discover -s tests -p test_site_guides.py -v`，另用 `py -3.11 -B tests/site_guide_restart.py` 验证实际更换临时服务端后，原桥接接续旧回执并在下一任务采用新素材和指令上限。 |
+| 演出、通用传送与私下审核 | `node --test tests/tactical_cues.mjs`、`py -3.11 -B -m unittest discover -s tests -k test_host_approvals -k test_tactical_effects`、`py -3.11 -B tests/tactical_effects_browser.py`。覆盖按席位播放、审批队列、打包桥接冷接单和撤回。 |
 | 战棋编辑与动态视野 | `node --test tests/tactical_editor_geometry.mjs`、`py -3.11 -B -m unittest discover -s tests -p test_tactical_workshop.py`、`py -3.11 -B tests/tactical_workshop_browser.py` 和 `py -3.11 -B tests/tactical_vision_browser.py`。两项浏览器测试可附 `--out evidence/tactical-workshop`。 |
 | 战棋素材与隔离 | `py -3.11 -B -m unittest discover -s tests -k test_tactical_assets. -k test_tactical_art_context.` 和 `py -3.11 -B tests/tactical_art_browser.py`。覆盖桌面和手机浏览内置图库、换图与地形预设、私有上传、跨房拒绝、迷雾、角色撤权和本机背景。 |
 | 卡面动作与逐格移动 | `py -3.11 -B -m unittest discover -s tests -k test_battle_catalog. -k test_tactical_movement.`，以及 `py -3.11 -B tests/tactical_catalog_browser.py`、`tests/tactical_grid_browser.py`、`tests/tactical_path_browser.py`。验证卡主补列、反应、裁定分批、审批及动效。 |

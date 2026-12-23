@@ -1,5 +1,7 @@
 /** Isometric presentation only. All inputs are seat projections. */
 import { clear, el } from "./dom.js";
+import { glyph } from "../ui.js";
+import { battlefieldEffects } from "./tactical-effects.js";
 import { hasPerm } from "./contract.js";
 import { artNames, artURL, bestiary, gridFor, isUpload, personalTheme, vitals } from "./tactical-grid.js";
 
@@ -93,7 +95,9 @@ export function mountBoard(parent, pick) {
     const mid = { left: grid.width / 2, top: grid.height / 2 };
     let next = Math.min(2.2, fit * (zoom || 1));
     if (zoom === null && points.length) {
-      const spanX = Math.max(...xs) - Math.min(...xs) + 154;
+      // Leave room for side plates on compact boards, especially when a
+      // foreground piece forces a rear name off its normal baseline.
+      const spanX = Math.max(...xs) - Math.min(...xs) + (w < 620 ? 242 : 174);
       const spanY = Math.max(...ys) - Math.min(...ys) + 270;
       next = Math.max(next, Math.min(0.86, w / spanX, h / spanY));
       mid.left = (Math.min(...xs) + Math.max(...xs)) / 2;
@@ -141,6 +145,7 @@ export function mountBoard(parent, pick) {
         Object.assign(tile.style, point(cell));
         if (tile.nextElementSibling?.classList.contains("tac-prop")) Object.assign(tile.nextElementSibling.style, point(cell));
       }
+      lightTiles();
       for (const t of scene.tokens) Object.assign(tokens.get(t.id).style, placement(grid.cells.get(t.at), t.size));
       zoom = 1;
       if (lastPreview) preview(...lastPreview);
@@ -262,10 +267,22 @@ export function mountBoard(parent, pick) {
 
   const walks = new Map();
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const effects = battlefieldEffects(field, plane, reducedMotion);
+  if (parent.classList.contains("tac-main") && (window.AudioContext || window.webkitAudioContext)) {
+    const sound = el("button", { type:"button", "aria-label":"战棋音效", "aria-pressed":"false", title:"本机战棋音效",
+      onClick: async () => {
+        const enabled = await effects.audio.toggle();
+        sound.setAttribute("aria-pressed", String(enabled));
+        sound.replaceChildren(glyph(enabled ? "sound" : "mute", 16));
+      } }, glyph("mute", 16));
+    buttons.append(sound);
+  }
   function stopAllWalks() {
+    effects.clear();
     for (const node of walks.keys()) stopWalk(node);
   }
   reducedMotion.addEventListener?.("change", stopAllWalks);
+  document.addEventListener("visibilitychange", stopAllWalks);
   function placement(cell, size) {
     return {
       ...point(grid.center({ at: cell.id, size })),
@@ -282,9 +299,23 @@ export function mountBoard(parent, pick) {
     const same = old && old.size === token.size && old.at === token.at && old.motion?.id === motion?.id;
     if (same && !reduced && motion) return;
     stopWalk(node);
-    if (!node.animate || reduced || !old || old.size !== token.size || !motion?.id ||
+    if (!node.animate || reduced || document.hidden || !old || old.size !== token.size || !motion?.id ||
         motion.id === old.motion?.id || motion.from !== old.at || !Array.isArray(motion.route) ||
         motion.route.at(-1) !== token.at || old.at === token.at) return;
+    if (motion.travel === "teleport") {
+      if (motion.route.length !== 1 || !grid.cells.has(old.at)) return;
+      const start = placement(grid.cells.get(old.at), token.size);
+      const end = placement(grid.cells.get(token.at), token.size);
+      // Switch cells only while invisible. The logical position already
+      // came from the server, and no intermediate cell is ever visited.
+      effects.jump(grid, old, token, flat);
+      const jump = node.animate([
+        { ...start, opacity:1, offset:0 }, { ...start, opacity:0, offset:.31 },
+        { ...end, opacity:0, offset:.49 }, { ...end, opacity:1, offset:1 },
+      ], { duration:735 });
+      track(node, jump);
+      return;
+    }
     const move = grid.trace(old, motion.route);
     if (!move) return;
     const frames = [grid.cells.get(old.at), ...move.path].map(cell => ({
@@ -292,10 +323,34 @@ export function mountBoard(parent, pick) {
       easing: "cubic-bezier(.31,.13,.69,.87)",
     }));
     const animation = node.animate(frames, { duration: Math.min(3600, 180 * move.path.length + 110) });
+    track(node, animation);
+  }
+  function track(node, animation) {
     walks.set(node, animation);
     animation.onfinish = () => {
       if (walks.get(node) === animation) walks.delete(node);
     };
+  }
+
+  function lightTiles() {
+    // The server owns the mask. Reconstruct a continuous colour gradient
+    // across lit floor tiles, using only lamps visible to this seat.
+    const lights = [...grid.cells.values()].filter(c => c.lamp?.on && c.lit);
+    const w = flat ? 44 : 64, h = flat ? 44 : 32;
+    const unit = flat ? 2 : Math.SQRT2;
+    for (const [id, tile] of cells) {
+      const p = grid.cells.get(id);
+      let near, best = Infinity;
+      if (p?.lit) for (const q of lights) {
+        const d = Math.hypot(q.x-p.x, q.y-p.y)/(q.lamp.radius+.45);
+        if (d < best && d < 1) { near = q; best = d; }
+      }
+      if (!near) { tile.style.removeProperty("--spill"); continue; }
+      const r = unit*(near.lamp.radius+.45);
+      const centre = px(w+near.left-p.left) + " " + px(h+near.top-p.top);
+      tile.style.setProperty("--spill", "radial-gradient(ellipse " + px(w*r) + " " + px(h*r) +
+        " at " + centre + ", #ffe28d83, #ffb44244 47%, #ff8b1300)");
+    }
   }
 
   function describe(cell) {
@@ -304,7 +359,10 @@ export function mountBoard(parent, pick) {
   function update(next, view) {
     const first = scene?.id !== next.id;
     const previous = first ? [] : scene.tokens;
+    if (first || scene.tactical.rows.join() !== next.tactical.rows.join()) effects.clear();
+    else effects.reconcile(next);
     if (first) {
+      stopAllWalks();
       stroke = null;
       flat = !!next.tactical.aligned;
       projection.textContent = flat ? "等距" : "俯视";
@@ -318,6 +376,7 @@ export function mountBoard(parent, pick) {
     lastPreview = null;
     setBackground(field, scene, view);
     const active = new Set();
+    field.classList.toggle("is-night", !!scene.tactical.environment?.dark);
     for (const cell of grid.cells.values()) {
       let node = cells.get(cell.id);
       if (!node) {
@@ -344,15 +403,19 @@ export function mountBoard(parent, pick) {
         (cell.marks?.length ? "◆" : /^[A-Z]$/.test(cell.symbol) ? cell.symbol : "");
       let prop = node.nextElementSibling;
       if (!prop?.classList.contains("tac-prop")) prop = null;
-      if (!cell.window && !cell.door && cell.kind !== "void" && (cell.art || ["cover", "wall", "difficult", "hazard"].includes(cell.kind))) {
+      const fixture = node.dataset.object;
+      if (cell.kind !== "void" && cell.kind !== "fog" &&
+          (fixture || cell.art || ["cover", "wall", "difficult", "hazard"].includes(cell.kind))) {
         if (!prop) {
           prop = el("span", { class: "tac-prop" });
           node.after(prop);
         }
         prop.dataset.kind = cell.kind;
-        const url = artURL(view, "terrain", cell.art);
+        prop.dataset.fixture = fixture;
+        const url = !fixture && artURL(view, "terrain", cell.art);
         prop.classList.toggle("tac-decor", Boolean(url));
         prop.style.backgroundImage = url ? 'url("' + url + '")' : "";
+        prop.classList.toggle("is-flame", !fixture && cell.art === "firepit");
         Object.assign(prop.style, point(cell), { zIndex: 10 + cell.x + cell.y });
       } else prop?.remove();
     }
@@ -361,6 +424,7 @@ export function mountBoard(parent, pick) {
       node.remove();
       cells.delete(id);
     }
+    lightTiles();
     for (const [id, node] of tokens) if (!scene.tokens.some(t => t.id === id)) {
       stopWalk(node);
       node.remove();
@@ -398,6 +462,13 @@ export function mountBoard(parent, pick) {
         if (change || prior.tags !== node.vitals.tags) {
           const badge = el("span", { class: "tac-change " + (change < 0 ? "is-hit" : "") },
             change ? (change > 0 ? "+" : "") + change + " HP" : life.tags[0] || "状态解除");
+          if (change && node.firstElementChild?.animate) {
+            const art = node.firstElementChild;
+            const base = getComputedStyle(art).filter;
+            const flash = change < 0 ? "#fe602d" : "#8dffc1";
+            art.animate([{filter:base},{filter:"brightness(1.55) drop-shadow(0 0 10px " + flash + ")",
+              translate:change < 0 ? "4px 0" : "0 -3px", offset:.22}, {filter:base}], {duration:440});
+          }
           node.append(badge);
           badge.addEventListener("animationend", () => badge.remove(), { once: true });
         }
@@ -408,13 +479,14 @@ export function mountBoard(parent, pick) {
     return grid;
   }
 
-  function preview(selected, target, routes, aim, inspect = false) {
-    lastPreview = [selected, target, routes, aim, inspect];
+  function preview(selected, target, routes, aim, inspect = false, teleport = false) {
+    lastPreview = [selected, target, routes, aim, inspect, teleport];
     const focus = actor?.id !== selected?.id;
     actor = selected;
     const route = routes?.get(target);
-    const dest = new Set(route ? grid.square(target, actor.size) : []);
-    plane.classList.toggle("is-moving", Boolean(routes) && !inspect);
+    const dest = new Set(route || (teleport && target && actor) ? grid.square(target, actor.size) : []);
+    plane.classList.toggle("is-moving", (Boolean(routes) || teleport) && !inspect);
+    plane.classList.toggle("is-teleporting", teleport);
     plane.classList.toggle("is-surveying", inspect);
     clear(layer);
     for (const [id, node] of cells) {
@@ -428,7 +500,21 @@ export function mountBoard(parent, pick) {
       node.classList.toggle("is-zone", aim?.area.includes(cell) || false);
       node.classList.toggle("is-target", cell === target || dest.has(cell));
     }
-    for (const [id, node] of tokens) node.classList.toggle("is-selected", actor?.id === id);
+    // A nearer figure may cover a name plate behind it. Move only the
+    // obscured plate to the freer side, leaving hit targets on their cells.
+    const centres = scene.tokens.map(t => ({ ...grid.center(t), id:t.id }));
+    const leftmost = Math.min(...centres.map(p => p.left));
+    for (const p of centres) {
+      const node = tokens.get(p.id);
+      node.classList.toggle("is-selected", actor?.id === p.id);
+      const behind = !flat && centres.some(q => p.top > q.top && p.top-q.top < 104 && Math.abs(q.left-p.left) < 50);
+      node.classList.toggle("is-crowded", behind && actor?.id !== p.id);
+      node.classList.toggle("is-aimed", !!aim?.affected.some(t => t.id === p.id));
+      const front = !flat && centres.some(q => q.top > p.top && q.top-p.top < 149 && Math.abs(q.left-p.left) < 52);
+      const left = centres.some(q => q.top >= p.top-45 && q.top-p.top < 135 &&
+        q.left < p.left-12 && q.left > p.left-152);
+      node.dataset.plate = front ? (left || p.left < 145 || p.left === leftmost ? "right" : "left") : "";
+    }
     for (const prop of plane.querySelectorAll(".tac-prop")) {
       const cell = grid.cells.get(prop.previousElementSibling.dataset.cell);
       prop.classList.toggle("is-faded", !!cell && scene.tokens.some(t => {
@@ -438,28 +524,36 @@ export function mountBoard(parent, pick) {
     }
     if (route) {
       let last = grid.cells.get(actor.at);
+      let spent = 0;
+      const costs = new Map();
       for (const step of route.path) {
-        layer.append(line(last, step, "tac-trace"));
+        const extra = grid.square(step, actor.size).some(c => c?.kind === "difficult" || c?.web);
+        spent += extra ? 2 : 1;
+        const over = actor.remaining != null && spent > actor.remaining;
+        layer.append(line(last, step, "tac-trace" + (over ? " is-blocked" : "")));
+        if (route.path.length <= 12 || extra || step === target) {
+          costs.get(step)?.remove();
+          const marker = el("i", { class: "tac-step" + (over ? " is-over" : extra ? " is-difficult" : ""),
+            "aria-hidden": "true", style: point(step) }, spent);
+          costs.set(step, marker);
+        }
         last = step;
       }
+      layer.append(...costs.values());
     } else if (aim?.length) layer.append(line(aim.a, aim.b, "tac-trace" + (aim.blocked ? " is-blocked" : "")));
     readout.textContent = target ? describe(target) : actor ? actor.at + " · " + actor.name : "点选格子";
     resize(focus);
   }
 
-  function play(aim, mode, result) {
-    if (!aim || !plane.isConnected || reducedMotion.matches) return;
-    const fx = el("div", { class: "tac-fx", "data-fx": mode });
-    fx.append(line(aim.a, aim.b, "tac-travel"));
-    for (const cell of aim.area) fx.append(el("i", { class: "tac-wave", style: point(cell) }));
-    fx.append(el("strong", { style: point(aim.b) }, result));
-    plane.append(fx);
-    setTimeout(() => fx.remove(), 1500);
+  function play(aim, source, cue, roll) {
+    effects.play(grid, aim, source, cue, roll, flat);
   }
   function destroy() {
     observer.disconnect();
+    effects.audio.close();
     stroke = drag = null;
     reducedMotion.removeEventListener?.("change", stopAllWalks);
+    document.removeEventListener("visibilitychange", stopAllWalks);
     stopAllWalks();
   }
   return { update, preview, play, setDrawing, focus: () => changeZoom("focus"), destroy };

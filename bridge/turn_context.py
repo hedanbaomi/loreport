@@ -79,6 +79,8 @@ def validate_memory(job, context, memory):
         return
     snapshot = context.get("snapshot", {})
     channel, audience = _scope(job, snapshot)
+    if job.get("approval"):
+        raise ValueError("private review tasks cannot persist memory")
     if channel.startswith("terminal/"):
         raise ValueError("terminal turns cannot persist memory")
     trigger = {"channel": channel, **(job.get("event") or {})}
@@ -463,7 +465,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     if "job" not in turn:
         return turn
     reference = site_guide.for_turn(turn)
-    if turn["job"].get("encounterRequest"):
+    if turn["job"].get("encounterRequest") or turn["job"].get("approval"):
         import json
 
         payload = json.loads(wake._prompt(turn, omit_trigger=True))

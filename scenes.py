@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import uuid
 
 import tactical
@@ -489,6 +490,12 @@ def apply(room, seat, op, data, emit):
                 updates["scale"] = _number(data["scale"], 0.001, 100000)
             if "unit" in data:
                 updates["unit"] = _text(data["unit"], 12, True)
+            if "freeTeleport" in data:
+                if "tactical" not in scene or type(data["freeTeleport"]) is not bool:
+                    raise ValueError("请在战棋地图上指定是否允许自主传送")
+                if data.get("mapRevision") != scene.get("revision", 0):
+                    raise ValueError("地图已变化，请重新核对传送设置")
+                updates["freeTeleport"] = data["freeTeleport"]
             if "fog" in data:
                 if not isinstance(data["fog"], bool):
                     raise ValueError("迷雾选项无效")
@@ -541,7 +548,7 @@ def apply(room, seat, op, data, emit):
             updates["tactical"] = board
             _guard_proxy_fog(room, seat, scene, updates)
         scene.update(updates)
-        if scene["kind"] == "map" and any(k in updates for k in ("image", "fog", "tactical")):
+        if scene["kind"] == "map" and any(k in updates for k in ("image", "fog", "tactical", "freeTeleport")):
             _remember_all(room, scene)
             scene["revision"] = scene.get("revision", 0) + 1
     elif action == "delete":
@@ -682,7 +689,7 @@ def _acting(room, seat, scene, token, units):
 
 def prepare_effect(room, seat, spec, combat_admin):
     """Validate the optional visual cue before rolling, without resolving any rules."""
-    tactical.fields(spec, {"scene", "actor", "to", "mode", "radius", "target", "shape"}, "战棋演出")
+    tactical.fields(spec, {"scene", "actor", "to", "mode", "radius", "target", "shape", "visual"}, "战棋演出")
     scene = _scene(room, spec.get("scene"))
     if scene["id"] != _state(room)["active"] or "tactical" not in scene or not _visible(scene, seat):
         raise PermissionError("当前战棋地图不可用")
@@ -698,6 +705,12 @@ def prepare_effect(room, seat, spec, combat_admin):
     if not visible(pos) or tactical.kind(scene["tactical"], pos) == "void":
         raise ValueError("目标格不可用")
     effect = {"actor": actor["id"], "from": actor["at"], "mode": mode, "to": tactical.label(pos)}
+    if "visual" in spec:
+        # Opaque local artwork ID only. Never a URL, ability name or rule.
+        visual = spec["visual"]
+        if not isinstance(visual, str) or not re.fullmatch("[a-z][a-z0-9-]{0,23}", visual):
+            raise ValueError("演出编号无效")
+        effect["visual"] = visual
     if mode == "area":
         radius = spec.get("radius", 1)
         if type(radius) is not int or not 1 <= radius <= 4 or "target" in spec:
@@ -717,7 +730,10 @@ def prepare_effect(room, seat, spec, combat_admin):
     return scene, effect
 
 
-def _battle_path(room, seat, scene, token, units, dest, *, steps=None, origin=None):
+def _battle_path(room, seat, scene, token, units, dest, *, steps=None, origin=None,
+                 teleport=False, committing=True):
+    if teleport and scene["id"] != _state(room).get("active"):
+        raise ValueError("请在当前战棋地图上确认传送")
     if not _manager(seat) and not _acting(room, seat, scene, token, units):
         raise PermissionError("请在当前战棋地图上移动本回合的棋子")
     eligible = [t for t in scene["tokens"] if _token_visible(t, seat, units)]
@@ -733,7 +749,9 @@ def _battle_path(room, seat, scene, token, units, dest, *, steps=None, origin=No
             blockers.update(tactical.squares(pos, other["size"]))
     import encounter_runtime
 
-    return encounter_runtime.route(room, scene, token, dest, visible, blockers, steps=steps)
+    return encounter_runtime.route(
+        room, scene, token, dest, visible, blockers, steps=steps, teleport=teleport, committing=committing
+    )
 
 
 def _visible_motion(motion, size, visible):
@@ -744,12 +762,14 @@ def _visible_motion(motion, size, visible):
     )
 
 
-def _record_motion(room, scene, token, path, units):
+def _record_motion(room, scene, token, path, units, *, appearance=None):
     # Freeze the audience before this movement can reveal terrain or change sight.
     motion = {
         "id": _id(), "from": token["at"],
         "route": [tactical.label(tactical.point(scene, step)) for step in path],
     }
+    if appearance:
+        motion.update(travel="teleport", appearance=appearance)
     audience = {}
     for seat in room.get("seats", {}).values():
         if (seat.get("kind") != "human" or not _visible(scene, seat)
@@ -761,6 +781,26 @@ def _record_motion(room, scene, token, path, units):
     scene.setdefault("_motions", {})[token["id"]] = {"motion": motion, "audience": audience}
     # A painted route can leave a zone and re-enter it on the final step.
     return motion["route"][-2] if len(path) > 1 else motion["from"]
+
+
+def _commit_move(room, scene, token, path, units, emit, *, cost, appearance):
+    dest = path[-1]
+    moved = (token["x"], token["y"]) != (dest["x"], dest["y"])
+    if "tactical" in scene:
+        previous = _record_motion(room, scene, token, path, units, appearance=appearance)
+        _record_travel(room, scene, token, cost)
+    # Legacy fog interpolates a trail between waypoints. Never reveal an
+    # intermediate point of a teleport, including in saved exploration.
+    explored = (_explore(room, scene, {**token, **dest}, units) if appearance
+                else _explore_path(room, scene, token, path, units))
+    token.update(dest)
+    if "tactical" in scene:
+        import encounter_runtime
+
+        token["at"] = tactical.label(tactical.point(scene, dest))
+        encounter_runtime.entered(room, scene, token, emit, previous=previous)
+    if explored or (moved and token.get("sight", 0) > 0):
+        scene["revision"] = scene.get("revision", 0) + 1
 
 
 def _stride_turn(room):
@@ -1060,6 +1100,19 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
     elif action == "move":
         token = _item(scene["tokens"], data.get("id"))
         battle = "tactical" in scene
+        teleport = "teleportTo" in data
+        if teleport:
+            tactical.fields(data, {"scene", "id", "from", "teleportTo", "appearance", "source"}, "传送")
+            # Appearance never grants a movement ability. The reason is private
+            # to the requester and the GMs and disappears with the proposal.
+            appearance = _enum(data.get("appearance", "blink"), ("blink", "mist", "shadow", "star"))
+            source = _text(data.get("source", ""), 80)
+            if not battle or "from" not in data:
+                raise ValueError("传送需要当前战棋地图和起点")
+        pending = not _manager(seat) and (
+            room.get("settings", {}).get("map_move_approval", False)
+            or (teleport and not scene.get("freeTeleport"))
+        )
         if not _token_visible(token, seat, units) or (
             not battle and not _manager(seat) and (seat.get("role") != "pl" or not _own(token, seat))
         ):
@@ -1067,7 +1120,9 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
         if battle:
             steps = None
             origin = tactical.parse(data["from"]) if "from" in data else None
-            if "route" in data:
+            if teleport:
+                dest = tactical.parse(data["teleportTo"])
+            elif "route" in data:
                 if origin is None or any(k in data for k in ("to", "x", "y", "path")):
                     raise ValueError("指定 route 时必须提供 from，并省略 to、x、y 和 path")
                 route = data["route"]
@@ -1083,15 +1138,14 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
                 # The scene panel sends continuous coordinates. Recompute every step.
                 dest = tactical.point(scene, {k: _number(data.get(k)) for k in ("x", "y")})
             path, cost = _battle_path(
-                room, seat, scene, token, units, dest, steps=steps, origin=origin
+                room, seat, scene, token, units, dest, steps=steps, origin=origin,
+                teleport=teleport, committing=not pending,
             )
-            x, y = path[-1]["x"], path[-1]["y"]
         else:
             x, y = _number(data.get("x")), _number(data.get("y"))
             path = _path(data.get("path", [{"x": x, "y": y}]))
             if path[-1] != {"x": x, "y": y}:
                 raise ValueError("路径终点不一致")
-        pending = not _manager(seat) and room.get("settings", {}).get("map_move_approval", False)
         if pending:
             _cap(scene["proposals"])
             scene["proposals"].append(
@@ -1101,36 +1155,39 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
                     "token": token["id"],
                     "path": path,
                     "origin": {"x": token["x"], "y": token["y"]},
-                    **({"_turn": _turn_stamp(room, scene, token), "cost": cost,
-                        "to": tactical.label(dest)} if battle else {}),
+                    **({"_turn": _turn_stamp(room, scene, token) + ([seat.get("owner")] if teleport else []),
+                        "cost": cost, "to": tactical.label(dest)} if battle else {}),
+                    **({"travel": "teleport", "appearance": appearance, "source": source} if teleport else {}),
                 }
             )
             managers = [
                 s["id"] for s in room.get("seats", {}).values() if _manager(s)
             ]
             recipients = list(dict.fromkeys([_seat_id(seat), *managers]))
-            emit("收到移动申请", audience=recipients)
-        else:
-            moved = (token["x"], token["y"]) != (x, y)
-            if battle:
-                previous = _record_motion(room, scene, token, path, units)
-                _record_travel(room, scene, token, cost)
-            explored_changed = _explore_path(room, scene, token, path, units)
-            token.update(x=x, y=y)
-            if battle:
-                import encounter_runtime
+            emit("收到传送申请" if teleport else "收到移动申请", audience=recipients)
+            import scheduler
 
-                token["at"] = tactical.label(dest)
-                encounter_runtime.entered(room, scene, token, emit, previous=previous)
-            if explored_changed or (moved and token.get("sight", 0) > 0):
-                scene["revision"] = scene.get("revision", 0) + 1
+            scheduler.queue_approval(room, seat, {
+                "kind": "move", "id": scene["proposals"][-1]["id"], "scene": scene["id"]
+            })
+        else:
+            _commit_move(room, scene, token, path, units, emit, cost=cost if battle else 0,
+                         appearance=appearance if teleport else None)
         if battle:
             return {"ok": True, "to": tactical.label(dest), "cost": cost, "pending": pending}
     elif action == "approve":
+        if data.get("decision") == "withdraw":
+            own = [p for p in scene["proposals"] if p["seat"] == _seat_id(seat)]
+            proposal = _item(own, data.get("id"))
+            scene["proposals"].remove(proposal)
+            emit("移动申请已撤回", audience=[_seat_id(seat)])
+            return {"ok": True}
         _require_manager(seat)
         proposal = _item(scene["proposals"], data.get("id"))
-        decision = _enum(data.get("decision"), ("accept", "reject"))
-        if decision == "accept":
+        # A client that only understands ordinary walks cannot approve a blink.
+        teleport = proposal.get("travel") == "teleport"
+        decision = _enum(data.get("decision"), ("accept_teleport" if teleport else "accept", "reject"))
+        if decision != "reject":
             token = _item(scene["tokens"], proposal["token"])
             if not _token_visible(token, seat, units):
                 raise PermissionError("棋子不可见")
@@ -1150,25 +1207,17 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
                 raise ValueError("移动申请已失效")
             dest = proposal["path"][-1]
             if "tactical" in scene:
-                if proposal.get("_turn") != _turn_stamp(room, scene, token):
+                stamp = _turn_stamp(room, scene, token) + ([requester.get("owner")] if teleport else [])
+                if proposal.get("_turn") != stamp:
                     raise ValueError("回合或棋子已变化，移动申请已失效")
                 pos = tactical.point(scene, dest)
                 steps = [tactical.point(scene, point) for point in proposal["path"]]
-                path, cost = _battle_path(room, requester, scene, token, units, pos, steps=steps)
+                path, cost = _battle_path(room, requester, scene, token, units, pos,
+                                          steps=steps, teleport=teleport)
                 if path != proposal["path"] or cost != proposal["cost"]:
                     raise ValueError("路径已变化，移动申请已失效")
-                previous = _record_motion(room, scene, token, path, units)
-                _record_travel(room, scene, token, cost)
-                token["at"] = tactical.label(pos)
-            moved = (token["x"], token["y"]) != (dest["x"], dest["y"])
-            explored_changed = _explore_path(room, scene, token, proposal["path"], units)
-            token.update(dest)
-            if "tactical" in scene:
-                import encounter_runtime
-
-                encounter_runtime.entered(room, scene, token, emit, previous=previous)
-            if explored_changed or (moved and token.get("sight", 0) > 0):
-                scene["revision"] = scene.get("revision", 0) + 1
+            _commit_move(room, scene, token, proposal["path"], units, emit,
+                         cost=proposal.get("cost", 0), appearance=proposal.get("appearance") if teleport else None)
         scene["proposals"].remove(proposal)
         emit("移动申请已处理", audience=[proposal["seat"]])
     elif action == "draw":
@@ -1375,6 +1424,8 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
             tokens = [t for t in eligible if _own(t, seat) or seen(t)]
             base["tokens"] = copy.deepcopy(tokens)
             if "tactical" in scene:
+                if scene.get("freeTeleport"):
+                    base["freeTeleport"] = True
                 base["tactical"] = tactical.project(scene, visible)
                 if _manager(seat) and seat.get("kind") == "human":
                     # The legacy #/+ representation hides the terrain beneath

@@ -1271,14 +1271,15 @@ export function createScenesPanel({ roomId, act }) {
             const tokenName = tokenMap.get(p.token) || p.token;
             const dest = Array.isArray(p.path) && p.path.length ? p.path[p.path.length - 1] : null;
             const path = proposalPath(scene, p);
-            const destStr = path ? ` ${path} · 消耗 ${p.cost} 格` :
+            const teleport = p.travel === "teleport";
+            const destStr = teleport ? " · 传送 " + path + " · " + (p.source || "请核对来源与消耗") : path ? ` ${path} · 消耗 ${p.cost} 格` :
               dest ? ` → (${Math.round(dest.x)}, ${Math.round(dest.y)})` : "";
             const acceptBtn = admin
               ? el("button", {
                   type: "button",
                   class: "btn-xs btn-primary",
-                  onClick: () => runGuarded(acceptBtn, () => act("scene.approve", { scene: scene.id, id: p.id, decision: "accept" }).catch((e) => toast(e.message, "error"))),
-                }, "批准")
+                  onClick: () => runGuarded(acceptBtn, () => act("scene.approve", { scene: scene.id, id: p.id, decision: teleport ? "accept_teleport" : "accept" }).catch((e) => toast(e.message, "error"))),
+                }, teleport ? "批准传送" : "批准")
               : null;
             const rejectBtn = admin
               ? el("button", {
@@ -1293,7 +1294,11 @@ export function createScenesPanel({ roomId, act }) {
               el("span", null, `${requester} 申请移动「${tokenName}」${destStr}`),
               admin
                 ? el("div", { style: { display: "flex", gap: "4px" } }, acceptBtn, rejectBtn)
-                : el("span", { class: "badge badge-warn" }, "待审批")
+                : writable && p.seat === meId ? el("button", {
+                    type: "button", class: "btn-xs",
+                    onClick: (e) => runGuarded(e.currentTarget, () => act("scene.approve",
+                      { scene: scene.id, id: p.id, decision: "withdraw" }).catch(err => toast(err.message, "error"))),
+                  }, "撤回申请") : el("span", { class: "badge badge-warn" }, "待审批")
             );
           })
         );

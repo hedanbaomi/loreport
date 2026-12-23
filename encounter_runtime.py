@@ -553,6 +553,8 @@ def _advance(room, active, ctx, emit, *, clicked=None):
         effects.apply_effect(room, action, source["id"], outcome.get("affected", []))
     if ctx.get("cue") and outcome["rolls"]:
         cue = dict(ctx["cue"], roll=outcome["rolls"][-1])
+        if outcome["status"] == "miss" and "target" in cue and action["check"] != "save":
+            cue["missed"] = True
         scene["effects"] = [*scene.get("effects", [])[-7:], cue]
     if action["kind"] == "check":
         text = "检定已掷，请查看骰点"
@@ -804,13 +806,15 @@ def _occupied(scene, token, point=None):
     }
 
 
-def route(room, scene, token, dest, visible, blockers, *, steps=None):
+def route(room, scene, token, dest, visible, blockers, *, steps=None, teleport=False, committing=True):
     active = _board(room, scene)
     binding = active and active["bindings"].get(token["id"])
-    if not active:
-        return tactical.route(scene, token, dest, visible, blockers, steps=steps)
     if binding and effects.modifiers(room, binding["card"])["immobile"]:
         raise ValueError("该棋子当前无法移动，请先处理控制效果")
+    if teleport:
+        return tactical.teleport_path(scene, token, dest, visible, blockers, committing=committing)
+    if not active:
+        return tactical.route(scene, token, dest, visible, blockers, steps=steps)
     zones = [set(z["cells"]) for z in active.get("zones", [])]
     difficult = {tactical.parse(cell) for cells in zones for cell in cells}
     path, cost = tactical.route(

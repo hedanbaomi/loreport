@@ -1174,6 +1174,8 @@ def bind_session(config, directory, turn, *, card=None):
     ]
     if history := _history_version(turn):
         identity.append(history)
+    if job.get("approval"):
+        identity.append(job["approval"])
     if job.get("encounterRequest"):
         identity.append(job["encounterRequest"])
     if library_version := _library_version(turn):
@@ -1182,7 +1184,7 @@ def bind_session(config, directory, turn, *, card=None):
     if revision is not None or card is not None:
         identity.append(client.archive_hash([revision, card]))
     scope_id = client.archive_hash(identity)
-    explicit = config["session"] if not private and not job.get("encounterRequest") else None
+    explicit = config["session"] if not private and not job.get("encounterRequest") and not job.get("approval") else None
     binding = directory / "dsh" / scope_id
     root = binding / "sessions"
     return binding, root, scope_id, explicit

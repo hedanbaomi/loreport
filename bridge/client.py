@@ -4355,6 +4355,8 @@ def process_once(
             memory.sync(latest_view, cursor)
             synced_access = latest_view.get("accessRevision")
         intents = result.get("intents", [])
+        if job.get("approval"):
+            result.pop("memory", None)
         if job.get("encounterRequest"):
             result.pop("memory", None)
             if isinstance(intents, list) and any(

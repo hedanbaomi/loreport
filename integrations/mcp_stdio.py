@@ -346,6 +346,15 @@ def eligible_wake(turn):
         return False
     reason = job.get("wakeReason")
     actor = job.get("wakeBy")
+    if reason == "approval":
+        ref = job.get("approval")
+        context = turn.get("context")
+        snapshot = context.get("snapshot") if isinstance(context, dict) else None
+        me = snapshot.get("me") if isinstance(snapshot, dict) else None
+        return (isinstance(me, dict) and channel == "ic" and actor in ("human", "ai") and me.get("role") == "kp"
+                and bool(me.get("id")) and me.get("id") == job.get("seat")
+                and isinstance(ref, dict) and ref.get("kind") in ("card", "move")
+                and isinstance(ref.get("id"), str) and bool(ref["id"]))
     if reason == "manual":
         return actor == "human"
     if reason == "mention":

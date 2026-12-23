@@ -2,7 +2,14 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-23（[PR #37](https://github.com/hedanbaomi/loreport/pull/37) 战棋扩图与审查修复）
+## 当前交接点 · 2026-12-24（战棋行动演出、通用传送和主持收件）
+
+- `web/v3/js/tactical-{cues,paint,effects,sound}.js`、`tactical-board.js`、`tactical.js` 和 `web/v3/media/tactical/` 实现武器与法术演出、双端传送、灯光、门窗、蛛网、路径累计耗费及可选本机音效。普通步行无拖尾。动作只播本席可见的新回执，重连和预览不播放。生成脚本、[截图及复测命令](evidence/tactical-effects/README.md)随仓库提供。
+- `scenes.py`、`tactical.py`、`encounter_runtime.py` 复用移动审批。传送不按能力名授权，默认由主持核对，按图开放自主传送仍服从全团审批。仅确认落点后才处理探索和区域效果。卡片申请及待审移动由 `room.py`、`scheduler.py`、`server.py` 派给一位自动主持。桥接与 `integrations/mcp_stdio.py` 按编号接收私下任务。共享 QQ 会话排除这类任务。战棋与桌顶均有真人审批入口。
+- 在 Windows Git Bash 设置 `PYTHONUTF8=1`，`BYOH_PREVIOUS_SOURCE` 指向 `dfbe300` 的干净归档，`BYOH_TEST_QQ_BRIDGE` 指向已安装的兼容测试源码。开发期间 `py -3.11 -B -m unittest discover -s tests -v` 运行 1,236 项，1,231 通过，5 项受平台或符号链接权限限制跳过。新增撤回与打包唤醒后复测 `py -3.11 -B -m unittest discover -s tests -v -k test_host_approvals -k test_tactical -k test_scenes. -k test_site_guides -k test_previous_release -k test_card_review_bridge -k test_wake_mentions -k test_auto_host.PackagedHostTests -k test_decision_wake -k test_bridge_live.LiveBridgeTests.test_private_review -k test_mcp -k test_docker_context`，144 通过，0 跳过。Node 10 项、Chrome 15 个脚本通过，0 跳过。计数彼此重叠。
+- 限制见[通用传送与演出](docs/tactical-maps.md#传送与动作演出)。桌面、手机仿真及隔离打包接单不代表生产模型已裁定。滚动升级时先确认没有正在处理的审批、队列和草稿，监听器要更新后才能自动领私下审核。
+
+## 上一交接点 · 2026-12-23（[PR #37](https://github.com/hedanbaomi/loreport/pull/37) 战棋扩图与审查修复）
 
 - 行列上限改为 36，Z 后接 AA 到 AJ。服务端、浏览器和 UVTT 共用同一格号约定，更新了 Schema 和桥接提示。自动寻路遇到多条同耗费路线时优先减少斜行。手画路线不变。
 - 独立审查在 `d45d70c` 发现复制门窗会丢失下层地形，小底图遮罩可能产生空矩形。现由真人地图管理员从 `editTiles` 还原原格。校准图中同一像素只要与隐藏格相交就遮黑。

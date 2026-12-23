@@ -1,11 +1,14 @@
 /** Shared tactical view of the active native scene and the live initiative tracker. */
 import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
 import { el, openModal, toast } from "./dom.js";
+import { createReviewList } from "/card-review.js";
+import { describeCardChange } from "./sheet-panel.js";
 import { mountBoard, figure } from "./tactical-board.js";
 import { canUploadArt, openArtLibrary } from "./tactical-assets.js";
-import { personalTheme, proposalPath, sideNames, vitals } from "./tactical-grid.js";
+import { personalTheme, proposalPath, sideNames, vitals, distance } from "./tactical-grid.js";
 import { button, cardControls, designMap, diceControls } from "./tactical-controls.js";
 
+import { presentations, rollWindow } from "./tactical-cues.js";
 import { mountTacticalChat } from "./tactical-chat.js";
 import { manageBattlefields } from "./battlefield-controls.js";
 import { waitingControl } from "./encounter-rolls.js";
@@ -116,22 +119,34 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
   const shape = el("select", { "aria-label": "范围形状", "data-testid": "tactical-shape", onChange: refresh },
     [["square", "方形"], ["circle", "圆形"], ["cone", "锥形"], ["line", "直线"]].map(
       ([value, text]) => el("option", { value }, text)));
-  const templates = box("templates", el("label", null, "范围形状 ", shape));
+  const visual = el("select", { "aria-label": "行动演出", "data-testid": "action-visual",
+    onChange: () => {
+      const template = { fire: "circle", breath: "cone", lightning: "line" }[visual.value];
+      if (mode === "area" && template) shape.value = template;
+      refresh();
+    } });
+  const areaShape = el("label", null, "范围形状 ", shape);
+  const templates = box("templates", el("label", null, "行动演出 ", visual), areaShape);
   const options = box("options");
   const result = el("output", { class: "tac-result", "aria-live": "polite" });
   const confirm = button("", perform, { class: "tac-confirm", "data-testid": "tactical-confirm" });
   const record = box("record");
   const queue = box("queue");
+  queue.setAttribute("aria-live", "polite");
+  const reviews = createReviewList({ act, describe: describeCardChange, notify: toast });
+  const caption = el("summary", { "aria-live": "polite" });
+  const cardInbox = el("details", { class: "tac-inbox", hidden: true }, caption, reviews.root);
   const removal = box("removal");
   const skills = box("skills");
   const rulingsBox = box("rulings");
-  const panel = box("panel", profile, skills, modes, manualModes, hint, environment, templates, options, confirm, result, rulingsBox, record, queue, removal);
+  const panel = box("panel", profile, queue, cardInbox, skills, modes, manualModes, hint, environment, templates, options, confirm, result, rulingsBox, record, removal);
   main.append(panel);
   body.append(roster, main);
   const chat = stage && mountTacticalChat(body, panel, stage, act, chatPlacement);
   let view, scene, game, system, grid, actor, target, routes, aim, dice;
   let mode = "inspect", digest, turnKey, settleKey, pending = false;
-  let seen, choice = "", drawing = false, stroke = [], compactSkills;
+  const newRolls = rollWindow();
+  let choice = "", drawing = false, stroke = [], compactSkills;
   const encounter = () => game.encounters?.active;
   function repertoire() {
     const active = encounter();
@@ -217,17 +232,26 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
   const drawPath = button("手画路线", () => startPath(true), { "data-testid": "route-draw" });
   const undoStep = button("撤一步", () => updateStroke(stroke.slice(0, -1)), { "data-testid": "route-undo" });
   const clearPath = button("清空", () => updateStroke([]), { "data-testid": "route-clear" });
-  const movement = box("route-controls", autoPath, drawPath, undoStep, clearPath);
+  let teleport = false;
+  const blink = button("传送", () => startPath(false, true), { "data-testid": "route-teleport" });
+  const source = el("input", { type: "text", maxlength: 80, placeholder: "特性、法术、道具等", "aria-label": "传送来源" });
+  const appearance = el("select", { "aria-label": "传送外观" },
+    [["blink", "瞬移"], ["mist", "银雾"], ["shadow", "鸦影"], ["star", "星光"]].map(
+      ([value, text]) => el("option", { value }, text)));
+  const travelOptions = box("inputs", el("label", null, "来源（可选）", source), el("label", null, "外观", appearance));
+  const movement = box("route-controls", autoPath, drawPath, blink, undoStep, clearPath);
   const pathReadout = el("div", { class: "tac-route-readout", "data-testid": "route-readout" });
-  function startPath(hand) {
+  function startPath(hand, jump = false) {
     if (pending || mode !== "move" || !actor) return;
     drawing = hand;
+    teleport = jump;
+    travelOptions.hidden = !teleport;
     board.setDrawing(hand);
     stroke = [];
     result.textContent = "";
     target = null;
     if (hand) updateStroke([]);
-    else { routes = grid.routes(actor); refresh(); }
+    else { routes = teleport ? null : grid.routes(actor); refresh(); }
   }
   function updateStroke(steps) {
     if (!drawing || !actor) return;
@@ -311,7 +335,10 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     panel.dataset.actionMode = next;
     chat?.setMode(mode);
     board.setDrawing(false);
-    drawing = false;
+    drawing = teleport = false;
+    travelOptions.hidden = true;
+    source.value = "";
+    appearance.value = "blink";
     stroke = [];
     target = null;
     result.textContent = "";
@@ -319,7 +346,10 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     if (mode === "skill" && selectedAction()?.range === 0) target = grid.cells.get(actor.at);
     if (mode !== "skill") choice = "";
     dice = mode !== "move" && mode !== "inspect" && mode !== "skill" ? diceControls(system, mode, refresh) : null;
-    options.replaceChildren(...(mode === "move" ? [movement, pathReadout] : dice ? [dice.el] : []));
+    if (dice) visual.replaceChildren(el("option", { value: "" }, "仅显示骰点"),
+      ...presentations.filter(([, , modes]) => modes.includes(mode)).map(
+        ([key, name]) => el("option", { value: key }, name)));
+    options.replaceChildren(...(mode === "move" ? [movement, travelOptions, pathReadout] : dice ? [dice.el] : []));
     panel.scrollTop = 0;
     refresh();
   }
@@ -405,6 +435,11 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
         { scene: id, id: actor.id, stride: stride.value ? Number(stride.value) : null })));
     }
     tools.replaceChildren(el("small", null, at ? at + " · " + target.name : "点选地格调整门、灯或地形"), ...controls,
+      button(scene.freeTeleport ? "传送需主持批准" : "开放自主传送", () => change({ freeTeleport: !scene.freeTeleport }),
+        { "data-testid": "toggle-teleport" }),
+      el("small", null, scene.freeTeleport
+        ? view.settings?.map_move_approval ? "自主传送已开放。全团移动审批仍然生效。" : "玩家可自行传送到可见空地，距离与消耗另行核对。"
+        : "传送由主持核准落点、距离和消耗。"),
       button(env.vision ? "停用动态视野" : "启用动态视野", () => change({ environment: { ...env, vision: !env.vision } })),
       button(env.dark ? "恢复日光" : "切换夜幕", () => change({ environment: { ...env, dark: !env.dark } })),
       el("small", null, scene.fog ? "视野依据本席棋子的视距，夜幕下远处还需光照。" : "未开迷雾，所有获准席位可见全图。"));
@@ -412,7 +447,8 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
 
   function refresh() {
     if (!grid) return;
-    templates.hidden = mode !== "area";
+    templates.hidden = !dice;
+    areaShape.hidden = mode !== "area";
     environment.hidden = mode !== "inspect" || !manager();
     if (!environment.hidden) updateEnvironment();
     removal.hidden = mode !== "inspect" || !removal.childElementCount;
@@ -430,11 +466,11 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     const info = dest && vitals(game, dest);
     aim = dice || mode === "skill" ? grid.aim(actor, target, dice?.radius(),
       mode === "skill" ? selectedAction()?.area : mode === "area" ? shape.value : null) : null;
-    board.preview(actor, target, routes, aim, mode === "inspect");
+    board.preview(actor, target, routes, aim, mode === "inspect", teleport);
     const lines = [];
     let valid = false;
     const cell = target && [target.id, target.name, ...(target.marks || [])].join(" · ");
-    if (actor && ["inspect", "move"].includes(mode)) {
+    if (actor && !teleport && ["inspect", "move"].includes(mode)) {
       const cost = routes?.get(target)?.cost || 0;
       if (actor.remaining != null) {
         const left = actor.remaining - cost;
@@ -447,24 +483,39 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
       if (routes?.get(target)) lines.push("移动消耗 " + routes.get(target).cost + " 格");
       if (!target) lines.push("每格 " + scene.scale + " " + scene.unit + (scene.tactical.diagonal ? " · 可斜行" : " · 仅直行"));
     } else if (mode === "move") {
-      const route = routes.get(target);
-      autoPath.setAttribute("aria-pressed", String(!drawing));
+      const route = routes?.get(target);
+      autoPath.setAttribute("aria-pressed", String(!drawing && !teleport));
+      blink.setAttribute("aria-pressed", String(teleport));
       drawPath.setAttribute("aria-pressed", String(drawing));
       undoStep.hidden = clearPath.hidden = !drawing;
       undoStep.disabled = clearPath.disabled = !stroke.length;
       pathReadout.textContent = route ? [actor.at, ...route.path.map(c => c.id)].join(" → ") : "";
       if (drawing) pathReadout.scrollLeft = pathReadout.scrollWidth;
-      valid = canMove() && !!route?.path.length && route.path.length <= 100 && target.id !== actor.at;
-      if (!canMove()) lines.push("当前仅可预览路径。");
-      if (route) {
-        const danger = route.path.some(p => grid.square(p, actor.size).some(c => c.kind === "hazard"));
-        lines.push(cell, route.path.length + " 步 · 消耗 " + route.cost + " 格 · " + +(route.cost * scene.scale).toFixed(3) + " " + scene.unit);
-        if (route.path.length > 100) lines.push("路径超过 100 步，请分段移动。");
-        if (danger) lines.push("途经危险地形，请主持裁定。");
-      } else if (target) lines.push(cell + " · 无法到达");
-      if (drawing) lines.push("点击相邻格或按住拖动，沿上一格退回。");
-      else if (!target) lines.push("点选蓝色可达格，预览移动路径。");
-      confirm.textContent = !manager() && view.settings?.map_move_approval ? "申请移动" : "确认移动";
+      if (teleport) {
+        const parts = target && grid.square(target, actor.size);
+        valid = canMove() && Boolean(target && target.id !== actor.at &&
+          parts.every(c => c && !c.solid && (!c.token || c.token === actor)));
+        const approval = !manager() && (!scene.freeTeleport || view.settings?.map_move_approval);
+        const length = target && distance(grid.cells.get(actor.at), target);
+        if (target) lines.push(cell + " · " + +(length * scene.scale).toFixed(3) + " " + scene.unit);
+        if (!canMove()) lines.push("当前仅可预览。");
+        else if (!valid) lines.push("点选可见且能容纳整枚棋子的空地。");
+        else if (parts.some(c => c.kind === "hazard" || c.web)) lines.push("落点有危险地形或持续效果。");
+        lines.push("不经过沿途格。距离、次数与消耗由主持裁定。");
+        confirm.textContent = approval ? "申请传送" : "确认传送";
+      } else {
+        valid = canMove() && !!route?.path.length && route.path.length <= 100 && target.id !== actor.at;
+        if (!canMove()) lines.push("当前仅可预览路径。");
+        if (route) {
+          const danger = route.path.some(p => grid.square(p, actor.size).some(c => c.kind === "hazard"));
+          lines.push(cell, route.path.length + " 步 · 消耗 " + route.cost + " 格 · " + +(route.cost * scene.scale).toFixed(3) + " " + scene.unit);
+          if (route.path.length > 100) lines.push("路径超过 100 步，请分段移动。");
+          if (danger) lines.push("途经危险地形，请主持裁定。");
+        } else if (target) lines.push(cell + " · 无法到达");
+        if (drawing) lines.push("点击相邻格或按住拖动，沿上一格退回。");
+        else if (!target) lines.push("点选蓝色可达格，预览移动路径。");
+        confirm.textContent = !manager() && view.settings?.map_move_approval ? "申请移动" : "确认移动";
+      }
     } else if (mode === "skill") {
       const available = repertoire();
       const a = selectedAction(available);
@@ -539,11 +590,14 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
   async function perform() {
     if (pending || confirm.disabled || !target) return;
     if (mode === "move") {
-      const path = drawing ? { route: stroke.slice() } : { to: target.id };
+      const jump = teleport;
+      const path = jump ? { teleportTo: target.id, appearance: appearance.value, source: source.value.trim() } :
+        drawing ? { route: stroke.slice() } : { to: target.id };
       const reply = await submit("scene.move", { scene: id, id: actor.id, from: actor.at, ...path });
       if (!reply || !card.isConnected) return;
       setMode("inspect");
-      result.textContent = (reply.pending ? "已申请移动至 " : "已移动至 ") + reply.to + " · " + reply.cost + " 格";
+      result.textContent = jump ? (reply.pending ? "已申请传送至 " : "已传送至 ") + reply.to :
+        (reply.pending ? "已申请移动至 " : "已移动至 ") + reply.to + " · " + reply.cost + " 格";
     } else if (mode === "skill") {
       const active = encounter();
       const skill = selectedAction(acting());
@@ -562,6 +616,7 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
       try {
         data = dice.data("战棋 · " + label(action));
         data.tactical = { scene: id, actor: who, to: target.id, mode: action };
+        if (visual.value) data.tactical.visual = visual.value;
         if (action === "area") Object.assign(data.tactical, { radius: dice.radius(), shape: shape.value });
         else data.tactical.target = target.token.id;
       } catch (err) {
@@ -611,6 +666,12 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     view = next;
     chat?.update(next);
     game = view.game;
+    const pendingCards = (game.requests || []).filter(r => r.status === "pending");
+    cardInbox.hidden = !pendingCards.length;
+    const summary = (hasPerm(view, "cards") ? "改卡待审 " : "我的改卡申请 ") + pendingCards.length;
+    if (caption.textContent !== summary) caption.textContent = summary;
+    reviews.update({ game: { ...game, requests: pendingCards }, seats: view.seats, me: view.me,
+      admin: hasPerm(view, "cards"), writable: writable() });
     system = normalizeRuleset(view);
     const key = JSON.stringify([map, personalTheme(view, map), system, game.initiative, game.current,
       game.cards.map(({ id, name, avatar, core, resources, statuses, hp, hpMax, condition, archiveVersion }) =>
@@ -644,7 +705,7 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
         updateStroke([]);
         result.textContent = "可通行路线已变化，请重画。";
       }
-    } else if (mode === "move" || mode === "inspect") routes = grid.routes(actor);
+    } else if (mode === "move" || mode === "inspect") routes = teleport ? null : grid.routes(actor);
     else if (mode === "skill" && !selectedAction()) setMode("inspect");
     const order = new Map(game.initiative.map((u, i) => [u.id, i]));
     const sorted = [...scene.tokens].sort((a, b) => (order.get(a.initiative) ?? Infinity) - (order.get(b.initiative) ?? Infinity));
@@ -664,26 +725,26 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     rulingsBox.replaceChildren(...[decisions, effects].filter(Boolean));
     queue.replaceChildren(...scene.proposals.map(p => {
       const decide = decision => submit("scene.approve", { scene: id, id: p.id, decision });
+      const jump = p.travel === "teleport";
+      const length = jump && distance(grid.fromXY(p.origin), grid.fromXY(p.path[0]));
       return box("proposal", box("proposal-path",
-        el("span", null, (find(p.token)?.name || "棋子") + " · 消耗 " + p.cost + " 格"),
-        el("small", null, proposalPath(scene, p))),
-        manager() ? [button("批准", () => decide("accept")), button("拒绝", () => decide("reject"))] : "待审批");
+        el("span", null, (find(p.token)?.name || "棋子") + (jump
+          ? " · 传送 " + +(scene.scale * length).toFixed(3) + " " + scene.unit : " · 消耗 " + p.cost + " 格")),
+        el("small", null, proposalPath(scene, p)), jump && el("small", null, p.source || "请核对来源与消耗")),
+        manager() ? [button(jump ? "批准传送" : "批准", () => decide(jump ? "accept_teleport" : "accept")),
+          button("拒绝", () => decide("reject"))] : writable() && p.seat === view.me.id
+          ? button("撤回申请", () => decide("withdraw")) : "待审批");
     }));
     renderActor();
     // Replay only new cues the server linked to a roll this seat can see.
-    const rolls = new Map(game.rolls.map(r => [r.id, r]));
-    if (seen) {
-      for (const effect of map.effects || []) {
-        const roll = rolls.get(effect.roll);
-        if (!roll || seen.has(roll.id)) continue;
-        const shot = grid.aim(find(effect.actor), grid.cells.get(effect.to), effect.radius, effect.shape);
-        board.play(shot, effect.mode, roll.total);
-        if (roll.seat !== view.me.id) {
-          result.textContent = [find(effect.actor)?.name, label(effect.mode), "→", roll.total, roll.result].filter(v => v != null).join(" ");
-        }
+    for (const { effect, roll } of newRolls(game.rolls, map.effects)) {
+      const source = find(effect.actor);
+      const shot = grid.aim(source, grid.cells.get(effect.to), effect.radius, effect.shape);
+      board.play(shot, source, effect, roll);
+      if (roll.seat !== view.me.id) {
+        result.textContent = [source?.name, label(effect.mode), "→", roll.total, roll.result].filter(v => v != null).join(" ");
       }
     }
-    seen = new Set(rolls.keys());
   }
 
   return { update, destroy() { chat?.destroy(); board.destroy(); } };

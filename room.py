@@ -1339,6 +1339,9 @@ class Commands:
                         },
                         from_reaction=from_reaction,
                     )
+            if isinstance(res, dict) and res.get("pending") and res.get("requestId"):
+                for rid in res.get("requestIds") or [res["requestId"]]:
+                    scheduler.queue_approval(room, s, {"kind": "card", "id": rid})
             return res or {}
         if op.startswith("scene."):
             allow(s["role"] != "observer")

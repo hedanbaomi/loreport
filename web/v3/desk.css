@@ -365,3 +365,13 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   button.tool-key { min-height: 34px; padding: 2px; }
   .journal-pane .stage-composer { margin-bottom: 3px; padding-block: 3px; }
 }
+.table-reviews:not([hidden]) { display:flex; align-items:center; flex:none; gap:5px; }
+.table-reviews button.review-link {
+  font-size:13px; font-weight:650; line-height:1.3; padding:7px 9px; border:1px solid #d4a461;
+  color:#71350e; background:#fff0ce; border-radius:7px; white-space:nowrap;
+}
+@media (max-width: 620px) {
+  .table-reviews button.review-link { padding:7px 4px; font-size:12px; }
+  .table-caption:has(.table-reviews:not([hidden])) { gap:3px; }
+  .table-caption:has(.table-reviews:not([hidden])) .rule-badge { display:none; }
+}

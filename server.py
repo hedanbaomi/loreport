@@ -849,6 +849,7 @@ class App:
                     rooms.allow(type(body["accessRevision"]) is int
                                 and body["accessRevision"] == state.get("accessRevision", 0),
                                 "席位可见范围已变化")
+                scheduler.check_approval_scope(state["scheduler"]["jobs"][job_id], op, data)
                 if active.get("finishOnly"):
                     rooms.allow(op in ("bridge.reply", "game.end_turn"),
                                 "已有操作执行，当前仅可由本人结束行动或回复")
@@ -890,6 +891,8 @@ class App:
                         ).run(action, payload),
                     )
                     result = {"draftPending": True} if resolution is None else {}
+                    if active.get("approval") and resolution and resolution.get("needsHuman"):
+                        cmd.emit("AI 主持未作决定，申请仍待人工审核。", [active["event"]["seat"], seat["id"]])
                     if isinstance(resolution, dict) and resolution.get("discarded"):
                         result = {"discarded": True, "reason": "no_reviewer"}
                         notice_audience = list(

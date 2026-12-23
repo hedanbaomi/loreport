@@ -191,7 +191,7 @@ def binding_command(command, argv, package, executable):
 
 def public_material(turn):
     job = turn["job"]
-    if job.get("encounterRequest"):
+    if job.get("encounterRequest") or job.get("approval"):
         return None
     # Shared conversations cannot receive even the identifier of a private
     # ruling. Keep independent public inputs if the host combined both.
