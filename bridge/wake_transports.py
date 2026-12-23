@@ -923,6 +923,7 @@ def _project_scene(scenes, me, *, budget=6000, public_only=False, visible_rolls=
     battle = not public_only and isinstance(active.get("tactical"), dict)
     # Reserve the truncation marker before selecting tokens. It must fit even
     # when the last included name ends right on the byte limit.
+    visible = set()
     if battle and active.get("tokens"):
         out["tokensTruncated"] = True
     remaining = max(0, budget - len(_encode(out)))
@@ -937,7 +938,7 @@ def _project_scene(scenes, me, *, budget=6000, public_only=False, visible_rolls=
         token_fields = ("id", "name", "seat", "x", "y", "hp", "max_hp")
         source = active["tokens"]
         if battle:
-            token_fields += ("at", "size", "initiative", "side", "art", "status", "canAct")
+            token_fields += ("at", "size", "initiative", "side", "art", "status", "canAct", "stride", "remaining")
             source = sorted(
                 (t for t in source if isinstance(t, dict)),
                 key=lambda t: (t.get("id") != active.get("current"), t.get("seat") != my_id),
@@ -987,7 +988,7 @@ def _project_scene(scenes, me, *, budget=6000, public_only=False, visible_rolls=
             rolls = {r["id"] for r in visible_rolls if isinstance(r, dict) and "id" in r}
             cues = active.get("effects")
             effects = [
-                _fields(e, ("roll", "actor", "target", "to", "radius", "mode"))
+                _fields(e, ("roll", "actor", "target", "to", "radius", "mode", "shape"))
                 for e in (cues if isinstance(cues, list) else ())
                 if isinstance(e, dict) and e.get("roll") in rolls and e.get("actor") in visible
                 and ("target" not in e or e["target"] in visible)
@@ -1009,6 +1010,23 @@ def _project_scene(scenes, me, *, budget=6000, public_only=False, visible_rolls=
                 remaining -= size
             if proposals:
                 out["proposals"] = proposals
+    if battle and "tactical" in out:
+        # Keep rows, current token and receipts ahead of optional overlays.
+        for key in ("environment", "reach", "memory", "lit"):
+            if key == "reach" and active["tactical"].get("reach", {}).get("actor") not in visible:
+                continue
+            if key in active["tactical"]:
+                value = active["tactical"][key]
+                if len(_encode(out)) + len(_encode({key: value})) <= budget:
+                    out["tactical"][key] = value
+        origin = active.get("origin", {}).get("id")
+        if origin in visible and active.get("relative"):
+            relative = {"origin": origin, "distances": [
+                [item["id"], item["distance"]] for item in active["relative"] if item["id"] in visible
+            ]}
+            if len(_encode(out)) + len(_encode(relative)) <= budget:
+                out.update(relative)
+        remaining = max(0, budget - len(_encode(out)))
     if not public_only and isinstance(active.get("marks"), list):
         marks = []
         for mark in active["marks"]:
@@ -1224,7 +1242,7 @@ def tactical_instructions(turn, *, reference=None, include_art=True):
     if not admin and not (scene.get("tactical") and me.get("role") == "pl"):
         return ""
     guide = (
-        "Tactical grid: A1 top left, columns A-X, rows 1-24. . floor, # wall, + cover, "
+        "Tactical grid: A1 top left, columns A-Z then AA-AJ, rows 1-36. . floor, # wall, + cover, "
         "~ difficult (cost 2), ! hazard, - void, ? unseen. Use legend for other tiles. "
         'Move via {"op":"scene.move","data":{"scene":"SCENE_ID","id":"TOKEN_ID","to":"C2"}} '
         "only if authorized. Pending is not approval. Do not infer hidden cells or omitted tokens."
@@ -1260,7 +1278,7 @@ def tactical_instructions(turn, *, reference=None, include_art=True):
             '"name":"Ford","activate":true,"fog":false,"scale":5,"unit":"尺",'
             '"rows":["..~..",".#~..",".....","..~+."],'
             '"tokens":[{"at":"A1","initiative":"UNIT_ID","side":"party"}]}}. '
-            "2-24 equal rows, 2-24 columns. scale = distance per square. Match art to the description. "
+            "2-36 equal rows, 2-36 columns. scale = distance per square. Match art to the description. "
             "Omit legend for built-in symbols. Custom legend keys must be single A-Z letters, "
             'e.g. {"D":{"kind":"cover","name":"桌子"}}. '
             + fields + art
@@ -1286,6 +1304,19 @@ def tactical_instructions(turn, *, reference=None, include_art=True):
             '"decision":"accept"} or "reject". Check the turn and path before accepting.'
         )
     if scene.get("tactical"):
+        if scene["tactical"].get("reach"):
+            guide += (
+                " reach.rows + marks potential destinations for reach.actor using visible terrain and budget. "
+                "Confirm moves with server receipts. distances are [token ID, straight-line distance from origin]."
+            )
+        if scene["tactical"].get("environment"):
+            guide += (
+                " Rows show current sight. ? is unknown even with memory (past terrain only). "
+                "Closed doors # block sight and movement. Windows + allow sight only. "
+                "remaining is a suggested movement budget in cells. lit uses 1 for light."
+            )
+            if admin:
+                guide += ' Use scene.settings with scene and door:{at,open} or light:{at,on} for an existing object.'
         if admin:
             if _has_perm(me, "combat"):
                 guide += (
@@ -1565,7 +1596,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
             if layout:
                 view["terrain"] = _game_material({
                     **_fields(layout, ("id", "name", "scale", "unit", "fog")),
-                    **_fields(layout["tactical"], ("rows", "legend", "diagonal", "theme")),
+                    **_fields(layout["tactical"], ("rows", "legend", "diagonal", "theme", "environment", "aligned")),
                 })
         diagnostics.guide(prompt["job"], prompt["context"])
         payload = encounter_guide.build(

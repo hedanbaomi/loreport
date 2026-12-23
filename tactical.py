@@ -1,5 +1,6 @@
 """Declarative tactical maps. Coordinates are zero-based internally, A1 on the wire."""
 
+from functools import lru_cache
 import heapq
 import json
 from pathlib import Path
@@ -30,15 +31,18 @@ def default_art(name):
     return _MONSTER_NAMES.get(plain.strip(), "pin")
 
 
+MAX_SIDE = 36
+COLUMNS = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ") + tuple("A" + s for s in "ABCDEFGHIJ")
+COLUMN_INDEX = {name: x for x, name in enumerate(COLUMNS)}
 MAX_TOKENS = 64
 MAX_LEGEND = 8
 MAP_FIELDS = {
     "version", "name", "visibility", "activate", "fog", "scale", "unit", "theme",
-    "rows", "legend", "tokens", "diagonal",
+    "rows", "legend", "tokens", "diagonal", "environment", "aligned",
 }
 TOKEN_FIELDS = {
     "name", "at", "size", "art", "side", "initiative", "seat", "visibility",
-    "sight", "hp", "max_hp", "status",
+    "sight", "hp", "max_hp", "status", "stride",
 }
 
 
@@ -74,7 +78,7 @@ def build(data, assets=None):
     fields(data, MAP_FIELDS, "战棋地图")
     if type(data.get("version")) is not int or data["version"] != 1:
         raise ValueError("战棋地图需要 version: 1")
-    for key in ("activate", "fog", "diagonal"):
+    for key in ("activate", "fog", "diagonal", "aligned"):
         if key in data and not isinstance(data[key], bool):
             raise ValueError(f"{key} 应为布尔值")
     theme = artwork(data.get("theme", "harbor"), "background", assets)
@@ -86,11 +90,11 @@ def build(data, assets=None):
             raise ValueError("自定义地形请用 A 到 Z 单个字母")
         terrain(entry, assets)
     rows = data.get("rows")
-    if not isinstance(rows, list) or not 2 <= len(rows) <= 24:
-        raise ValueError("rows 应有 2 至 24 行")
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_SIDE:
+        raise ValueError(f"rows 应有 2 至 {MAX_SIDE} 行")
     for y, row in enumerate(rows):
-        if not isinstance(row, str) or not 2 <= len(row) <= 24 or len(row) != len(rows[0]):
-            raise ValueError(f"第 {y + 1} 行宽度无效，请使用等宽的 2 至 24 列")
+        if not isinstance(row, str) or not 2 <= len(row) <= MAX_SIDE or len(row) != len(rows[0]):
+            raise ValueError(f"第 {y + 1} 行宽度无效，请使用等宽的 2 至 {MAX_SIDE} 列")
         for x, symbol in enumerate(row):
             if symbol not in KINDS and symbol not in legend:
                 raise ValueError(f"{label((x, y))} 有未定义的地形符号")
@@ -101,27 +105,41 @@ def build(data, assets=None):
         fields(item, TOKEN_FIELDS, f"棋子 {index + 1}")
         if "at" not in item:
             raise ValueError(f"棋子 {index + 1} 缺少 at 格号")
-    return {
+    board = {
         "version": 1, "theme": theme, "rows": rows.copy(),
         "diagonal": data.get("diagonal", True),
         "legend": {key: dict(value) for key, value in legend.items()},
     }
+    if data.get("aligned"):
+        if not theme.startswith("room:"):
+            raise ValueError("校准底图需要本团背景素材")
+        board["aligned"] = True
+    if "environment" in data:
+        board["environment"] = environment(board, data["environment"])
+    return board
 
 
 def label(point):
     x, y = point
-    return f"{chr(65 + x)}{y + 1}"
+    if not (0 <= x < MAX_SIDE and 0 <= y < MAX_SIDE):
+        raise ValueError("格号越界")
+    return f"{COLUMNS[x]}{y + 1}"
 
 
 def parse(name):
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Xa-x][1-9][0-9]?", name):
-        raise ValueError("格号无效，请使用 A1 这样的坐标")
-    return ord(name[0].upper()) - 65, int(name[1:]) - 1
+    match = isinstance(name, str) and re.fullmatch(r"([A-Za-z]{1,2})([1-9][0-9]?)", name)
+    if match:
+        x, y = COLUMN_INDEX.get(match[1].upper()), int(match[2]) - 1
+        if x is not None and y < MAX_SIDE:
+            return x, y
+    raise ValueError("格号无效，请使用 A1 这样的坐标")
 
 
 def point(scene, item):
     step = scene["grid_size"]
-    return int(item["x"] // step), int(item["y"] // step)
+    # Match Math.floor(value / step) for nonnegative legacy coordinates.
+    # Python float // rounds 1000 // (1000 / 36) down to 35.
+    return int(item["x"] / step), int(item["y"] / step)
 
 
 def center(scene, pos):
@@ -130,13 +148,154 @@ def center(scene, pos):
     return {"x": (x + 0.5) * step, "y": (y + 0.5) * step}
 
 
-def kind(board, pos):
+def base_kind(board, pos):
     x, y = pos
     rows = board["rows"]
     if not (0 <= y < len(rows) and 0 <= x < len(rows[0])):
         return "void"
     symbol = rows[y][x]
+    if symbol == "?":
+        return "void"
     return KINDS.get(symbol) or board["legend"][symbol]["kind"]
+
+
+def environment(board, spec):
+    """Normalize overlays once, before publishing any part of a map edit."""
+    fields(spec, {"doors", "windows", "lights", "vision", "dark"}, "动态场景")
+    result = {}
+    for key in ("vision", "dark"):
+        flag = spec.get(key, False)
+        if type(flag) is not bool:
+            raise ValueError(f"{key} 应为布尔值")
+        result[key] = flag
+    barriers, lamps = set(), set()
+    for key, limit in (("doors", 64), ("windows", 128), ("lights", 32)):
+        entries = spec.get(key, [])
+        if not isinstance(entries, list) or len(entries) > limit:
+            raise ValueError(f"{key} 应为至多 {limit} 个元素的数组")
+        result[key] = []
+        for obj in entries:
+            light = key == "lights"
+            if key != "windows":
+                fields(obj, {"at", "on", "radius"} if light else {"at", "open"}, key)
+            pos = parse(obj if key == "windows" else obj.get("at"))
+            at = label(pos)
+            taken = lamps if light else barriers
+            if at in taken or base_kind(board, pos) in SOLID:
+                raise ValueError(f"{at} 的门窗或光源重复、越界或被地形阻挡")
+            taken.add(at)
+            if key == "windows":
+                result[key].append(at)
+                continue
+            flag = "on" if light else "open"
+            value = obj.get(flag, light)
+            if type(value) is not bool:
+                raise ValueError(f"{flag} 应为布尔值")
+            item = {"at": at, flag: value}
+            if light:
+                radius = obj.get("radius", 3)
+                if type(radius) is not int or not 1 <= radius <= MAX_SIDE:
+                    raise ValueError(f"光源半径应为 1 至 {MAX_SIDE} 格的整数")
+                item["radius"] = radius
+            result[key].append(item)
+    if lamps & barriers:
+        raise ValueError("请把灯放在门窗旁的空格")
+    return result
+
+
+def kind(board, pos):
+    tile = base_kind(board, pos)
+    if tile not in SOLID and (env := board.get("environment")):
+        at = label(pos)
+        if at in env["windows"]:
+            return "cover"
+        if any(not d["open"] and d["at"] == at for d in env["doors"]):
+            return "wall"
+    return tile
+
+
+def change_environment(scene, board, spec):
+    updated = {**board, "environment": environment(board, spec)}
+    if any(kind(updated, cell) in SOLID for cell in _occupied(scene, None)):
+        raise ValueError("门窗不能挡住棋子")
+    return updated
+
+
+@lru_cache(maxsize=4096)
+def _ray(dx, dy):
+    """Supercover grid traversal. Both side cells must be clear at a corner."""
+    x = y = 0
+    sx, sy = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+    cells = []
+    while (x, y) != (dx, dy):
+        cross = (2 * abs(x) + 1) * abs(dy) - (2 * abs(y) + 1) * abs(dx)
+        if cross == 0:
+            cells.extend(((x + sx, y), (x, y + sy)))
+        if cross <= 0:
+            x += sx
+        if cross >= 0:
+            y += sy
+        if (x, y) != (dx, dy):
+            cells.append((x, y))
+    return cells
+
+
+def _obstacles(board):
+    walls = {parse(d["at"]) for d in board["environment"]["doors"] if not d["open"]}
+    walls.update((x, y) for y, row in enumerate(board["rows"]) for x in range(len(row))
+                 if base_kind(board, (x, y)) in ("wall", "void"))
+    return frozenset(walls)
+
+
+@lru_cache(maxsize=512)
+def _field(width, height, walls, origin, radius):
+    ox, oy = origin
+    return frozenset(
+        (x, y) for y in range(height) for x in range(width)
+        if (x - ox) ** 2 + (y - oy) ** 2 <= radius ** 2 + 1e-9
+        and not any((ox + i, oy + j) in walls for i, j in _ray(x - ox, y - oy))
+    )
+
+
+def illumination(board, walls=None):
+    env = board["environment"]
+    dims = len(board["rows"][0]), len(board["rows"])
+    walls = _obstacles(board) if walls is None else walls
+    lit = set()
+    for lamp in env["lights"]:
+        if lamp["on"]:
+            lit.update(_field(*dims, walls, parse(lamp["at"]), lamp["radius"]))
+    return lit
+
+
+def field_of_view(scene, owned):
+    board, step = scene["tactical"], scene["grid_size"]
+    dims = len(board["rows"][0]), len(board["rows"])
+    walls = _obstacles(board)
+    dark = board["environment"]["dark"]
+    lit = illumination(board, walls) if dark else set()
+    visible = set()
+    for token in owned:
+        origin = point(scene, token)
+        sight = token.get("sight", 0) / step
+        area = _field(*dims, walls, origin, sight)
+        if dark:
+            area = area.intersection(lit) | _field(*dims, walls, origin, min(sight, 1.5))
+        visible.update(area)
+        visible.update(squares(origin, token["size"]))
+
+    def manual(areas):
+        for rect in areas:
+            for x in range(dims[0]):
+                if not rect["x"] <= (x + .5) * step <= rect["x"] + rect["w"]:
+                    continue
+                for y in range(dims[1]):
+                    if rect["y"] <= (y + .5) * step <= rect["y"] + rect["h"]:
+                        yield (x, y)
+
+    visible.update(manual(scene.get("reveals", ())))
+    visible.difference_update(manual(scene.get("covers", ())))
+    return visible
 
 
 def squares(pos, size):
@@ -176,13 +335,18 @@ def place(scene, data, token, values, assets=None):
         t is not token and t["initiative"] == values["initiative"] for t in scene["tokens"]
     ):
         raise ValueError("同一先攻单位在一张战棋地图上只能绑定一次")
+    stride = data.get("stride", prev.get("stride"))
+    if stride is not None and (type(stride) is not int or not 1 <= stride <= 100):
+        raise ValueError("stride 应为 1 至 100 格的整数")
+    if stride is not None or "stride" in prev:
+        values["stride"] = stride
     values.update(center(scene, pos), at=label(pos), size=size, side=side, art=art)
 
 
 def change_tiles(scene, tiles):
     board = scene["tactical"]
     rows = [list(row) for row in board["rows"]]
-    if not isinstance(tiles, dict) or not 1 <= len(tiles) <= 576:
+    if not isinstance(tiles, dict) or not 1 <= len(tiles) <= MAX_SIDE ** 2:
         raise ValueError("tiles 应为格号到地形符号的非空对象")
     occupied = _occupied(scene, None)
     for name, symbol in tiles.items():
@@ -192,6 +356,8 @@ def change_tiles(scene, tiles):
             raise ValueError(f"{name} 越界或地形符号无效")
         rows[y][x] = symbol
     updated = {**board, "rows": ["".join(row) for row in rows]}
+    if "environment" in board:
+        environment(updated, board["environment"])
     if any(kind(updated, cell) in SOLID for cell in occupied):
         raise ValueError("不能在棋子占格内放置障碍")
     return updated
@@ -229,9 +395,28 @@ def project(scene, visible):
         "".join(c if visible((x, y)) else "?" for x, c in enumerate(row))
         for y, row in enumerate(board["rows"])
     ]
+    projected = {**board, "rows": rows}
+    if env := board.get("environment"):
+        projected["environment"] = {
+            "vision": env["vision"], "dark": env["dark"],
+            "doors": [d.copy() for d in env["doors"] if visible(parse(d["at"]))],
+            "lights": [lamp.copy() for lamp in env["lights"] if visible(parse(lamp["at"]))],
+            "windows": [w for w in env["windows"] if visible(parse(w))],
+        }
+        # Legacy clients see blocked cells even if they ignore the overlays.
+        for item in projected["environment"]["doors"]:
+            if not item["open"]:
+                x, y = parse(item["at"])
+                rows[y] = rows[y][:x] + "#" + rows[y][x+1:]
+        for window in projected["environment"]["windows"]:
+            x, y = parse(window)
+            rows[y] = rows[y][:x] + "+" + rows[y][x+1:]
+        lit = illumination(board)
+        projected["lit"] = ["".join("1" if (x, y) in lit and s != "?" else "0"
+                                    for x, s in enumerate(row)) for y, row in enumerate(rows)]
     seen = set("".join(rows))
-    legend = {key: dict(value) for key, value in board["legend"].items() if key in seen}
-    return {**board, "rows": rows, "legend": legend}
+    projected["legend"] = {key: dict(value) for key, value in board["legend"].items() if key in seen}
+    return projected
 
 
 def visible_effects(scene, tokens, visible, visible_rolls):
@@ -294,23 +479,30 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps
                 raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
             total += step
     else:
-        distances, parent = {origin: 0}, {}
-        queue = [(0, origin)]
+        # Equal-cost diagonal zigzags should not displace a direct route.
+        distances, parent = {origin: (0, 0)}, {}
+        queue = [((0, 0), origin)]
         while queue:
-            distance, pos = heapq.heappop(queue)
+            rank, pos = heapq.heappop(queue)
             if pos == dest:
                 break
-            if distance != distances[pos]:
+            if rank != distances[pos]:
                 continue
             x, y = pos
             for dx, dy in directions:
                 nxt = (x + dx, y + dy)
                 step = step_cost(pos, nxt)
-                if not step or distance + step >= distances.get(nxt, 10_000):
+                candidate = (rank[0] + step, rank[1] + int(bool(dx and dy)))
+                if not step or (nxt in distances and candidate >= distances[nxt]):
                     continue
                 parent[nxt] = pos
-                distances[nxt] = distance + step
-                heapq.heappush(queue, (distance + step, nxt))
+                distances[nxt] = candidate
+                heapq.heappush(queue, (candidate, nxt))
+        if dest is None:
+            # Preview stops before checking real occupants: only projected
+            # blockers may affect the cost grid returned to the caller.
+            distances.pop(origin)
+            return {pos: rank[0] for pos, rank in distances.items()}
         if dest not in parent:
             raise ValueError("无法到达目标格，请检查可见区域、地形和占格")
         cells = []
@@ -319,7 +511,7 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps
             cells.append(at)
             at = parent[at]
         cells.reverse()
-        total = distances[dest]
+        total = distances[dest][0]
     # A hidden blocker may invalidate the route. Do not return its location or an alternate route.
     occupied = _occupied(scene, token)
     for a, b in zip([origin, *cells], cells):
@@ -328,6 +520,20 @@ def route(scene, token, dest, visible, blockers, *, difficult=frozenset(), steps
     if len(cells) > 100:
         raise ValueError("请把超过 100 步的移动分段提交")
     return [center(scene, p) for p in cells], total
+
+
+def movement_preview(scene, token, zones):
+    """Use the same search on an already-filtered scene. Never inspect hidden pieces."""
+    rows = scene["tactical"]["rows"]
+    difficult = {parse(cell) for zone in zones for cell in zone["cells"]}
+    costs = route(scene, token, None, lambda p: rows[p[1]][p[0]] != "?",
+                  _occupied(scene, token), difficult=difficult)
+    limit = token.get("remaining", 10000)
+    # Compact row masks keep a 36x36 preview within the bridge context budget.
+    return {"actor": token["id"], "rows": [
+        "".join("+" if costs.get((x, y), 10001) <= limit else "." for x in range(len(row)))
+        for y, row in enumerate(rows)
+    ]}
 
 
 def paint(draw, scene, visible):

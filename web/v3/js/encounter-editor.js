@@ -24,7 +24,7 @@ function parseStats(raw) {
 function participant(view, initial, remove) {
   const card = view.game.cards.find(c => c.id === initial.card);
   const name = input(initial.name || "", "怪物或 NPC 名称");
-  const at = input(initial.at, "如 B2", { maxlength: 3 });
+  const at = input(initial.at, "如 B2", { maxlength: 4 });
   const score = input(initial.score ?? "", "留空按卡处理", { type: "number" });
   const advantage = select([["normal", "普通"], ["advantage", "优势（取高）"], ["disadvantage", "劣势（取低）"]],
     initial.initiativeRoll?.advantage || "normal");
@@ -33,6 +33,8 @@ function participant(view, initial, remove) {
     group(field("先攻优劣势", advantage), field("先攻额外修正", adjustment)),
     hint("系统按卡上先攻加值投 d20，只填额外项。请确认优势或法术已生效。"));
   const size = input(initial.size ?? 1, "", { type: "number", min: 1, max: 4 });
+  const sight = input(initial.sight ?? "", "0 至 1000", { type: "number", min: 0, max: 1000, step: "any" });
+  const stride = input(initial.stride ?? "", "不限", { type: "number", min: 1, max: 100 });
   const side = select(Object.entries(sideNames), initial.side || (card ? "party" : "hostile"));
   const art = select(Object.entries(choices(view, "token")), initial.art || "pin");
   const hidden = el("input", { type: "checkbox", checked: initial.hidden });
@@ -61,6 +63,7 @@ function participant(view, initial, remove) {
       initial.card ? hint("使用本团卡的最新数值。只补缺失的项目，确认后写入战役卡，个人卡库保持原样。") : field("名称", name),
       group(field("位置", at), field(normalizeRuleset(view) === "coc" ? "敏捷 / 先攻" : "先攻", score), field("占地边长", size)),
       roll, group(field("阵营", side), field("棋子", art)),
+      group(field("视野半径（地图单位）", sight), field("移动额度（格）", stride)),
       field(initial.card ? "补录数值（可选）" : "数值（可留空，缺项交主持）", stats),
       !initial.card || card?.npc ? el("label", { class: "checkbox-row" }, hidden, "隐藏单位") : null,
       note, editor.el, button("移出名单", remove, { class: "btn-ghost btn-xs" })));
@@ -76,6 +79,8 @@ function participant(view, initial, remove) {
       ...(initial.card ? { card: initial.card, hidden: hidden.checked, supplement: parseStats(stats.value) }
         : { name: name.value.trim(), core: parseStats(stats.value), hidden: hidden.checked }),
       score: score.value ? Number(score.value) : null, at: at.value.trim().toUpperCase(), size: Number(size.value),
+      ...(sight.value ? { sight: Number(sight.value) } : {}),
+      ...(stride.value ? { stride: Number(stride.value) } : {}),
       side: side.value, art: art.value, actions: editor.read(),
     };
   } };
@@ -120,6 +125,10 @@ export function editEncounter(view, act, source) {
       const info = map || scene;
       summary.textContent = rows[0].length + " × " + rows.length + " · 每格 " + (info.scale ?? 1) + " " + (info.unit || "m") +
         " · A1 在左上角。切图后请核对位置，保存后可预览布阵。";
+      if (info.fog && (map || scene.tactical).environment?.vision) {
+        summary.textContent += " 动态视野已启用，请设置玩家视野半径。每格约 " +
+          Math.round(1000 / Math.max(rows.length, rows[0].length)) + " 地图单位。";
+      }
       save.disabled = false;
     } catch (e) { if (key === loading) summary.textContent = e.message; }
   }

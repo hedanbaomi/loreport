@@ -25,7 +25,7 @@ MAP_FIELDS = tactical.MAP_FIELDS - {"tokens", "activate", "visibility"}
 DRAFT_FIELDS = {"version", "request", "name", "map", "scene", "units", "notes"}
 UNIT_FIELDS = {
     "card", "name", "core", "supplement", "at", "size", "side", "art",
-    "hidden", "score", "actions", "initiativeRoll",
+    "hidden", "score", "actions", "initiativeRoll", "sight", "stride",
 }
 ACTION_SECTION = "战棋动作"
 OPS = {
@@ -320,6 +320,10 @@ def _unit(room, raw, ruleset, stamps):
         "score": game._num(raw["score"]) if raw.get("score") is not None else None,
         "hidden": raw.get("hidden", False),
     }
+    if "sight" in raw:
+        row["sight"] = scenes._number(raw["sight"])
+    if "stride" in raw:
+        row["stride"] = raw["stride"]  # validated by tactical.place
     actions = raw.get("actions", [])
     if "card" in raw:
         cid = _id(raw, "card")
@@ -657,7 +661,7 @@ def _deploy(room, seat, draft, plans, ruleset, emit):
             lambda *args: None,
         )
         pieces.append(
-            dict(initiative=unit, **{k: row[k] for k in ("at", "size", "side", "art")})
+            dict(initiative=unit, **{k: row[k] for k in ("at", "size", "side", "art", "sight", "stride") if k in row})
         )
         bindings[unit] = dict(
             card=cid,

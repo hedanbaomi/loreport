@@ -25,10 +25,9 @@ export function mountTacticalChat(body, panel, stage, act, placement) {
   const viewport = window.visualViewport;
   let view, drag, x = 0, y = 0, seen = null, busy = false;
   const compact = () => content.hidden;
-  const small = window.matchMedia("(max-width: 960px), (max-height: 560px)");
   let targeting = false;
   // An explicit placement or toggle takes priority over temporary auto-folding.
-  const shouldFold = () => placement.minimized ?? (small.matches && targeting && placement.x == null);
+  const shouldFold = () => placement.minimized ?? (targeting && placement.x == null);
 
   function place(left, top) {
     const bounds = body.getBoundingClientRect();
@@ -114,7 +113,6 @@ export function mountTacticalChat(body, panel, stage, act, placement) {
     display();
     if (view) update(view);
   }
-  small.addEventListener("change", fitMode);
 
   function proxyChoice() {
     const game = view.game;
@@ -160,7 +158,6 @@ export function mountTacticalChat(body, panel, stage, act, placement) {
       fitMode();
     },
     destroy() {
-      small.removeEventListener("change", fitMode);
       observer.disconnect();
       viewport?.removeEventListener("resize", reposition);
       viewport?.removeEventListener("scroll", reposition);

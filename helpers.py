@@ -310,6 +310,20 @@ def _shared_scenes(state, seat, owner_scenes):
         rows = ["".join(x if x == y else "?" for x, y in zip(a, b)) for a, b in zip(left, right)]
         board = scene["tactical"]
         board["rows"] = rows
+        source = sources[scene["id"]]["tactical"]
+        owner = owners[scene["id"]]["tactical"]
+        for key, hidden in (("lit", "0"), ("memory", "?")):
+            if key in board:
+                board[key] = [
+                    "".join(x if x == y else hidden for x, y in zip(a, b))
+                    for a, b in zip(source[key], owner[key])
+                ]
+        if "environment" in board:
+            env = board["environment"]
+            for key in ("doors", "windows", "lights"):
+                # Same object, same disclosed fields and same state in both projections.
+                env[key] = [item for item in source["environment"][key]
+                            if item in owner["environment"][key]]
         symbols = set("".join(rows))
         board["legend"] = {k: v for k, v in board["legend"].items() if k in symbols}
     return shared

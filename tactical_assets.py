@@ -232,12 +232,28 @@ def _masked_background(raw, board):
         rgb = Image.new("RGB", src.size, "#0d171e")
         rgba = src.convert("RGBA")
         rgb.paste(rgba, mask=rgba.getchannel("A"))
-        image = ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
-    mask = Image.new("L", size, 0)
+        # Mask aligned art at source resolution before any resampling, so a
+        # filter cannot mix undisclosed pixels into a neighbouring visible cell.
+        if board.get("aligned"):
+            size = rgb.size
+            image = rgb
+        else:
+            image = ImageOps.fit(rgb, size, method=Image.Resampling.LANCZOS)
+    aligned = board.get("aligned", False)
+    mask = Image.new("L", size, 255 if aligned else 0)
     draw = ImageDraw.Draw(mask)
     for y, row in enumerate(rows):
         for x, symbol in enumerate(row):
-            if symbol == "?" or tactical.kind(board, (x, y)) == "void":
+            hidden_cell = symbol == "?" or tactical.kind(board, (x, y)) == "void"
+            if aligned:
+                # A pixel shared with any hidden cell stays masked. Inclusive
+                # integer bounds also work when cells are smaller than a pixel.
+                if hidden_cell:
+                    w, h = size
+                    draw.rectangle((x*w // len(row), y*h // len(rows),
+                                    ((x+1)*w-1) // len(row), ((y+1)*h-1) // len(rows)), fill=0)
+                continue
+            if hidden_cell:
                 continue
             cx, cy = (len(rows) + x - y) * 64 + 26, (x + y) * 32 + 148
             draw.polygon([(round((cx + dx) * scale), round((cy + dy) * scale))

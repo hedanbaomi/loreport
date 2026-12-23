@@ -234,7 +234,36 @@ def _can_explore(room, scene, token, units):
     )
 
 
+def _dynamic(scene):
+    return bool(scene.get("tactical", {}).get("environment", {}).get("vision"))
+
+
+def _remember(scene, sid, tokens):
+    # Store only the last seen terrain category, never object names or artwork.
+    cells = tactical.field_of_view(scene, tokens)
+    memory = scene.setdefault("_memory", {}).setdefault(sid, {})
+    symbols = {v: k for k, v in tactical.KINDS.items()}
+    for pos in cells:
+        memory[tactical.label(pos)] = symbols[tactical.kind(scene["tactical"], pos)]
+
+
+def _remember_all(room, scene):
+    if not _dynamic(scene) or not scene["fog"]:
+        return
+    units = _units(room)
+    for sid, owner in room.get("seats", {}).items():
+        if not _visible(scene, owner) or _manager(owner):
+            continue
+        owned = [t for t in scene["tokens"] if _own(t, owner) and _token_visible(t, owner, units)]
+        if owned or scene["reveals"]:
+            _remember(scene, sid, owned)
+
+
 def _explore(room, scene, token, units):
+    if _dynamic(scene):
+        if scene["fog"] and _can_explore(room, scene, token, units):
+            _remember(scene, token["seat"], [token])
+        return True
     if _can_explore(room, scene, token, units):
         explored = scene.setdefault("explored", {})
         circles = explored.setdefault(token["seat"], [])
@@ -253,6 +282,8 @@ def _explore(room, scene, token, units):
 
 
 def _explore_path(room, scene, token, path, units):
+    if _dynamic(scene):
+        return _explore(room, scene, {**token, **path[-1]}, units)
     if not _can_explore(room, scene, token, units):
         return False
     radius = token["sight"]
@@ -473,7 +504,9 @@ def apply(room, seat, op, data, emit):
                 or updates.get("grid_size", scene["grid_size"]) != scene["grid_size"]
             ):
                 raise ValueError("战棋地图的方格尺寸由 rows 决定")
-        if any(key in data for key in ("tiles", "theme", "terrain")):
+        if any(key in data for key in ("tiles", "theme", "terrain", "environment", "door", "light")):
+            if "mapRevision" in data and data["mapRevision"] != scene.get("revision", 0):
+                raise ValueError("地图已变化，请按最新地图重新选择")
             if "tactical" not in scene:
                 raise ValueError("仅战棋地图可以更新战棋背景或地形")
             if "tiles" in data and "terrain" in data:
@@ -486,9 +519,30 @@ def apply(room, seat, op, data, emit):
                 board = tactical.set_terrain(scene, data["terrain"], assets)
             if "theme" in data:
                 board = {**board, "theme": tactical.artwork(data["theme"], "background", assets)}
+                if board["theme"] != scene["tactical"]["theme"]:
+                    board.pop("aligned", None)
+            changes = [k for k in ("environment", "door", "light") if k in data]
+            if len(changes) > 1:
+                raise ValueError("请分开提交环境、门或灯的修改")
+            if changes:
+                key = changes[0]
+                spec = data[key]
+                if key != "environment":
+                    flag = "open" if key == "door" else "on"
+                    tactical.fields(spec, {"at", flag}, key)
+                    at = tactical.label(tactical.parse(spec.get("at")))
+                    env = copy.deepcopy(board.get("environment", {}))
+                    match = next((v for v in env.get(key + "s", []) if v["at"] == at), None)
+                    if not match or type(spec.get(flag)) is not bool:
+                        raise ValueError("请选择地图上已有的门或光源并指定开关状态")
+                    match[flag] = spec[flag]
+                    spec = env
+                board = tactical.change_environment(scene, board, spec)
             updates["tactical"] = board
+            _guard_proxy_fog(room, seat, scene, updates)
         scene.update(updates)
         if scene["kind"] == "map" and any(k in updates for k in ("image", "fog", "tactical")):
+            _remember_all(room, scene)
             scene["revision"] = scene.get("revision", 0) + 1
     elif action == "delete":
         _require_manager(seat)
@@ -527,6 +581,8 @@ def _cell_visibility(scene, seat, eligible):
     if _manager(seat) or not scene.get("fog", True):
         return lambda pos: True
     owned = [t for t in eligible if _own(t, seat)]
+    if _dynamic(scene):
+        return tactical.field_of_view(scene, owned).__contains__
     return lambda pos: _revealed(scene, seat, **tactical.center(scene, pos), tokens=owned)
 
 
@@ -626,7 +682,7 @@ def _acting(room, seat, scene, token, units):
 
 def prepare_effect(room, seat, spec, combat_admin):
     """Validate the optional visual cue before rolling, without resolving any rules."""
-    tactical.fields(spec, {"scene", "actor", "to", "mode", "radius", "target"}, "战棋演出")
+    tactical.fields(spec, {"scene", "actor", "to", "mode", "radius", "target", "shape"}, "战棋演出")
     scene = _scene(room, spec.get("scene"))
     if scene["id"] != _state(room)["active"] or "tactical" not in scene or not _visible(scene, seat):
         raise PermissionError("当前战棋地图不可用")
@@ -647,7 +703,13 @@ def prepare_effect(room, seat, spec, combat_admin):
         if type(radius) is not int or not 1 <= radius <= 4 or "target" in spec:
             raise ValueError("范围演出需要 1 至 4 格半径，不指定单个目标")
         effect["radius"] = radius
+        if "shape" in spec:
+            effect["shape"] = _enum(spec["shape"], ("square", "circle", "line", "cone"))
+            if effect["shape"] in ("line", "cone") and pos == tactical.point(scene, actor):
+                raise ValueError("请选择朝向")
     else:
+        if "shape" in spec:
+            raise ValueError("单体演出不能指定范围")
         target = _item(tokens, spec.get("target"))
         if "radius" in spec or pos not in tactical.squares(tactical.point(scene, target), target["size"]):
             raise ValueError("请重新确认棋子所在格")
@@ -699,6 +761,25 @@ def _record_motion(room, scene, token, path, units):
     scene.setdefault("_motions", {})[token["id"]] = {"motion": motion, "audience": audience}
     # A painted route can leave a zone and re-enter it on the final step.
     return motion["route"][-2] if len(path) > 1 else motion["from"]
+
+
+def _stride_turn(room):
+    game = room.get("game", {})
+    if game.get("mode") == "combat":
+        return [game.get("_movementTurn"), game.get("round"), game.get("current")]
+    return None
+
+
+def _spent(room, scene, token):
+    record = scene.get("_travel", {}).get(token["id"], {})
+    turn = _stride_turn(room)
+    return record["cost"] if turn and record.get("turn") == turn else 0
+
+
+def _record_travel(room, scene, token, cost):
+    if token.get("stride") and (turn := _stride_turn(room)):
+        spent = _spent(room, scene, token)
+        scene.setdefault("_travel", {})[token["id"]] = {"turn": turn, "cost": spent + cost}
 
 
 def _turn_stamp(room, scene, token):
@@ -828,6 +909,7 @@ def remove_token(scene, token):
             e for e in scene["effects"] if tid not in (e["actor"], e.get("target"))
         ]
     scene.get("_motions", {}).pop(tid, None)
+    scene.get("_travel", {}).pop(token["id"], None)
     scene["tokens"].remove(token)
     if token.get("sight", 0) > 0 or "tactical" in scene:
         scene["revision"] = scene.get("revision", 0) + 1
@@ -853,6 +935,7 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
             _guard_proxy_fog(room, seat, scene, {"reveals": result, "covers": next_covers})
             scene["reveals"] = result
             scene["covers"] = next_covers
+        _remember_all(room, scene)
         scene["revision"] = scene.get("revision", 0) + 1
     elif action == "fog_reset":
         _require_manager(seat)
@@ -865,6 +948,8 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
             updates = {"explored": {}}
             if not data.get("exploredOnly"):
                 updates.update(reveals=[], covers=[])
+        if "_memory" in scene:
+            updates["_memory"] = {k: v for k, v in scene["_memory"].items() if target_seat and k != target_seat}
         _guard_proxy_fog(room, seat, scene, updates)
         scene.update(updates)
         scene["revision"] = scene.get("revision", 0) + 1
@@ -1029,6 +1114,7 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
             moved = (token["x"], token["y"]) != (x, y)
             if battle:
                 previous = _record_motion(room, scene, token, path, units)
+                _record_travel(room, scene, token, cost)
             explored_changed = _explore_path(room, scene, token, path, units)
             token.update(x=x, y=y)
             if battle:
@@ -1072,6 +1158,7 @@ def _map_apply(room, seat, scene, action, data, emit, *, creating=False):
                 if path != proposal["path"] or cost != proposal["cost"]:
                     raise ValueError("路径已变化，移动申请已失效")
                 previous = _record_motion(room, scene, token, path, units)
+                _record_travel(room, scene, token, cost)
                 token["at"] = tactical.label(pos)
             moved = (token["x"], token["y"]) != (dest["x"], dest["y"])
             explored_changed = _explore_path(room, scene, token, proposal["path"], units)
@@ -1278,15 +1365,45 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
             base["revision"] = scene.get("revision", 0)
             base["reveals"] = copy.deepcopy(scene["reveals"])
             eligible = [t for t in scene["tokens"] if _token_visible(t, seat, units)]
-            tokens = [
-                t
-                for t in eligible
-                if _own(t, seat) or _revealed(scene, seat, t["x"], t["y"], eligible)
-            ]
+            visible = _cell_visibility(scene, seat, eligible)
+
+            def seen(item):
+                if _dynamic(scene):
+                    return visible(tactical.point(scene, item))
+                return _revealed(scene, seat, item["x"], item["y"], eligible)
+
+            tokens = [t for t in eligible if _own(t, seat) or seen(t)]
             base["tokens"] = copy.deepcopy(tokens)
             if "tactical" in scene:
-                visible = _cell_visibility(scene, seat, eligible)
                 base["tactical"] = tactical.project(scene, visible)
+                if _manager(seat) and seat.get("kind") == "human":
+                    # The legacy #/+ representation hides the terrain beneath
+                    # a closed door or window. Carry it only to the map editor.
+                    board = scene["tactical"]
+                    underlay = {
+                        tactical.label((x, y)): symbol
+                        for y, row in enumerate(board["rows"])
+                        for x, symbol in enumerate(row)
+                        if symbol != base["tactical"]["rows"][y][x]
+                    }
+                    if underlay:
+                        base["editTiles"] = underlay
+                        for symbol in set(underlay.values()) & board["legend"].keys():
+                            base["tactical"]["legend"][symbol] = dict(board["legend"][symbol])
+                if _dynamic(scene) and scene["fog"] and not _manager(seat):
+                    memory = scene.get("_memory", {}).get(_seat_id(seat), {})
+
+                    def recalled(x, y):
+                        p = tactical.center(scene, (x, y))
+                        if any(r["x"] <= p["x"] <= r["x"] + r["w"] and
+                               r["y"] <= p["y"] <= r["y"] + r["h"] for r in scene.get("covers", ())):
+                            return "?"
+                        return memory.get(tactical.label((x, y)), "?")
+
+                    base["tactical"]["memory"] = [
+                        "".join(recalled(x, y) if s == "?" else "?" for x, s in enumerate(row))
+                        for y, row in enumerate(base["tactical"]["rows"])
+                    ]
                 if _manager(seat):
                     base["deleteRevision"] = deletion_revision(room, scene, incoming)
                 if (not _manager(seat) and scene.get("fog", True)
@@ -1301,14 +1418,15 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
                 for m in scene["marks"]
                 if (m["kind"] != "secret" or _manager(seat))
                 and _visible(m, seat)
-                and _revealed(scene, seat, m["x"], m["y"], eligible)
+                and seen(m)
             ]
-            eligible_ids = {t["id"] for t in eligible}
+            eligible_ids = {t["id"] for t in (tokens if _dynamic(scene) else eligible)}
             base["proposals"] = [
                 copy.deepcopy({k: v for k, v in p.items() if k != "_turn"})
                 for p in scene["proposals"]
                 if p["token"] in eligible_ids
                 and (_manager(seat) or p["seat"] == _seat_id(seat))
+                and (not _dynamic(scene) or all(seen(step) for step in p["path"]))
             ]
             current = game.get("current") if game.get("mode") == "combat" else None
             unit = units.get(current)
@@ -1317,6 +1435,8 @@ def project(room, seat, *, visible_rolls=(), include_motion=True):
                 acting_id = _turn_token(scene, unit) if unit and _unit_visible(unit, seat) else None
                 matched = next((t for t in tokens if t["id"] == acting_id), None)
                 for projected in base["tokens"]:
+                    if projected.get("stride"):
+                        projected["remaining"] = max(0, projected["stride"] - _spent(room, scene, projected))
                     projected["canAct"] = _acting(room, seat, scene, projected, units)
                     record = scene.get("_motions", {}).get(projected["id"])
                     if (include_motion and record and seat.get("kind") == "human"
@@ -1454,7 +1574,15 @@ def image(room, seat, scene_id):
     if not _manager(seat) and scene.get("fog", True):
         mask = Image.new("L", (w, h), 0)
         draw = ImageDraw.Draw(mask)
-        for r in scene["reveals"]:
+        if _dynamic(scene):
+            visible = _cell_visibility(scene, seat, owned)
+            step = scene["grid_size"]
+            for y, row in enumerate(scene["tactical"]["rows"]):
+                for x in range(len(row)):
+                    if visible((x, y)):
+                        draw.rectangle((round(x*step), round(y*step),
+                                        round((x+1)*step)-1, round((y+1)*step)-1), fill=255)
+        for r in [] if _dynamic(scene) else scene["reveals"]:
             draw.rectangle(
                 (
                     int(r["x"] / 1000 * w),
@@ -1464,7 +1592,7 @@ def image(room, seat, scene_id):
                 ),
                 fill=255,
             )
-        for c in scene.get("explored", {}).get(_seat_id(seat), []):
+        for c in [] if _dynamic(scene) else scene.get("explored", {}).get(_seat_id(seat), []):
             x, y, r = c["x"], c["y"], c["r"]
             draw.ellipse(
                 (
@@ -1475,7 +1603,7 @@ def image(room, seat, scene_id):
                 ),
                 fill=255,
             )
-        for t in owned:
+        for t in [] if _dynamic(scene) else owned:
             if t.get("sight", 0):
                 x, y, r = t["x"], t["y"], t["sight"]
                 draw.ellipse(

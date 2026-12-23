@@ -103,7 +103,7 @@ def _public_map(room, seat, draft):
     spec = draft["map"]
     board = {
         k: copy.deepcopy(spec[k])
-        for k in ("version", "theme", "rows", "legend", "diagonal")
+        for k in ("version", "theme", "rows", "legend", "diagonal", "environment", "aligned") if k in spec
     }
     step = 1000 / max(len(board["rows"]), len(board["rows"][0]))
     scene = dict(
