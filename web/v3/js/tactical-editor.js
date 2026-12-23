@@ -1,3 +1,4 @@
+import { MAX_SIDE } from "./tactical-coordinates.js";
 import { el, toast } from "./dom.js";
 import { figure } from "./tactical-board.js";
 import { artURL, cellName, choices, draftScene, gridFor, terrainArt, sideNames } from "./tactical-grid.js";
@@ -50,17 +51,17 @@ function customSymbol(data, id, name) {
 export function workshop(view, editor, theme, signal) {
   const history = [], future = [];
   const name = el("input", { ...test("name"), type: "text", maxLength: 100 });
-  const cols = count("width", 10, 2, 24), rows = count("height", 10, 2, 24);
+  const cols = count("width", 10, 2, MAX_SIDE), rows = count("height", 10, 2, MAX_SIDE);
   const layer = options("layer", { terrain: "地形层", environment: "门窗与光源", token: "棋子层" });
   const props = choices(view, "terrain");
   const terrain = options("terrain", { ...terrains, ...props });
-  const feature = options("feature", features), radius = count("radius", 4, 1, 24);
+  const feature = options("feature", features), radius = count("radius", 4, 1, MAX_SIDE);
   const art = options("figure", choices(view, "token"));
   const side = options("side", sideNames);
   const tokenName = el("input", { ...test("token-name"), type: "text", maxLength: 80, placeholder: "默认取立绘名" });
   const owner = options("owner", { "": "主持控制", ...Object.fromEntries(
     (view.seats || []).filter(s => s.role === "pl").map(s => [s.id, s.name])) });
-  const sight = count("sight", 4, 0, 24), stride = count("stride", "", 1, 100);
+  const sight = count("sight", 4, 0, MAX_SIDE), stride = count("stride", "", 1, 100);
   stride.placeholder = "不限";
   const fog = flag("fog"), vision = flag("vision"), dark = flag("dark");
   const grid = el("div", { class: "te-grid", ...test("grid"), "aria-label": "战棋绘图区域" });
@@ -250,7 +251,7 @@ export function workshop(view, editor, theme, signal) {
         ? customSymbol(data, terrain.value, props[terrain.value]) : terrain.value;
       for (const { x, y, id } of targets) {
         if (!terrainLayer) {
-          if (!erase && feature.value === "light" && (!radius.value || !radius.checkValidity())) throw new Error("光源半径为 1 至 24 格。");
+          if (!erase && feature.value === "light" && (!radius.value || !radius.checkValidity())) throw new Error("光源半径为 1 至 36 格。");
           setFeature(data, id, erase ? null : feature.value, Number(radius.value));
           if (erase) continue;
         }
@@ -308,7 +309,7 @@ export function workshop(view, editor, theme, signal) {
   grid.onpointerup = grid.onpointercancel = grid.onlostpointercapture = end;
   grid.oncontextmenu = event => event.preventDefault();
   const blank = button("blank", "空白地图", () => {
-    if (![cols, rows].every(n => n.value && n.checkValidity())) return toast("行列数须在 2 至 24 之间。", "error");
+    if (![cols, rows].every(n => n.value && n.checkValidity())) return toast("行列数须在 2 至 36 之间。", "error");
     write({ version: 1, name: "新地图", activate: true, fog: false,
       rows: Array(Number(rows.value)).fill(".".repeat(Number(cols.value))), tokens: [] });
   });

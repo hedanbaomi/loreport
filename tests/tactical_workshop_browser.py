@@ -246,6 +246,34 @@ def exercise(browser, base, mobile, out):
     assert copied["environment"] == env and not copied["tokens"]
     assert copied["rows"][2][3] == "." and copied["rows"][1][3] == "#"
     assert len(api(page, base, path)["scenes"]["items"]) == 1
+    control("edit-width").fill("36")
+    control("edit-height").fill("36")
+    press(control("edit-blank"))
+    expect(page.locator("[data-edit-cell]")).to_have_count(1296)
+    press(control("edit-zoom"))
+    edge = page.locator('[data-edit-cell="AJ36"]')
+    edge.scroll_into_view_if_needed()
+    press(edge)
+    expect(edge).to_have_attribute("data-symbol", "#")
+    press(control("edit-undo"))
+    expect(edge).to_have_attribute("data-symbol", ".")
+    large = json.loads(editor.input_value())
+    large["tokens"] = [{"at": "Z36", "art": "knight", "name": "守卫", "stride": 12}]
+    large["environment"] = {"doors": [{"at": "AA36", "open": True}]}
+    editor.fill(json.dumps(large, ensure_ascii=False))
+    press(control("tactical-create"))
+    press(control("tactical-open"))
+    expect(page.locator(".tac-tile")).to_have_count(1296)
+    press(page.locator(".tac-zoom").get_by_text("俯视", exact=True))
+    press(page.get_by_role("button", name="聚焦"))
+    press(page.locator('[data-mode="move"]'))
+    dest = on_field(page, "AJ36")
+    dest.scroll_into_view_if_needed()
+    press(dest)
+    expect(control("route-readout")).to_contain_text("Z36 → AA36 → AB36")
+    expect(page.locator(".tac-hint")).to_contain_text("消耗 10 格")
+    press(control("tactical-confirm"))
+    expect(on_field(page, "AJ36", True)).to_have_count(1)
     page.close()
     assert not errors, errors
     print("PASS workshop", device, flush=True)

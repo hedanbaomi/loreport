@@ -31,6 +31,9 @@ def default_art(name):
     return _MONSTER_NAMES.get(plain.strip(), "pin")
 
 
+MAX_SIDE = 36
+COLUMNS = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ") + tuple("A" + s for s in "ABCDEFGHIJ")
+COLUMN_INDEX = {name: x for x, name in enumerate(COLUMNS)}
 MAX_TOKENS = 64
 MAX_LEGEND = 8
 MAP_FIELDS = {
@@ -87,11 +90,11 @@ def build(data, assets=None):
             raise ValueError("自定义地形请用 A 到 Z 单个字母")
         terrain(entry, assets)
     rows = data.get("rows")
-    if not isinstance(rows, list) or not 2 <= len(rows) <= 24:
-        raise ValueError("rows 应有 2 至 24 行")
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_SIDE:
+        raise ValueError(f"rows 应有 2 至 {MAX_SIDE} 行")
     for y, row in enumerate(rows):
-        if not isinstance(row, str) or not 2 <= len(row) <= 24 or len(row) != len(rows[0]):
-            raise ValueError(f"第 {y + 1} 行宽度无效，请使用等宽的 2 至 24 列")
+        if not isinstance(row, str) or not 2 <= len(row) <= MAX_SIDE or len(row) != len(rows[0]):
+            raise ValueError(f"第 {y + 1} 行宽度无效，请使用等宽的 2 至 {MAX_SIDE} 列")
         for x, symbol in enumerate(row):
             if symbol not in KINDS and symbol not in legend:
                 raise ValueError(f"{label((x, y))} 有未定义的地形符号")
@@ -118,18 +121,25 @@ def build(data, assets=None):
 
 def label(point):
     x, y = point
-    return f"{chr(65 + x)}{y + 1}"
+    if not (0 <= x < MAX_SIDE and 0 <= y < MAX_SIDE):
+        raise ValueError("格号越界")
+    return f"{COLUMNS[x]}{y + 1}"
 
 
 def parse(name):
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Xa-x][1-9][0-9]?", name):
-        raise ValueError("格号无效，请使用 A1 这样的坐标")
-    return ord(name[0].upper()) - 65, int(name[1:]) - 1
+    match = isinstance(name, str) and re.fullmatch(r"([A-Za-z]{1,2})([1-9][0-9]?)", name)
+    if match:
+        x, y = COLUMN_INDEX.get(match[1].upper()), int(match[2]) - 1
+        if x is not None and y < MAX_SIDE:
+            return x, y
+    raise ValueError("格号无效，请使用 A1 这样的坐标")
 
 
 def point(scene, item):
     step = scene["grid_size"]
-    return int(item["x"] // step), int(item["y"] // step)
+    # Match Math.floor(value / step) for nonnegative legacy coordinates.
+    # Python float // rounds 1000 // (1000 / 36) down to 35.
+    return int(item["x"] / step), int(item["y"] / step)
 
 
 def center(scene, pos):
@@ -184,8 +194,8 @@ def environment(board, spec):
             item = {"at": at, flag: value}
             if light:
                 radius = obj.get("radius", 3)
-                if type(radius) is not int or not 1 <= radius <= 24:
-                    raise ValueError("光源半径应为 1 至 24 格的整数")
+                if type(radius) is not int or not 1 <= radius <= MAX_SIDE:
+                    raise ValueError(f"光源半径应为 1 至 {MAX_SIDE} 格的整数")
                 item["radius"] = radius
             result[key].append(item)
     if lamps & barriers:
@@ -336,7 +346,7 @@ def place(scene, data, token, values, assets=None):
 def change_tiles(scene, tiles):
     board = scene["tactical"]
     rows = [list(row) for row in board["rows"]]
-    if not isinstance(tiles, dict) or not 1 <= len(tiles) <= 576:
+    if not isinstance(tiles, dict) or not 1 <= len(tiles) <= MAX_SIDE ** 2:
         raise ValueError("tiles 应为格号到地形符号的非空对象")
     occupied = _occupied(scene, None)
     for name, symbol in tiles.items():
@@ -517,7 +527,7 @@ def movement_preview(scene, token, zones):
     costs = route(scene, token, None, lambda p: rows[p[1]][p[0]] != "?",
                   _occupied(scene, token), difficult=difficult)
     limit = token.get("remaining", 10000)
-    # Compact row masks keep a 24x24 preview within the bridge context budget.
+    # Compact row masks keep a 36x36 preview within the bridge context budget.
     return {"actor": token["id"], "rows": [
         "".join("+" if costs.get((x, y), 10001) <= limit else "." for x in range(len(row)))
         for y, row in enumerate(rows)

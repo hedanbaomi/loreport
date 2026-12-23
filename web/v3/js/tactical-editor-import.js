@@ -1,3 +1,4 @@
+import { MAX_SIDE } from "./tactical-coordinates.js";
 import { mediaClient, validateImageFile } from "/media-shared.js";
 import { el, toast } from "./dom.js";
 import { coords, isUpload } from "./tactical-grid.js";
@@ -103,7 +104,7 @@ export function importPanel(view, apply, signal) {
   for (const [key, label] of Object.entries({ cols: "列数", rows: "行数", pitch: "格距 px", left: "左边距 px", top: "上边距 px" })) {
     const count = key === "cols" || key === "rows";
     inputs[key] = el("input", { type: "number", min: count ? 2 : key === "pitch" ? 1 : 0,
-      max: count ? 24 : undefined, step: count ? 1 : "any", "data-testid": "edit-" + key, onInput: update });
+      max: count ? MAX_SIDE : undefined, step: count ? 1 : "any", "data-testid": "edit-" + key, onInput: update });
     fields.append(el("label", null, label, inputs[key]));
   }
   const local = el("button", { type: "button", "data-testid": "edit-import", onClick: () => commit(false) }, "仅应用地形");
@@ -155,8 +156,8 @@ export function importPanel(view, apply, signal) {
       const result = await readSource(selected);
       if (signal.aborted || key !== revision) return;
       source = result;
-      inputs.cols.value = Math.min(24, Math.floor(source.width / source.pitch + 1e-8));
-      inputs.rows.value = Math.min(24, Math.floor(source.height / source.pitch + 1e-8));
+      inputs.cols.value = Math.min(MAX_SIDE, Math.floor(source.width / source.pitch + 1e-8));
+      inputs.rows.value = Math.min(MAX_SIDE, Math.floor(source.height / source.pitch + 1e-8));
       inputs.pitch.value = source.pitch;
       inputs.top.value = inputs.left.value = 0;
       local.hidden = !source.doc;

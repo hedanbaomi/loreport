@@ -379,12 +379,13 @@ _RULES = {
         "当前战棋地图不可用",
     ),
     "map_format": (
-        "战棋建图应使用 scene.tactical 和 version=1，rows 为 2 至 24 行等宽字符串。",
+        "战棋建图应使用 scene.tactical 和 version=1，rows 为 2 至 36 行等宽字符串。",
         "战棋地图请使用 scene.tactical",
         "战棋地图需要 version: 1",
         "rows 应有 2 至 24 行",
+        "rows 应有 2 至 36 行",
     ),
-    "map_grid": ("请核对 rows 每行宽度一致，列数为 2 至 24，地形符号须在内置表或 legend 中。",),
+    "map_grid": ("请核对 rows 每行宽度一致，列数为 2 至 36，地形符号须在内置表或 legend 中。",),
     "map_asset": (
         "素材引用不可用。请选用内置或本团已授权且类型匹配的素材。",
         "请选用内置或本团同类型的战棋素材",
@@ -565,7 +566,7 @@ def read_code(response, status):
         if message.endswith(("必须是整数", "超出整数范围", "应为布尔值", "应为对象", "不能为空或过长")):
             return "field_type"
         if re.fullmatch(
-            r"第 [0-9]{1,2} 行宽度无效，请使用等宽的 2 至 24 列|[A-X][0-9]{1,2} 有未定义的地形符号", message
+            r"第 [0-9]{1,2} 行宽度无效，请使用等宽的 2 至 (?:24|36) 列|(?:[A-Z]|A[A-J])[0-9]{1,2} 有未定义的地形符号", message
         ):
             return "map_grid"
     return None

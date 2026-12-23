@@ -47,7 +47,7 @@ export function openArtLibrary(initial, act) {
   const cancel = button("取消", reset, { class: "btn-ghost btn-sm" });
   const uploadBox = el("div", { class: "art-upload", hidden: true }, label, upload, cancel);
   const picker = el("select", { "aria-label": "目标棋子" });
-  const at = el("input", { maxlength: 3, placeholder: "如 B3", autocapitalize: "characters" });
+  const at = el("input", { maxlength: 4, placeholder: "如 B3", autocapitalize: "characters" });
   const effect = el("select", null, Object.entries(rules).map(([value, name]) => el("option", { value }, name)));
   const terrainName = el("input", { maxlength: 32, placeholder: "地形名称" });
   const settings = el("div", { class: "art-settings" });

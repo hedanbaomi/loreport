@@ -41,7 +41,7 @@ HOST_GUIDE = (
     '"resource":"箭","cost":1,"slot":"action"}]},'
     '{"name":"守卫","at":"E1","side":"hostile","score":8,"core":{"HP":12,"HP_MAX":12,"AC":13},"actions":[]}],"notes":"规则出处和待核对项"}。'
     "把模组中的地形和迷雾落实到地图字段。map 必填 fog 布尔值，无雾为 false，保密视野为 true。"
-    "行列2到24，等宽，.空地 #墙 +掩体 ~困难 !危险 -界外。棋子不能占墙、掩体、界外或重叠。"
+    "行列2到36，列号A到Z后接AA到AJ，等宽，.空地 #墙 +掩体 ~困难 !危险 -界外。棋子不能占墙、掩体、界外或重叠。"
     "theme 和 art 可省略，或用已知内置编号、本团 tacticalAssets 匹配类型的完整ID。side 用 party/hostile/neutral。"
     "怪物可用标准名称加编号（如熊地精甲、深潜者），省略 art 自动匹配公开图鉴，或使用已核实的 monster: 图鉴编号。不要填网址。"
     "有指定 scene 则以 scene ID 替换整个 map 字段，二选一。地图不传 tokens、visibility、activate。"

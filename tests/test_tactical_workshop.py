@@ -92,6 +92,31 @@ class EnvironmentTests(unittest.TestCase):
         result = self.act(self.pl, "scene.move", **self.map, id=self.view()["tokens"][0]["id"], x=375, y=125)
         self.assertEqual(result["to"], "B1")
 
+    def test_36_grid_roundtrip_move_and_edit(self):
+        for y in range(36):
+            for x in range(36):
+                self.assertEqual(tactical.parse(tactical.label((x, y)).lower()), (x, y))
+        for invalid in ["AK1", "A37", "BA1", "Z0", "AA01", "A1A"]:
+            with self.assertRaises(ValueError):
+                tactical.parse(invalid)
+        self.create(rows=["." * 36] * 36, environment=dict(
+            vision=True, doors=[dict(at="aa36", open=True)], lights=[dict(at="AJ36", radius=36)]),
+            tokens=[dict(at="Z36", seat="p", sight=1000, name="斥候")])
+        hero, = self.view(self.pl)["tokens"]
+        self.assertEqual(self.view()["tactical"]["environment"]["doors"][0]["at"], "AA36")
+        route = ["A" + c + "36" for c in "ABCDEFGHIJ"]
+        result = self.act(self.pl, "scene.move", **self.map, id=hero["id"],
+                          **{"from": "Z36", "route": route})
+        self.assertEqual(result["cost"], 10)
+        self.assertEqual(self.view(self.pl)["tokens"][0]["at"], "AJ36")
+        self.settings(tiles={tactical.label((x, y)): "." for x in range(36) for y in range(36)})
+        self.settings(tiles={"ai36": "~"})
+        self.assertEqual(self.view()["tactical"]["rows"][35][-2], "~")
+        with self.assertRaises(ValueError):
+            self.create(rows=["." * 37] * 36)
+        with self.assertRaises(ValueError):
+            self.act(self.kp, "scene.token", **self.map, name="界外", x=1000, y=0)
+
     def test_bridge_budget_keeps_rows_and_piece_first(self):
         self.create(rows=["." * 24] * 24, environment=ENV, tokens=[dict(at="A1", name="乙", seat="p")])
         maps = scenes.project(self.room, self.pl)

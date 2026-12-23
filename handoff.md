@@ -7,7 +7,7 @@
 - 基于 `20dc696`，分支 `codex/tactical-workshop`。以下记录对应提交审查前的本地验收。
 - `web/v3/js/tactical-editor*.js` 在本地校准图片和转换 UVTT。战斗面板沿用 `tactical-board.js` 与 `tactical-grid.js`，增加俯视、范围模板和移动额度。`tactical.py` 与 `scenes.py` 处理门窗、灯、视野和探索记忆。`room.py` 只从获准投影计算 AI 可达格，`bridge/wake_transports.py` 按上下文预算裁剪。`helpers.py` 对辅助席位按格求交。
 - [实测命令、结果和截图](evidence/tactical-workshop/README.md)。以 `20dc696` 的干净归档作为 `BYOH_PREVIOUS_SOURCE`，`py -3.11 -B -m unittest discover -s tests -v` 按记录中的 `-k` 筛选，402 通过、0 跳过。`node --test tests/tactical_editor_geometry.mjs` 5 通过、0 跳过。11 个真实浏览器脚本全部通过。移动端为 Chrome 触摸模拟，AI 为临时桥接租约，未调用外部模型。
-- [操作说明](docs/tactical-maps.md)与[上游源码对照](docs/tactical-references.md)。大图需裁成至多 24 × 24 格，斜墙需要人工核对。楼层用独立地图，暂不支持跨层寻路或照明。
+- [操作说明](docs/tactical-maps.md)与[上游源码对照](docs/tactical-references.md)。大图需裁成至多 36 × 36 格，斜墙需要人工核对。楼层用独立地图，暂不支持跨层寻路或照明。
 
 ## 上一交接点 · 2026-12-22（热更新模块 Docker 构建清单）
 

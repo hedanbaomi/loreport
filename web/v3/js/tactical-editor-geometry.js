@@ -1,4 +1,6 @@
 /** Pure, bounded conversion from Universal VTT world coordinates to square cells. */
+import { MAX_SIDE, cellName } from "./tactical-coordinates.js";
+
 const check = (ok, message = "请检查 UVTT 坐标和网格设置。") => {
   if (!ok) throw new Error(message);
 };
@@ -8,7 +10,7 @@ const list = (items = [], limit = 4096) => {
   check(Array.isArray(items) && items.length <= limit, "UVTT 图层格式不正确，或对象过多。");
   return items;
 };
-const name = (x, y) => String.fromCharCode(65 + x) + (y + 1);
+
 
 export function sourceGrid(doc) {
   const { map_origin: origin = { x: 0, y: 0 }, map_size: size, pixels_per_grid: pitch } = doc?.resolution || {};
@@ -18,7 +20,7 @@ export function sourceGrid(doc) {
 }
 
 export function cropBox({ cols, rows, left, top, pitch }, source) {
-  check([cols, rows].every(n => Number.isInteger(n) && n >= 2 && n <= 24), "行列数须在 2 至 24 之间。");
+  check([cols, rows].every(n => Number.isInteger(n) && n >= 2 && n <= MAX_SIDE), "行列数须在 2 至 36 之间。");
   check([left, top, pitch].every(finite) && left >= 0 && top >= 0 && pitch >= 1 &&
     left + cols * pitch <= source.width + 1e-6 && top + rows * pitch <= source.height + 1e-6,
   "网格超出图片，请缩小格距、行列数或偏移量。");
@@ -56,7 +58,7 @@ export function rasterize(doc, box) {
   }
   function inside(p, apply) {
     const x = Math.floor(p.x), y = Math.floor(p.y);
-    if (x >= 0 && x < cols && y >= 0 && y < rows) apply(x, y, name(x, y));
+    if (x >= 0 && x < cols && y >= 0 && y < rows) apply(x, y, cellName(x, y));
   }
   let budget = 12000;
   for (const walls of [doc.line_of_sight, doc.objects_line_of_sight]) {
@@ -90,7 +92,7 @@ export function rasterize(doc, box) {
     inside(convert(light.position), (x, y, at) => {
       if (doors.has(at) || windows.has(at)) return;
       grid[y][x] = ".";
-      const radius = Math.max(1, Math.min(24, Math.round(light.range * source.pitch / pitch)));
+      const radius = Math.max(1, Math.min(MAX_SIDE, Math.round(light.range * source.pitch / pitch)));
       lights.set(at, { at, radius, on: light.intensity === undefined || light.intensity > 0 });
     });
   }

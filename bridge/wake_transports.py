@@ -1242,7 +1242,7 @@ def tactical_instructions(turn, *, reference=None, include_art=True):
     if not admin and not (scene.get("tactical") and me.get("role") == "pl"):
         return ""
     guide = (
-        "Tactical grid: A1 top left, columns A-X, rows 1-24. . floor, # wall, + cover, "
+        "Tactical grid: A1 top left, columns A-Z then AA-AJ, rows 1-36. . floor, # wall, + cover, "
         "~ difficult (cost 2), ! hazard, - void, ? unseen. Use legend for other tiles. "
         'Move via {"op":"scene.move","data":{"scene":"SCENE_ID","id":"TOKEN_ID","to":"C2"}} '
         "only if authorized. Pending is not approval. Do not infer hidden cells or omitted tokens."
@@ -1278,7 +1278,7 @@ def tactical_instructions(turn, *, reference=None, include_art=True):
             '"name":"Ford","activate":true,"fog":false,"scale":5,"unit":"尺",'
             '"rows":["..~..",".#~..",".....","..~+."],'
             '"tokens":[{"at":"A1","initiative":"UNIT_ID","side":"party"}]}}. '
-            "2-24 equal rows, 2-24 columns. scale = distance per square. Match art to the description. "
+            "2-36 equal rows, 2-36 columns. scale = distance per square. Match art to the description. "
             "Omit legend for built-in symbols. Custom legend keys must be single A-Z letters, "
             'e.g. {"D":{"kind":"cover","name":"桌子"}}. '
             + fields + art

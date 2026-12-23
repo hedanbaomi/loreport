@@ -26,7 +26,7 @@ test("wide portals, windows, object walls and lights map to disjoint cells", () 
   assert.equal(layout.rows[4], "#..###");
   assert.deepEqual(layout.environment.windows, ["C5"]);
   assert.deepEqual(layout.environment.doors, [{ at: "C3", open: true }, { at: "C4", open: true }]);
-  assert.deepEqual(layout.environment.lights, [{ at: "B5", radius: 24, on: false }]);
+  assert.deepEqual(layout.environment.lights, [{ at: "B5", radius: 36, on: false }]);
 });
 
 test("boundaries include only intersected cells and crop scales light range", () => {
@@ -38,7 +38,7 @@ test("boundaries include only intersected cells and crop scales light range", ()
 });
 
 test("rejects oversized, invalid and hostile geometry before rendering", () => {
-  for (const change of [{ cols: 25 }, { rows: -1 }, { top: Infinity }, { left: 33 }, { pitch: 0 }]) {
+  for (const change of [{ cols: 37 }, { rows: -1 }, { top: Infinity }, { left: 33 }, { pitch: 0 }]) {
     assert.throws(() => cropBox({ ...box, ...change }, sourceGrid(doc)));
   }
   for (const change of [{ resolution: null }, { lights: "invalid" }, { portals: [null] },
@@ -51,4 +51,21 @@ test("rejects oversized, invalid and hostile geometry before rendering", () => {
 test("sparse pointer events fill intervening cells in either direction", () => {
   assert.deepEqual(stroke(p(3, 2), p(0, 2), false), [p(3, 2), p(2, 2), p(1, 2), p(0, 2)]);
   assert.deepEqual(stroke(p(1, 2), p(0, 1), true), [p(0, 1), p(1, 1), p(0, 2), p(1, 2)]);
+});
+
+test("36 by 36: AA follows Z, UVTT doors and lights survive at AJ36", async () => {
+  const { cellName, coords } = await import("../web/v3/js/tactical-coordinates.js");
+  for (let y = 0; y < 36; y++) for (let x = 0; x < 36; x++) {
+    assert.deepEqual(coords(cellName(x, y).toLowerCase()), [x, y]);
+  }
+  assert.equal(cellName(25, 35), "Z36");
+  assert.equal(cellName(26, 35), "AA36");
+  assert.equal(cellName(35, 35), "AJ36");
+  for (const bad of ["AK1", "A37", "BA1", "AA00", "1A"]) assert.deepEqual(coords(bad), [-1, -1]);
+  const source = { resolution: { map_size: p(36, 36), pixels_per_grid: 20 },
+    portals: [{ position: p(26.5, 35.5), closed: false }], lights: [{ position: p(35.5, 35.5), range: 36 }] };
+  const crop = { cols: 36, rows: 36, pitch: 20, left: 0, top: 0 };
+  const layout = rasterize(source, crop);
+  assert.equal(layout.environment.doors[0].at, "AA36");
+  assert.deepEqual(layout.environment.lights, [{ at: "AJ36", radius: 36, on: true }]);
 });

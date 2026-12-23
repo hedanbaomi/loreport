@@ -1,5 +1,5 @@
 import { el, openModal, toast } from "./dom.js";
-import { cellName, choices, draftScene, mapExamples } from "./tactical-grid.js";
+import { cellName, coords, choices, draftScene, mapExamples } from "./tactical-grid.js";
 import { workshop } from "./tactical-editor.js";
 import { mountBoard } from "./tactical-board.js";
 
@@ -92,7 +92,7 @@ export function designMap(view, act, activate = false) {
         const { name, visibility, scale, unit, fog } = existing;
         const rows = [...existing.tactical.rows];
         for (const at of [...(environment?.windows || []), ...(environment?.doors || []).filter(d => !d.open).map(d => d.at)]) {
-          const x = at.charCodeAt(0) - 65, y = Number(at.slice(1)) - 1;
+          const [x, y] = coords(at);
           rows[y] = rows[y].slice(0, x) + "." + rows[y].slice(x + 1);
         }
         const layout = { version, name: (name + " · 副本").slice(0, 100), visibility, scale, unit, fog,

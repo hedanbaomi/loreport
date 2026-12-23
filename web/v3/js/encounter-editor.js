@@ -24,7 +24,7 @@ function parseStats(raw) {
 function participant(view, initial, remove) {
   const card = view.game.cards.find(c => c.id === initial.card);
   const name = input(initial.name || "", "怪物或 NPC 名称");
-  const at = input(initial.at, "如 B2", { maxlength: 3 });
+  const at = input(initial.at, "如 B2", { maxlength: 4 });
   const score = input(initial.score ?? "", "留空按卡处理", { type: "number" });
   const advantage = select([["normal", "普通"], ["advantage", "优势（取高）"], ["disadvantage", "劣势（取低）"]],
     initial.initiativeRoll?.advantage || "normal");

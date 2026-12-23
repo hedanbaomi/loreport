@@ -1,3 +1,6 @@
+import { MAX_SIDE, cellName, coords } from "./tactical-coordinates.js";
+export { cellName, coords };
+
 /** Geometry and previews on a seat's visible grid. The server recomputes moves. */
 
 // Older phone browsers do not parse JSON import attributes. A missing local
@@ -104,13 +107,11 @@ export const sideNames = { party: "我方", hostile: "敌方", neutral: "中立"
 const kinds = { ".": "floor", "#": "wall", "+": "cover", "~": "difficult", "!": "hazard", "-": "void", "?": "fog" };
 const labels = { floor: "平地", wall: "石墙", cover: "掩体", difficult: "浅水", hazard: "余火", void: "界外", fog: "未探索" };
 const symbols = Object.fromEntries(Object.entries(kinds).map(([s, k]) => [k, s]));
-export const cellName = (x, y) => String.fromCharCode(65 + x) + (y + 1);
 export function proposalPath(scene, proposal) {
   if (!scene.tactical || !scene.grid_size || !proposal.path?.length) return "";
   const steps = proposal.origin ? [proposal.origin, ...proposal.path] : proposal.path;
   return steps.map(p => cellName(Math.floor(p.x / scene.grid_size), Math.floor(p.y / scene.grid_size))).join(" → ");
 }
-export const coords = name => [name.charCodeAt(0) - 65, Number(name.slice(1)) - 1];
 export const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 export const order = (a, b) => a.x - b.x || a.y - b.y;
 
@@ -118,9 +119,9 @@ export const order = (a, b) => a.x - b.x || a.y - b.y;
  *  The server still validates the complete document and room permissions on save. */
 export function draftScene(data, view) {
   const { rows, legend = {}, tokens = [], theme = "harbor", diagonal = true } = data;
-  if (!Array.isArray(rows) || rows.length < 2 || rows.length > 24 ||
-      rows.some(r => typeof r !== "string" || r.length < 2 || r.length > 24 || r.length !== rows[0].length)) {
-    throw new Error("地图需要 2 至 24 行，每行等宽且在 2 至 24 格之间。");
+  if (!Array.isArray(rows) || rows.length < 2 || rows.length > MAX_SIDE ||
+      rows.some(r => typeof r !== "string" || r.length < 2 || r.length > MAX_SIDE || r.length !== rows[0].length)) {
+    throw new Error("地图需要 2 至 36 行，每行等宽且在 2 至 36 格之间。");
   }
   if (typeof theme !== "string" || !Object.hasOwn(choices(view, "background"), theme) ||
       !legend || typeof legend !== "object" || Array.isArray(legend) || Object.keys(legend).length > 8 ||
@@ -148,7 +149,7 @@ export function draftScene(data, view) {
       if (!Array.isArray(values) || values.length > limit) throw new Error("请检查门窗和光源数量。");
       for (const item of values) {
         const at = key === "windows" ? item : item?.at;
-        if (typeof at !== "string" || !/^[a-x][1-9][0-9]?$/i.test(at)) throw new Error("请检查设施格号。");
+        if (coords(at)[0] < 0) throw new Error("请检查设施格号。");
         const id = at.toUpperCase(), [x, y] = coords(id);
         const s = rows[y]?.[x];
         if (used.has(id) || !s || ["wall", "void", "cover"].includes(legend[s]?.kind || kinds[s])) {

@@ -192,7 +192,7 @@ class TacticalTests(unittest.TestCase):
         actor = {"name": "卫兵", "at": "A1", "size": 2}
         for change in [
             {"name": ""}, {"version": 2}, {"version": True}, {"activate": "true"},
-            {"rows": ["..", "."]}, {"rows": [True, True]}, {"rows": [".."] * 25},
+            {"rows": ["..", "."]}, {"rows": [True, True]}, {"rows": [".."] * 37},
             {"rows": ["??", ".."]}, {"rows": ["Z.", ".."]}, {"url": "file:///tmp"},
             {"legend": {"#": {"kind": "floor", "name": "墙"}}},
             {"legend": {"Z": {"kind": "none", "name": "空"}}},
@@ -507,9 +507,9 @@ class TacticalTests(unittest.TestCase):
         self.assertEqual(len(detail["tokens"][0]["also"]), 69)
 
     def test_maximum_map_respects_model_byte_budget_and_keeps_priority_tokens(self):
-        tokens = [{"name": "旅人", "at": tactical.label((i % 24, i // 24))} for i in range(64)]
+        tokens = [{"name": "旅人", "at": tactical.label((i % 36, i // 36))} for i in range(64)]
         tokens[-2]["seat"] = "p"
-        self.create(rows=["." * 24] * 24, tokens=tokens)
+        self.create(rows=["." * 36] * 36, tokens=tokens)
         snapshot = scenes.project(self.room, self.pl)
         item = snapshot["items"][0]
         item["current"] = item["tokens"][-1]["id"]
