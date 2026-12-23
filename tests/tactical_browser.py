@@ -194,6 +194,7 @@ def exercise(browser, base, system, template, out):
         kp.locator(".tac-settle").get_by_label("状态").fill("祝福")
         command(kp, "game.change", kp.get_by_text("提交状态"))
         expect(pl.locator(".tac-bio")).to_contain_text("祝福")
+        expect(on_field(pl, dest, True).locator(".tac-condition")).to_have_text("祝福 · 1 轮")
         token_id = view()["scenes"]["items"][0]["tokens"][0]["id"]
         act("scene.token", scene=sid, id=token_id, art="pin")
         response = pl.request.post(base + "api/me/avatar", data=make_png(),

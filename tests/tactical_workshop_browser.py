@@ -147,6 +147,7 @@ def exercise(browser, base, mobile, out):
     press(control("tactical-design"))
     cell = page.locator('[data-edit-cell="D2"]')
     expect(cell).to_be_visible()
+    expect(page.locator(".tac-form")).not_to_contain_text("null")
     import_geometry(page, press)
     editor = control("tactical-json")
     editor.fill(json.dumps(layout(), ensure_ascii=False, indent=2))
@@ -168,6 +169,7 @@ def exercise(browser, base, mobile, out):
     def open_board():
         press(control("tactical-open"))
         expect(page.locator(".tac-unit")).to_have_count(5)
+        expect(page.locator(".tac-unit").filter(has_text="null")).to_have_count(0)
         expect(on_field(page, "D2")).to_have_attribute("data-kind", "wall")
 
     open_board()
@@ -240,6 +242,7 @@ def exercise(browser, base, mobile, out):
     press(page.get_by_label("关闭弹窗"))
     press(control("tactical-design"))
     expect(cell).to_be_visible()
+    expect(page.locator(".tac-form")).to_contain_text("复用本团地图")
     page.get_by_label("地图示例").select_option(index=7)
     press(page.get_by_role("button", name="载入示例"))
     copied = json.loads(control("tactical-json").input_value())
