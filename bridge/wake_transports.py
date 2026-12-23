@@ -1548,13 +1548,15 @@ def _approval_prompt(job, clean_job, snapshot, view):
                 unit = next((u for u in game.get("initiative", []) if u.get("id") == token.get("initiative")), {})
                 card_id = unit.get("card")
                 board = _fields(scene, ("id", "name", "grid", "grid_size", "scale", "unit", "current"))
-                board["token"] = _fields(token, ("id", "seat", "name", "at", "x", "y", "size", "stride", "remaining"))
-                board["proposals"] = [_fields(proposal, ("id", "token", "seat", "path", "origin", "to",
-                                                         "cost", "source", "travel"))]
+                board["piece"] = _fields(token, ("id", "seat", "name", "at", "x", "y", "size", "stride", "remaining"))
+                board["proposals"] = [dict(
+                    _fields(proposal, ("id", "seat", "path", "origin", "to", "cost", "source", "travel")),
+                    tokenId=token["id"],
+                )]
                 if "tactical" in scene:
                     board["tactical"] = _fields(scene["tactical"], ("rows", "legend", "diagonal", "environment"))
                 view["scene"] = board
-        guide += ("Inspect snapshot.scene.proposals[0], the piece, route, terrain and current turn. "
+        guide += ("Inspect snapshot.scene.proposals[0], snapshot.scene.piece, route, terrain and current turn. "
                   "Check teleport eligibility, distance and resources independently of the claimed source. "
                   "To decide send one scene.approve with data {scene:job.approval.scene,id:job.approval.id,"
                   "decision:'accept' for walking, 'accept_teleport' for travel=teleport, or 'reject'}.")
@@ -1607,13 +1609,13 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
     )
     if not _safe_event({**event, "channel": channel}, channel, audience):
         raise WakeTransportError("回合来源的可见范围小于回复频道。")
-    media_state = context.get("_media")
+    media_state = None if job.get("approval") else context.get("_media")
     delivery_map = media.delivery_lookup(media_state)
     clean_job["event"] = _fields(event, ("id", "seat", "name", "identity", "portrayal", "combatRoll", "encounterRuling"))
     trigger_atts = media.sanitize_event_attachments(
         event, delivery_by_key=delivery_map, include_paths=False
     )
-    if trigger_atts:
+    if trigger_atts and not job.get("approval"):
         clean_job["event"]["attachments"] = trigger_atts
     raw_trigger_event = event
     game = snapshot.get("game", {})
@@ -2778,7 +2780,7 @@ def _codex(config, turn, cancel):
     attempt = config.get("_attempt", 1)
     if isinstance(attempt, int) and attempt > 1 and config.get("_exchange"):
         turn = persona.refresh_turn(config["_exchange"], turn)
-    media_state = turn.get("context", {}).get("_media")
+    media_state = None if turn["job"].get("approval") else turn.get("context", {}).get("_media")
     read_image_cb = config.get("_read_image")
     if (
         isinstance(attempt, int)

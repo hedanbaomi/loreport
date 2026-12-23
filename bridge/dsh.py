@@ -1472,6 +1472,8 @@ def _validate_mcp_server(server):
 
 
 def _step_images(media_state, job):
+    if job.get("approval"):
+        return []
     media.require_trigger_media_delivered(media_state, job.get("event"))
     if not isinstance(media_state, dict):
         return []
@@ -1489,7 +1491,7 @@ def play(listener, turn, *, attempts=1, state=None, retry_hint=None):
     directory = _exchange_dir(listener)
     if attempts > 1:
         turn = persona.refresh_turn(directory, turn)
-    media_state = turn.get("context", {}).get("_media")
+    media_state = None if turn["job"].get("approval") else turn.get("context", {}).get("_media")
     if (
         attempts > 1
         and isinstance(media_state, dict)

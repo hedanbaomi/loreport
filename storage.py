@@ -942,6 +942,11 @@ class _RoomState(MutableMapping):
         self._combat = copy.deepcopy(combat)
         self._loaded = {}
 
+    def recently_seen(self, seat_id):
+        """Live presence in this transaction, never written to a room snapshot."""
+        runtime = self._con.runtime
+        return runtime is None or runtime.recently_seen(self["id"], seat_id)
+
     def combat_state(self):
         if "game" not in self._loaded:
             return self._combat

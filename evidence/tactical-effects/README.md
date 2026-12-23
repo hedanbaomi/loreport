@@ -23,7 +23,8 @@ done
 ```
 
 - Node 10 项通过。包含首屏、重复、先隐藏后恢复、动作标签精确匹配、格号 AJ36、投射距离、UVTT 和裁切。
-- Python 接单专项 16 项通过。站点打包的桥接在临时房间实际领取改卡和传送任务，按指定编号回执。未连接真实模型或真实群聊。另测只唤醒一个主持、忙碌时排队、撤回、重复提交、草稿、断线、手动模式和私密内容隔离。
+- 首轮 Python 接单专项 16 项通过。站点打包的桥接在临时房间实际领取改卡和传送任务，按指定编号回执。未连接真实模型或真实群聊。另测只唤醒一个主持、忙碌时排队、撤回、重复提交、草稿、断线、手动模式和私密内容隔离。
+- 独立审查后，`py -3.11 -B -m unittest discover -s tests -k test_host_approvals.PrivateApproval -k test_agent_report.AgentReportTests.test_private_application -v` 14 项通过，覆盖过期心跳、棋子投影、私下审核禁用图片和大厅最后回复。不同轮次有重复覆盖。
 - 上面 15 个浏览器脚本通过。新脚本检查 12 种画法、移动和传送、普通步行没有演出层、切换视角、失去目标、刷新、减少动态效果、音效开关、战棋内审卡和桌顶提醒。手机为 Chrome 触屏仿真，未在实体机试听。
 - 演出图集可通过 `node evidence/tactical-effects/combustion.mjs` 重新生成，需本机提供 FFmpeg。视觉层不调用房间写接口。来源与授权见[参考清单](../../docs/tactical-references.md#本次演出和场景素材)。
 

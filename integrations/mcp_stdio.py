@@ -413,6 +413,8 @@ def _read_local_image(directory, args, *, require_live=False):
         raise ValueError("turn not active")
     source = _source(directory, key)
     job = source.get("job", {})
+    if job.get("approval"):
+        raise ValueError("private approvals cannot read chat images")
     snapshot = source.get("context", {}).get("snapshot", {})
     channel, audience = turn_context._scope(job, snapshot)
     target_ev_id = str(event_id)

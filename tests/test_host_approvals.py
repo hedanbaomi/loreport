@@ -121,6 +121,82 @@ class PrivateApprovalTests(unittest.TestCase):
         self.assertEqual(view["game"]["requests"][0]["status"], "approved")
         self.assertFalse([e for e in view["events"] if e["channel"] == "ic"])
 
+    def test_fresh_heartbeat_takes_priority_over_stale_online_host(self):
+        from unittest.mock import patch
+
+        t = self.site
+        runtime = t.db._runtime
+        now = runtime.monotonic()
+        with patch.object(runtime, "monotonic", return_value=now + 50):
+            available = t.connect(t.act("seat.add", name="在席主持", role="kp"))
+            req = self.submit()
+            job, = t.jobs(available)
+            self.assertEqual(job["approval"]["id"], req)
+            self.assertEqual(t.jobs(self.lease), [])
+
+    def test_stale_host_stays_queued_until_a_live_host_connects(self):
+        from unittest.mock import patch
+        from storage import load_room
+
+        t = self.site
+        runtime = t.db._runtime
+        with patch.object(runtime, "monotonic", return_value=runtime.monotonic()+52):
+            req = self.submit()
+            with t.db.transaction() as con:
+                scheduler = load_room(con,t.rid)["scheduler"]
+                self.assertFalse(scheduler["jobs"])
+                queued, = scheduler["encounterQueue"].values()
+                self.assertEqual(queued["approval"]["id"], req)
+            available = t.connect(t.act("seat.add", name="新主持", role="kp"))
+            job, = t.jobs(available)
+            self.assertEqual(job["approval"]["id"], req)
+
+    def test_no_recent_or_cached_chat_media_in_review(self):
+        from unittest.mock import patch
+        from bridge import client, dsh, media
+        from test_bridge_media import FakeMediaServer, att_meta, make_png
+
+        self.submit()
+        turn = self.turn()
+        job, context = turn["job"], turn["context"]
+        view = context["snapshot"]
+        aid, png = "e" * 24, make_png()
+        event = {"id":1000, "channel":"ic", "text":"UNRELATED", "identity":"Alice",
+                 "seat":self.pid, "attachments":[att_meta(aid, png)]}
+        view["events"] = [event]
+        server = FakeMediaServer({aid:(png,"image/png")})
+        self.assertEqual(media.prefetch_state_media(server, None, {"jobs":[job], "view":view}), {})
+        self.assertFalse(media.select_turn_attachments(job, view)["selected"])
+        self.assertEqual(media.prepare_turn_media(server,None,job,view)["requested"], 0)
+        with self.assertRaises(media.MediaError):
+            media.recall_turn_image(server, None, job, view, 1000, aid)
+        stale = {"slots":[{"id":aid, "bytes":png, "eventId":1000, "text":"UNRELATED"}],
+                 "omitted":[event], "failed":[]}
+        self.assertFalse(media.has_recallable_images(stale, job, view))
+        self.assertEqual(dsh._step_images(stale, job), [])
+        adapter = client.HTTPAdapter("http://127.0.0.1:1", "fixture")
+        adapter._media_env = (server, None, None)
+        for extra in ({}, {"_media":stale}):
+            with patch.object(adapter, "_infer", return_value={"text":"核对"}) as infer:
+                adapter.respond(job, dict(context, **extra))
+                self.assertFalse(infer.call_args.kwargs.get("inline_images"))
+                self.assertNotIn("UNRELATED", str(infer.call_args))
+        self.assertFalse(server.calls)
+
+    def test_review_keeps_public_piece_keys_under_credential_filtering(self):
+        t = self.site
+        sid = t.act("scene.tactical", name="栈道", version=1, rows=["....","...."], fog=False,
+                    tokens=[dict(name="旅人", at="A1", seat=self.pid, size=2, stride=3)])["id"]
+        tok = self.pl.api(self.path)["scenes"]["items"][0]["tokens"][0]["id"]
+        self.action("scene.move", scene=sid, id=tok, to="C1")
+        turn = self.turn()
+        for material in (turn_context.project(turn, {}), json.loads(wake_transports._prompt(turn))):
+            board = material["context"]["snapshot"]["scene"]
+            self.assertEqual(board["proposals"][0]["tokenId"], tok)
+            piece = board["piece"]
+            self.assertEqual((piece["id"],piece["at"],piece["size"],piece["remaining"]), (tok,"A1",2,3))
+            self.assertNotIn("token", board)
+
     def test_reconnect_and_explicit_opt_out(self):
         t = self.site
         req = self.submit()

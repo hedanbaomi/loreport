@@ -554,16 +554,28 @@ def _approval_pending(room, work):
     ))
 
 
+def _approval_host(room, requester):
+    # A persisted "online" seat may have missed its last heartbeat. Prefer a
+    # live host even when the previous host has an older conversation queued.
+    recent = getattr(room, "recently_seen", None)
+    online, offline = [], []
+    for s in room.get("seats", {}).values():
+        if s["id"] == requester or not auto_host(room, s, retain_offline=True):
+            continue
+        present = accepts_jobs(s) and (recent is None or recent(s["id"]))
+        (online if present else offline).append(s["id"])
+    return combat_host(room, online) if online else None, next(iter(offline), None)
+
+
 def queue_approval(room, requester, ref):
     """Private, one-use work. No pause window, public event, or change payload."""
     if requester.get("role") == "observer":
         return
-    hosts = [s for s in room.get("seats", {}).values()
-             if s["id"] != requester["id"] and auto_host(room, s, retain_offline=True)]
-    if not hosts:
+    live, fallback = _approval_host(room, requester["id"])
+    host = live or fallback
+    if not host:
         return
     state = _state(room)
-    host = combat_host(room, [s["id"] for s in hosts if accepts_jobs(s)]) or hosts[0]["id"]
     jid = uuid.uuid4().hex
     text = ("请私下核对这份角色卡申请，仅处理指定编号。" if ref["kind"] == "card" else
             "请私下核对这份移动申请，仅处理指定编号。")
@@ -593,13 +605,15 @@ def check_approval_scope(work, op, data):
     raise PermissionError("审批任务不允许执行其他操作")
 
 
-def _revision_ready(room, state, job):
+def _private_recipient(room, state, job):
     sid = job["seat"]
-    if job.get("approval") and (not accepts_jobs(room["seats"].get(sid, {"status": "offline"}))
-                                 or combat_state(room).get("encounterWaiting")):
-        return False
-    return not (_host_busy(state, sid) or state.get("hosting")
-                or state.get("mentions", {}).get(sid))
+    if job.get("approval"):
+        sid, _ = _approval_host(room, job["event"]["seat"])
+        if not sid or combat_state(room).get("encounterWaiting"):
+            return None
+    if _host_busy(state, sid) or state.get("hosting") or state.get("mentions", {}).get(sid):
+        return None
+    return sid
 
 
 def _release_revisions(room, state, now):
@@ -607,8 +621,9 @@ def _release_revisions(room, state, now):
     # A private preparation neither resets nor consumes the public reply budget.
     queue = state.get("encounterQueue", {})
     for key, job in list(queue.items()):
-        if _revision_ready(room, state, job):
+        if sid := _private_recipient(room, state, job):
             del queue[key]
+            job["seat"] = sid
             job.update(expires=now + JOB_TTL, process=_PROCESS,
                        deadline=time.monotonic() + JOB_TTL)
             state["jobs"][key] = job
@@ -715,7 +730,7 @@ def needs_clean(room):
     mentions_map = state.get("mentions", {})
     drafts_map = state.get("drafts", {})
     for work in state.get("encounterQueue", {}).values():
-        if (work["expires"] <= now or _revision_ready(room, state, work)
+        if (work["expires"] <= now or _private_recipient(room, state, work)
                 or not _valid(room, work, room["seats"].get(work["seat"]))):
             return True
     for lane, mapping in (("jobs", jobs_map), ("mentions", mentions_map)):
