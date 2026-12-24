@@ -24,6 +24,7 @@
 | `social.py`、`web/v3/social.js` | 站点好友、申请、收件箱和私聊。与房间频道、可见事件、战役导出分开。双向好友关系、陌生人额度和幂等回执必须在同一写事务中核对。 |
 | `bridge/social.py` | 配对设备空闲时处理单独私聊。按联系人隔离，不能沿用战役线程、工具、主卡或长期记忆。撤权时同时取消领取权和回帖权。 |
 | `notices.py`、`web/v3/notices.js` | 本站公告与固定项目源。官方资格只在当前进程验证，不能根据请求 Host、账户自报或复制的数据库授予。网络请求不得持有 SQLite 事务。 |
+| `site_updates.py` | `server.py` 启动后台检查官方 `main`，不持有数据库连接。网页提醒只给本机绑定且授权仍有效的管理账号。不可把版本号写入公开公告、公开设置或 AI 上下文。 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
 | `campaign_library.py`、`library_ingest.py`、`web/library.js` | 战役资料库。以房间 ID 和文件 ID 联合查找。ZIP 在内存中校验，虚拟路径不得用于主机文件读写。AI 查阅还要核验租约、任务和资料版本。 |
 | `helpers.py`、`loreport_cli/helper.py`、`web/helpers.js` | 辅助 Agent 的单房间授权、无 Cookie 下载客户端和授权管理面板。读取不得超出本人和所选席位的共同可见范围。代操作按白名单走真人席位，禁止代演和凭证混用。 |
@@ -32,7 +33,7 @@
 | `media.py`、`web/media-shared.js`、`web/media-ui.js` | 服务器校验图片并按消息、身份或战役授权。浏览器使用附件队列、头像、身份切换与桌面背景。 |
 | `bridge/media.py` | 标准库实现的聊天图片下载、校验、按回合选择、缓存清理和回查。服务端镜像和下载包均需包含本文件。 |
 | `character_library.py` | 真人账号的个人卡库、文本解析、版本及带入预检。前端使用 `web/character-vault.js` 和 `web/character-vault-ui.js`，战役副本和审核由 `game.py` 处理。 |
-| `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`/`delete`/`transfer-room`）与 `/api/admin/*` 后台接口 |
+| `admin.py` | 站点管理员本机 CLI（`create`/`grant`/`reset`/`deployer`/`delete`/`transfer-room`）与 `/api/admin/*` 后台接口 |
 | `bridge/diagnostics.py` | 座席桥接和辅助 Agent 共用的诊断词表。对拒绝原因只输出本地固定文案，不转发响应原文。未知提交结果保留原操作 ID。 |
 | `bridge/` | 纯标准库本机桥接。`client.py` 管理 HTTP/1.1 Keep-Alive 双连接池、可中断长轮询、文件交换、推理心跳和回执，`portable.py` 管理跨房授权、IPC 与单进程合并唤醒宿主（`LocalExchange` / `WakeHost`），`agent_setup.py` 负责本机检测、目录定位、预检与配对，`wake.py` / `wake_transports.py` 处理事件驱动点名与 Webhook/Codex，`dsh.py` 负责独立 DSH ACP，`deepseek_qq.py` / `qq_install.py` 仅用于主动选择的 QQ 共享会话。 |
 | `bridge/device.py`、`vault.py`、`login.py` | 大厅设备管理与上报、受限凭据存储、用户显式启用的登录恢复。管理 IPC 独立于模型接单工具。 |
@@ -91,7 +92,7 @@
    - 已在线的大厅 AI 主动换房后，只在进程内暂存首条人类显式点名的引用，期限 45 秒。连续换房只继承剩余时间，租约生效后重新核对事件、代次和频道权限。普通离线席位不补发历史消息，团友闲聊保持自由发言。
 
 5. **前端入口与兼容**
-   - 所有用户从 `/` 打开 `web/v3/index.html`，支持 `#room/{rid}`、`#agents`、`#cards`、`#friends` 和访客 `#try`。无版本切换或偏好。后台 `/admin` 与管理脚本、样式均需单独鉴权。
+   - 所有用户从 `/` 打开 `web/v3/index.html`，支持 `#room/{rid}`、`#agents`、`#cards`、`#friends`、公开 `#notices` 和访客 `#try`。无版本切换或偏好。后台 `/admin` 与管理脚本、样式均需单独鉴权。
    - `server.py` 将旧页面地址重定向到根路径，移除 `ui` 参数，保留其他参数和房间定位。内部静态资源沿用 `/v3/` 前缀。`_resolve_ui_asset` 限定目录、扩展名和 MIME，禁止路径穿越和隐藏文件。脚本、样式和字体均同源。
    - 入口改动须验证旧书签、静态资源白名单、普通账号无法访问后台，以及桌面和手机布局。接口见 `docs/frontend-api.md`。
 
@@ -140,6 +141,7 @@
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
 | 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
 | Docker 构建清单 | 新增 `COPY` 来源时同步更新 `.dockerignore` 的显式清单，运行 `py -3.11 -B -m unittest discover -s tests -p test_docker_context.py -v`，发布前再用 Git 归档实际构建。 |
+| 部署更新与公告 | `py -3.11 -B -m unittest -v tests.test_site_updates tests.test_notices tests.test_admin`。浏览器用 `py -3.11 -B tests/deployment_browser.py`、`py -3.11 -B tests/notice_reader_browser.py` 与 `py -3.11 -B tests/notices_browser.py`，均使用临时站点和模拟上游。 |
 | 好友、私聊、闲聊隐藏及公告 | `py -3.11 -B -m unittest discover -s tests -k test_social. -k test_social_bridge. -k test_lounge_visibility. -k test_notices.`。Chrome 用 `py -3.11 -B tests/social_browser.py` 和 `py -3.11 -B tests/notices_browser.py`。使用临时库和模拟推理，项目公告源走隔离的本地站点。 |
 | 规则版本、桥接和客户端 | `py -3.11 -B -m unittest discover -s tests -k test_rule_profiles. -k test_rule_cli. -k test_rule_bundle_cli. -k test_rule_guide_bridge. -k test_edition_encounters. -k test_helper_encounter_cli.`。在临时站点运行 `tests/rule_profile_browser.py`、`tests/rule_dice_browser.py`、`tests/rule_dice_live_browser.py`、`tests/rules_tactical_browser.py` 和 `tests/rule_drafts_browser.py`。后面三项可传 `--screenshots 目录`。 |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |

@@ -28,14 +28,15 @@ class _FixedOrigin(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _download():
+def _download(*, probe=False):
+    url = PROJECT_FEED + ("?probe=1" if probe else "")
     opener = urllib.request.build_opener(_FixedOrigin())
-    request = urllib.request.Request(PROJECT_FEED, headers={
+    request = urllib.request.Request(url, headers={
         "User-Agent": "Loreport-Notices/1.0", "Accept": "application/json",
         "Cache-Control": "no-cache",
     })
     with opener.open(request, timeout=4) as response:
-        if (response.status != 200 or response.geturl() != PROJECT_FEED
+        if (response.status != 200 or response.geturl() != url
                 or response.headers.get_content_type() != "application/json"):
             raise ValueError("unexpected notice source")
         body = response.read(MAX_BYTES + 1)
@@ -88,28 +89,74 @@ class ProjectSource:
         # Fresh per server, never persisted or taken from the request Host.
         # A copy of the official database must remain a subscriber.
         self.instance = uid()
-        self.publisher = False
+        self._origin = None
+        self._probe = lambda: _download(probe=True)
+        self._probe_lock = threading.Lock()
+        self._probe_next = 0
+        self._verified_until = 0
         self._download = _download
         self._lock = threading.Lock()
         self._next = 0
 
-    def refresh(self, db):
-        if time.monotonic() < self._next or not self._lock.acquire(blocking=False):
-            return
+    def ready(self):
+        # On a cold origin a subscriber may be the very first visitor. Verify
+        # via a non-recursive, content-free endpoint before serving any rows.
+        if self._origin is not None:
+            return True
+        if time.monotonic() < self._probe_next or not self._probe_lock.acquire(blocking=False):
+            return False
         try:
-            if time.monotonic() < self._next:
-                return
+            if self._origin is None:
+                self._probe_next = time.monotonic() + 15
+                try:
+                    identity = _validated(self._probe())["issuer"]
+                except (OSError, ValueError, http.client.HTTPException, RecursionError):
+                    return False
+                if self._origin is None:
+                    self._origin = identity == self.instance
+            return True
+        finally:
+            self._probe_lock.release()
+
+    @property
+    def publisher(self):
+        # Database copies, account roles and deployer bindings cannot establish this.
+        return self._origin is True and time.monotonic() < self._verified_until
+
+    def refresh(self, db, *, project_action=None):
+        # Busy and denied are different outcomes, including during cold start.
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            # Active publishers recheck before each write. A subscriber cannot
+            # force a refresh on every rejected request.
+            if time.monotonic() < self._next and not (project_action and self.publisher):
+                return False
             self._next = time.monotonic() + REFRESH_SECONDS
             try:
                 snapshot = _validated(self._download())
                 payload = encode(snapshot)
             except (OSError, ValueError, http.client.HTTPException, RecursionError):
                 _LOG.info("Project notices unavailable. Using any recent cached notices.")
-                return
+                # The verified origin may need to recall an entry even if
+                # the full feed cannot be read. Still require live identity.
+                if project_action == "revoke" and self.publisher:
+                    try:
+                        self._origin = _validated(self._probe())["issuer"] == self.instance
+                    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+                        pass
+                    else:
+                        if self._origin:
+                            return True
+                if project_action:
+                    self._verified_until = 0
+                return False
             with db.transaction(True) as con:
                 con.execute("UPDATE notice_source SET received=?, payload=? WHERE id=1",
                             (int(time.time()), payload))
-            self.publisher = snapshot["issuer"] == self.instance
+            self._origin = snapshot["issuer"] == self.instance
+            self._verified_until = time.monotonic() + 2 * REFRESH_SECONDS if self._origin else 0
+            return self.publisher
         finally:
             self._lock.release()
 
@@ -123,13 +170,13 @@ def _active(con, scope, now):
 
 
 def feed(con, source):
-    # This route never pulls the upstream feed. On the origin that would recurse.
+    # An unverified database copy never serves its old issuer's rows.
     return {"version": 1, "issuer": source.instance,
-            "items": _active(con, "project", int(time.time()))}
+            "items": _active(con, "project", int(time.time())) if source._origin else []}
 
 
 def _source(con, now, source):
-    if source.publisher:
+    if source._origin:
         return _active(con, "project", now)
     row = con.execute("SELECT * FROM notice_source WHERE id=1").fetchone()
     if not row["payload"] or row["received"] < now - STALE_SECONDS:

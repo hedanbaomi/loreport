@@ -2,7 +2,19 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-24（版次、自定义桌规与 AI 检定）
+## 当前交接点 · 2026-12-24（公开公告页、公告发布权与部署更新）
+
+- [PR #42](https://github.com/hedanbaomi/loreport/pull/42) 和 [PR #43](https://github.com/hedanbaomi/loreport/pull/43) 已合并、部署，主工作树 `main` 已快进到 `4b214f1`。本节记录基于 #43 的 `codex/deployer-update-check` 合并前验收。发布状态以合并记录和部署主机的运维记录为准。
+- `web/v3/folio.js` 与 `web/v3/notices.{js,css}` 提供首页和大厅的「公告」入口及公开 `/#notices` 阅读页，支持来源筛选、未读、断网重试和访客本地已读。桌内快捷面板的新标签页不会丢失草稿。自建站仅管理本站公告。独立复核后在 `notices.py`、`server.py` 补齐冷启动核对、并发忙返回 503、复制库隔离和发布、撤回前的即时来源核验。
+- `site_updates.py` 与 `server.py` 在服务进程内只读检查官方 main，不改变数据库版本。部署者在本机执行 `python -m admin --db data/byoh.sqlite3 deployer 管理员账号名` 后，才能在大厅、公告页和 `web/admin.js` 的总览看到提醒。其他管理员默认无权查看。降级、停用、口令重置使原绑定失效。[部署与交接](docs/handbook.md#部署更新提醒) · [前端接口](docs/frontend-api.md#部署更新)
+- 首轮 Windows 将 `BYOH_PREVIOUS_SOURCE` 指向与 #43 同树的干净源码，运行 `py -3.11 -B -m unittest discover -s tests -v`，共 1349 项，1341 项通过、8 项跳过、0 失败。含旧库及旧桥接升级。Linux 补过 5 个平台限定用例，另外 3 个真实 QQ 用例未启用。`py -3.11 -B -m unittest -v tests.test_site_updates tests.test_notices tests.test_admin tests.test_docker_context tests.test_agent_download` 通过 32 项。
+- 用 Git 归档构建 Python 3.13 非 root 容器，断网、只读文件系统下用 `python -B -m unittest -v test_site_updates test_admin test_rule_profiles test_tactical_movement test_edition_encounters test_rule_guide_bridge test_helpers test_helper_encounter_cli test_agent_accounts test_storage_upgrade test_social test_notices test_lounge_visibility test_social_bridge` 通过 151 项。断网启动实测镜像版本参数和命令行覆盖各 1 次。联网本地进程对照 GitHub main，首次网页请求前检出 #42 → #43，Chrome 确认后已读落盘。
+- `py -3.11 -B tests/<脚本>.py` 完成 7 套本地浏览器验收，分别为 `notice_reader_browser`、`deployment_browser`、`notices_browser`、`v3_browser_acceptance`、`admin_browser_acceptance`、`social_browser`、`rule_profile_browser`。访客及成员各测 14 种导航宽度，手机为 Chrome 触控模拟。未在生产发布测试公告。
+- `node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 通过 34 项，`node --check` 通过 3 个变更模块，`py -3.11 -B -m ruff check --no-cache` 通过 11 个变更文件。`py -3.11 -B tests/pack_colab.py --open-table --output <新文件>` 生成 70 项，归档校验通过。
+- [PR #44](https://github.com/hedanbaomi/loreport/pull/44) 的独立复核补测了保留缓存、从带版本号的镜像切换到无标记镜像的情况。修正 `site_updates.py` 后，`py -3.11 -B -m unittest -v tests.test_site_updates.MonitorTests.test_losing_build_marker_tracks_previous_head_without_false_alert` 从 1 项失败转为通过。已运行或确认过的同一提交不再误报，真正的待处理变化仍会提醒。
+- 后续发布时应按实际构建指定 `BYOH_REVISION`，并确认运行环境可出站访问 GitHub。未标记且无 Git 信息的安装以初次成功检查为基准，后续远端变化才提醒。官方固定公告源与 GitHub 检查互相独立，不要为更新提醒授予项目公告权限。
+
+## 上一交接点 · 2026-12-24（版次、自定义桌规与 AI 检定）
 
 - 此工作树以 [PR #41](https://github.com/hedanbaomi/loreport/pull/41) 合并提交 `779bc59` 为基线，包含前一阶段的好友、私聊、闲聊隐藏与公告。两个阶段目前仅在本地验证，尚未推送、部署或替换常用桥接。原主工作树另有用户改动，交付时保留。
 - `rule_profiles.py` 统一 8 个预设与自定义桌规，保留原有三种 `ruleset`。`room.py`、`server.py`、`game.py` 管授权、版本、骰点与回执。`battle_rules.py`、`encounter*.py` 保护模板、手动检定与主持裁定。`web/v3/js/rule-profile.js`、`rule-dice.js` 接入建房、团务、卡面和战棋。[规则说明与来源](docs/rule-profiles.md) · [示例](docs/custom-rules.example.json) · [格式](docs/custom-rules.schema.json)
