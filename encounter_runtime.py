@@ -5,6 +5,7 @@ import copy
 import battle_effects as effects
 import battle_rules as rules
 import game
+import rule_profiles
 import scenes
 import scheduler
 import tactical
@@ -52,6 +53,22 @@ def guard(room, op):
         return
     if _waiting(plans):
         raise ValueError("正在等待玩家掷骰，请完成后继续，或由主持取消本次等待")
+
+
+def profile_changed(room):
+    """Invalidate open action commands without refunding actions already taken."""
+    from encounters import rotate
+
+    guard(room, "game.mode")
+    plans = room.get("game", {}).get("encounters", {})
+    active = plans.get("active")
+    if active and (active.get("effects") or active.get("zones")):
+        raise ValueError("战场仍有持续效果，请先结束战斗或移除效果再切换规则")
+    # Older pending requests had no family marker. Stamp them before the
+    # switch, so a different legacy family cannot accept a delayed AI reply.
+    for request in plans.get("requests", {}).values():
+        request.setdefault("_ruleProfile", rule_profiles.profile_id(room))
+    rotate(room, reset=False)
 
 
 def _requests(group):
@@ -163,14 +180,14 @@ def initiative(room, seat, draft, plans, emit):
 
 def _initiative_click(room, seat, plans, waiting, key, req, emit, ruleset):
     import encounter_reviews as reviews
-    from encounters import _check_cards, _deploy, manages
+    from encounters import _check_cards, _deploy, manages, matches_profile
 
     draft = plans["drafts"].get(waiting["draft"])
     gm = room["seats"].get(waiting["by"])
     if (
         not draft
         or draft["revision"] != waiting["revision"]
-        or draft["_ruleset"] != ruleset
+        or not matches_profile(room, draft)
         or not manages(gm)
         or (
             gm["kind"] != "human"
@@ -241,7 +258,7 @@ def authority_changed(room, sid, emit, *, leaving=False):
 
 
 def roll_command(room, seat, op, data, plans, emit, ruleset):
-    from encounters import _id, _require
+    from encounters import _id, _require, matches_profile
 
     if op == "game.encounter_auto":
         tactical.fields(data, {"enabled"}, "自动掷骰")
@@ -291,7 +308,7 @@ def roll_command(room, seat, op, data, plans, emit, ruleset):
     )
     if "draft" in waiting:
         return _initiative_click(room, seat, plans, waiting, key, req, emit, ruleset)
-    if plans["templates"][active["id"]]["_ruleset"] != ruleset:
+    if not matches_profile(room, plans["templates"][active["id"]]):
         raise ValueError("规则已修改，请主持取消本次等待")
     outcome = _advance(room, active, waiting, emit, clicked=rid)
     if waiting.get("ruling") and outcome["status"] in ("resolved", "miss"):
@@ -300,6 +317,30 @@ def roll_command(room, seat, op, data, plans, emit, ruleset):
     if waiting["by"] != seat["id"]:
         return {"status": outcome["status"]}
     return outcome
+
+
+def _preserve_rolls(active, ctx, record):
+    """Keep each completed save with its token when only the damage needs a ruling."""
+    results = ctx.get("work", {}).get("results", {})
+    if not results:
+        return
+    action = ctx["action"]
+    if action["check"] == "save":
+        saves = record["saves"] = []
+        for token in ctx["targets"]:
+            roll = results.get("check:" + active["bindings"][token]["card"])
+            if roll:
+                saves.append(dict(target=token, total=roll["total"], success=roll["success"]))
+        if "_fixed" in action:
+            record["reason"] += f"（原固定伤害 {action['_fixed']}）"
+    prior = [
+        dict(id=row["id"], total=row["total"],
+             attribute="伤害" if key == "amount" else action.get("attribute", "检定"))
+        for key, row in results.items()
+        if key == "amount" or action["check"] != "save"
+    ]
+    if prior:
+        record["priorRolls"] = prior
 
 
 def _manual_ruling(room, active, ctx, seat, reason, emit):
@@ -322,13 +363,14 @@ def _manual_ruling(room, active, ctx, seat, reason, emit):
         key: copy.deepcopy(action[key])
         for key in ("kind", "origin", "slot", "check", "attribute", "range", "area",
                     "formula", "dc", "dcKey", "onSave", "resource", "cost", "manual",
-                    "advantage", "adjustment")
+                    "advantage", "adjustment", "threat", "bonus")
         if key in action
     }
     if ctx.get("to") and ("area" in action or not ctx["targets"]):
         record["to"] = ctx["to"]
     elif ctx["targets"]:
         record["target"] = ctx["targets"][0]
+    _preserve_rolls(active, ctx, record)
     active["pending"].append(record)
     emit(
         "战棋行动已交主持裁定，尚未扣除资源或生命。",
@@ -358,6 +400,10 @@ def legacy_save(room, job, data):
         return None
     if len(candidates) != 1:
         raise ValueError("目标有多项待裁定动作，请按编号分别处理豁免")
+    from encounters import matches_profile
+    plans = room["game"]["encounters"]
+    if not matches_profile(room, plans["templates"][active["id"]]):
+        raise ValueError("待裁定动作与当前规则版本不符，请主持核对")
     item = candidates[0]
     if item.get("priorRolls") or item.get("saves"):
         raise ValueError("该项已有豁免结果，请使用原骰点")
@@ -522,9 +568,17 @@ def _advance(room, active, ctx, emit, *, clicked=None):
         clicked=clicked,
     )
     if ctx.get("ruling"):
-        if outcome["status"] == "manual":
-            raise ValueError(outcome["reason"])
         request = scenes._item(active["pending"], ctx["ruling"])
+        if outcome["status"] == "manual":
+            if not outcome["rolls"]:
+                raise ValueError(outcome["reason"])
+            # The GM initiated a valid save. Keep all dice if a later damage
+            # rule still requires adjudication, including a player's last click.
+            active.pop("rolling", None)
+            request["reason"] = outcome["reason"]
+            _preserve_rolls(active, ctx, request)
+            emit(outcome["reason"], game._audience(room, permission="combat"))
+            return dict(status="manual", request=request["id"])
         saves = request["saves"] = []
         for token, card in zip(tokens[1:], targets):
             roll = ctx["work"]["results"]["check:" + card["id"]]
@@ -746,7 +800,9 @@ def act(room, seat, data, active, scene, units, actor, card, action, slot, emit)
         raise ValueError("目标超出已确认的作用距离")
     if any(t["size"] > action.get("effect", {}).get("maxSize", 4) for t in targets):
         raise ValueError("目标体型超过动作允许的上限")
-    if state.get("reaction"):
+    if edition := rules.edition_reason(rule_profiles.profile_id(room), action):
+        reason = edition
+    elif state.get("reaction"):
         reason = "反应需要主持裁定"
     elif (
         cover
@@ -789,13 +845,18 @@ def act(room, seat, data, active, scene, units, actor, card, action, slot, emit)
 
 
 def _board(room, scene):
+    from encounters import matches_profile
+
     state = room.get("game", {})
-    active = state.get("encounters", {}).get("active")
-    if (
-        active
-        and active["scene"] == scene["id"] == scenes._state(room).get("active")
-        and state.get("mode") == "combat"
-    ):
+    plans = state.get("encounters", {})
+    active = plans.get("active")
+    if (not active or state.get("mode") != "combat"
+            or not active["scene"] == scene["id"] == scenes._state(room).get("active")):
+        return None
+    # Some boards carry movement bindings, effects and zones without a saved
+    # template. Those existing movement constraints still apply.
+    template = plans.get("templates", {}).get(active.get("id"))
+    if template is None or matches_profile(room, template):
         return active
 
 

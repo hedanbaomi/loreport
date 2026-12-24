@@ -1,5 +1,6 @@
 """Readable terminal views. JSON consumers receive the unmodified objects."""
 import json
+import re
 from datetime import datetime, timezone
 
 
@@ -28,7 +29,44 @@ def event_line(event):
     return f'#{event["id"]}  {when}  [{event["channel"]}] {event["identity"]}　{body}'
 
 
+def _show_rules(guide):
+    print(safe(f'{guide.get("rule") or guide.get("name")}  ·  {guide.get("profile")}  ·  {guide["revision"]}'))
+    for key in ("description", "notes"):
+        if guide.get(key):
+            print(safe(guide[key]))
+    for check in guide["checks"]:
+        cid = check["id"]
+        print(safe(f'  {check["name"]}  ·  {check["expression"]}  ·  {check.get("description", "")}'))
+        if check.get("bands"):
+            bands = [f'≥{b["min"]} {b["label"]}' for b in check["bands"]]
+            print(safe("    " + " / ".join(bands) + " / 其余 " + check["fallback"]))
+        # Only render protocol identifiers and literal numeric flags as a command.
+        if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", cid):
+            cmd = ["roll", "--check", cid]
+            example = check.get("example") or {}
+            for key in ("modifier", "value", "target", "threat", "bonus"):
+                if type(example.get(key)) is int:
+                    cmd.extend(["--mod" if key == "modifier" else "--" + key, str(example[key])])
+            hints = []
+            if "defaultTarget" in check:
+                hints.append("默认目标 " + str(check["defaultTarget"]))
+            for key in ("value", "target"):
+                if check.get(key + "Label"):
+                    hints.append("--" + key + " 填" + check[key + "Label"])
+            print(safe("    例  " + " ".join(cmd) + "".join("  ·  " + hint for hint in hints)))
+    print(safe(guide.get("manual") or "未列出的检定请主持裁决。"))
+
+
 def show(command, result):
+    if command == "rules list":
+        for profile in result["profiles"]:
+            ids = "、".join(c["id"] for c in profile["checks"])
+            print(safe(f'{profile["id"]}  {profile.get("name", "")}  ·  {profile.get("description", "")}'))
+            print(safe("  " + (ids or "由主持配置检定")))
+        return
+    if command == "rules show":
+        _show_rules(result)
+        return
     if command == "room watch":
         state = result.get("state", {})
         names = [s["name"] for s in state.get("seats", []) if s.get("status") == "thinking"]

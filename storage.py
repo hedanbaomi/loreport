@@ -38,7 +38,7 @@ DEFAULT_SITE_NAME = "幕间"
 ACTIVE_ACCOUNT = "disabled=0 AND reset_required=0"
 BUSY_TIMEOUT = 12
 READ_POOL_SIZE = 16
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _SECTION_BITS = {"game": 1, "scenes": 2, "modules": 4}
 _MISSING = object()
 _LOG = logging.getLogger(__name__)
@@ -415,6 +415,8 @@ class Database:
                     PRIMARY KEY(room,id), UNIQUE(room,path))""")
                 con.execute("""CREATE UNIQUE INDEX IF NOT EXISTS campaign_current
                                ON campaign_documents(room) WHERE current=1""")
+            if version < 6:
+                _migrate_v6(con)
             con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def _enable_wal(self):
@@ -795,6 +797,78 @@ def _migrate_v2(con):
              PRIMARY KEY(owner,request_id)
            )"""
     )
+
+
+def _migrate_v6(con):
+    """Site contacts are independent of campaign membership, events and AI seats."""
+    columns = {row["name"] for row in con.execute("PRAGMA table_info(agent_accounts)")}
+    for name, spec in (
+        ("lounge_hidden", "INTEGER NOT NULL DEFAULT 0 CHECK(lounge_hidden IN (0,1))"),
+        ("friends_dm", "INTEGER NOT NULL DEFAULT 1 CHECK(friends_dm IN (0,1))"),
+        ("privacy_revision", "INTEGER NOT NULL DEFAULT 0"),
+        ("lounge_preferences", "TEXT"),
+        ("dm_seen", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in columns:
+            con.execute(f"ALTER TABLE agent_accounts ADD COLUMN {name} {spec}")
+    # In human conversations a < b. For an AI conversation only a participates
+    # as a user. A device owner must never inherit the other person's inbox.
+    schema = """
+    CREATE TABLE IF NOT EXISTS social_links(
+        a TEXT NOT NULL, b TEXT NOT NULL, id TEXT NOT NULL UNIQUE, requester TEXT NOT NULL,
+        accepted INTEGER NOT NULL DEFAULT 0, changed INTEGER NOT NULL, PRIMARY KEY(a,b),
+        CHECK(a<b AND requester IN (a,b) AND accepted IN (0,1))
+    );
+    CREATE INDEX IF NOT EXISTS social_links_b ON social_links(b);
+    CREATE TABLE IF NOT EXISTS social_chats(
+        id INTEGER PRIMARY KEY, a TEXT NOT NULL, b TEXT NOT NULL, agent TEXT NOT NULL,
+        last_id INTEGER NOT NULL DEFAULT 0, UNIQUE(a,b,agent),
+        CHECK((agent='' AND a<b) OR (agent<>'' AND b=''))
+    );
+    CREATE INDEX IF NOT EXISTS social_chats_b ON social_chats(b);
+    CREATE INDEX IF NOT EXISTS social_chats_agent ON social_chats(agent) WHERE agent<>'';
+    CREATE TABLE IF NOT EXISTS social_messages(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, side INTEGER NOT NULL,
+        body TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL, unread_by TEXT,
+        introduction INTEGER NOT NULL DEFAULT 0, CHECK(side IN (0,1))
+    );
+    CREATE INDEX IF NOT EXISTS social_history ON social_messages(chat,id);
+    CREATE INDEX IF NOT EXISTS social_unread ON social_messages(unread_by,chat) WHERE unread_by IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS social_intro ON social_messages(chat,side) WHERE introduction=1;
+    CREATE TABLE IF NOT EXISTS social_receipts(
+        actor TEXT NOT NULL, request_id TEXT NOT NULL, other TEXT NOT NULL,
+        signature TEXT NOT NULL, message INTEGER, PRIMARY KEY(actor,request_id)
+    );
+    CREATE INDEX IF NOT EXISTS social_receipts_other ON social_receipts(other);
+    CREATE TABLE IF NOT EXISTS social_jobs(
+        id TEXT PRIMARY KEY, agent TEXT NOT NULL, author TEXT NOT NULL, relation TEXT NOT NULL,
+        message INTEGER NOT NULL UNIQUE, claim_hash TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+        result_hash TEXT, reply INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS social_pending ON social_jobs(agent,message) WHERE result_hash IS NULL;
+    CREATE INDEX IF NOT EXISTS social_author ON social_jobs(author,agent,message);
+    CREATE TABLE IF NOT EXISTS notices(
+        id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('site','project')),
+        title TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
+        expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS notices_active ON notices(scope,revoked,created DESC);
+    CREATE TABLE IF NOT EXISTS notice_requests(
+        actor TEXT NOT NULL, request_id TEXT NOT NULL, signature TEXT NOT NULL,
+        notice TEXT NOT NULL, PRIMARY KEY(actor,request_id)
+    );
+    CREATE TABLE IF NOT EXISTS notice_reads(
+        user TEXT NOT NULL, scope TEXT NOT NULL, notice TEXT NOT NULL,
+        PRIMARY KEY(user,scope,notice)
+    );
+    CREATE TABLE IF NOT EXISTS notice_source(
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        received INTEGER NOT NULL DEFAULT 0, payload TEXT
+    );
+    """
+    for statement in schema.strip().rstrip(";").split(";"):
+        con.execute(statement)
+    con.execute("INSERT OR IGNORE INTO notice_source(id) VALUES(1)")
 
 
 def _migrate_v3(con):

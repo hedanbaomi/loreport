@@ -240,6 +240,10 @@ ALLOWED_QQ_ROLL_FIELDS = frozenset(
         "advantage",
         "modifier",
         "initiative",
+        "ruleCheck",
+        "ruleRevision",
+        "value",
+        "threat",
     }
 )
 

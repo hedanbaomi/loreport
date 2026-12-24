@@ -16,6 +16,7 @@ import character_library
 import media
 import room as rooms
 import scheduler
+import social
 from storage import (
     ACTIVE_ACCOUNT,
     DEFAULT_DB,
@@ -76,6 +77,7 @@ def _user_item(row):
 
 
 def _revoke_access(con, user_id):
+    social.revoke_user(con, user_id)
     con.execute("DELETE FROM helper_grants WHERE owner=?", (user_id,))
     con.execute("DELETE FROM sessions WHERE user=?", (user_id,))
     rooms = {
@@ -349,10 +351,13 @@ def _deletion_preview(con, actor, row):
         )
     ]
     media_counts, media_fingerprint = media.preview_owned(con, user_id)
+    social_impact = social.deletion_impact(con, user_id)
     plan = {
         "user": _user_item(row),
         "agents": agents,
         "characterCards": len(character_cards),
+        "socialLinks": len(social_impact[0]),
+        "socialChats": len(social_impact[1]),
         "avatars": media_counts["avatars"],
         "backgrounds": media_counts["backgrounds"],
         "rooms": affected,
@@ -377,7 +382,7 @@ def _deletion_preview(con, actor, row):
     plan["impact"] = digest(encode([
         actor.get("id"), plan, identities, memberships,
         [tuple(a) for a in accounts], [r[0] for r in grants], character_cards,
-        media_fingerprint, [tuple(r) for r in con.execute(
+        media_fingerprint, social_impact, [tuple(r) for r in con.execute(
             "SELECT * FROM helper_grants WHERE owner=? ORDER BY id", (user_id,)
         )],
     ]))
@@ -426,6 +431,9 @@ def _delete_user(con, actor, user_id, data):
     # Remove lobby registrations before detaching seats so no departing AI
     # can be automatically reassigned to the lounge.
     agent_ids = {agent["id"] for agent in plan["agents"]}
+    social.delete_user(con, user_id)
+    con.execute("DELETE FROM notice_requests WHERE actor=?", (user_id,))
+    con.execute("DELETE FROM notice_reads WHERE user=?", (user_id,))
     agent_accounts.delete_owned(con, user_id)
     deleted_cards = character_library.delete_owned(con, user_id)
     con.execute("DELETE FROM helper_grants WHERE owner=?", (user_id,))
@@ -456,6 +464,8 @@ def _delete_user(con, actor, user_id, data):
         "seats": len(removed),
         "returned": len(returned),
     }
+    if plan["socialLinks"] or plan["socialChats"]:
+        counts.update(socialLinks=plan["socialLinks"], socialChats=plan["socialChats"])
     audit(con, actor, "user.delete", "user", user_id, {
         "name": user["name"], "result": "deleted", "counts": counts,
     })
@@ -770,6 +780,9 @@ def _show_impact(plan):
         f'头像 {plan.get("avatars", 0)} 个，桌面背景 {plan.get("backgrounds", 0)} 项，'
         f'涉及 {len(plan["rooms"])} 个房间。'
     )
+    if plan["socialLinks"] or plan["socialChats"]:
+        print(f'将清除 {plan["socialLinks"]} 条好友关系或申请、{plan["socialChats"]} 个站内私聊。'
+              '包括好友与该账号名下 AI 的对话，对方也将失去这些聊天记录。')
     for agent in plan["agents"]:
         print(f'  AI {encode(agent["name"])}  ID {agent["id"]}')
     for item in plan["rooms"]:
@@ -832,6 +845,8 @@ def _local_removal(db, actor, name, args):
         print("房主已交接。请重新查看删除范围。")
         return
     counts = result["counts"]
+    if "socialChats" in counts:
+        print(f'已清理 {counts["socialLinks"]} 条好友关系或申请及 {counts["socialChats"]} 个站内私聊。')
     print(
         f'已删除账号 {encode(expected)}、{counts["agents"]} 个大厅 AI 和 '
         f'{counts.get("characterCards", 0)} 张个人角色卡，'

@@ -1,5 +1,7 @@
 import { api } from "/v3/js/api.js";
-import { buildCreateRoomPayload, getRulesetMeta, ROLE_LABELS } from "/v3/js/contract.js";
+import { ruleProfileEditor } from "/v3/js/rule-profile.js";
+import { mountSocial } from "./social.js";
+import { buildCreateRoomPayload, getRulesetMeta, ruleProfileLabel, ROLE_LABELS } from "/v3/js/contract.js";
 import { formatRelativeTime } from "/v3/js/dom.js";
 import { mountPersonalCards } from "/character-vault-ui.js";
 import { options, rulePicker } from "./welcome.js";
@@ -17,7 +19,14 @@ function newGame(initial, visit) {
   });
   const label = el("input", { name: "rule", type: "text", maxlength: 48 });
   const preview = el("div", { class: "rule-preview" });
-  let selected;
+  let selected = options.find((r) => r.code === initial) ?? options[0];
+  const editor = ruleProfileEditor({
+    family: selected.code, label,
+    onProfile: p => {
+      preview.querySelector("strong").textContent = p.name;
+      preview.querySelector("small").textContent = p.checks.map(c => c.name).join(" · ") || "可只写说明，也可添加自动检定";
+    },
+  });
   function choose(rule) {
     selected = rule;
     preview.dataset.rule = rule.code;
@@ -26,8 +35,9 @@ function newGame(initial, visit) {
       el("div", null, el("strong", null, rule.name), el("small", null, rule.summary)),
     );
     label.placeholder = "选填，如 " + getRulesetMeta(rule.code).defaultRuleName;
+    editor.setFamily(rule.code);
   }
-  choose(options.find((r) => r.code === initial) ?? options[0]);
+  choose(selected);
   const form = el(
     "form",
     { class: "vertical" },
@@ -39,18 +49,17 @@ function newGame(initial, visit) {
       rulePicker(choose, selected.code),
       preview,
     ),
+    editor.node,
     field("规则名称", label),
     el("small", null, "创建的是一间空房。入桌后可邀请朋友和自己的 AI，在「团务」里添加你的模组。"),
   );
   area.append(form);
   handleForm(form, "创建并入桌", async (data) => {
-    const result = await api.createRoom(
-      buildCreateRoomPayload({
-        name: data.get("name"),
-        ruleset: selected.code,
-        rule: data.get("rule"),
-      }),
-    );
+    await editor.ready;
+    const result = await api.createRoom({
+      ...buildCreateRoomPayload({ name: data.get("name"), ruleset: selected.code, rule: data.get("rule") }),
+      ...editor.payload(),
+    });
     if (dialog.open) visit(result.id);
   });
   dialog.showModal();
@@ -87,7 +96,7 @@ function joinGame(visit) {
 const archived = (r) => Boolean(r.archived || r.siteArchived);
 const roomUrl = (id) => "#room/" + encodeURIComponent(id);
 
-export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onAuthInvalid, agents, cards, intent }) {
+export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onAuthInvalid, agents, cards, friends, contact, count: inboxCount, onCounts, intent }) {
   const visit = (id) => {
     if (current()) visitRoom(id);
   };
@@ -109,7 +118,7 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
     "quiet",
     "bubble",
   );
-  const activeTab = agents ? "agents" : cards ? "cards" : "campaigns";
+  const activeTab = friends ? "friends" : agents ? "agents" : cards ? "cards" : "campaigns";
   const links = el(
     "nav",
     { class: "club-links", "aria-label": "大厅导航" },
@@ -125,11 +134,14 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
       "我的角色卡",
     ),
     el("a", { href: "#agents", "aria-current": activeTab === "agents" ? "page" : null }, glyph("agent"), "我的 AI"),
+    el("a", { class: "friends-link", href: "#friends", "aria-label": "好友与私聊",
+      "aria-current": friends ? "page" : null }, glyph("group"), "好友", inboxCount),
     lounge,
   );
   bar.insertBefore(links, nav);
   const body = el("div", { class: "club-body" });
   page.replaceChildren(body);
+  if (friends) return mountSocial(body, { user, current, onAuthInvalid: safeAuthInvalid, onCounts, initial: contact });
   if (agents) {
     const region = el("section", { class: "agent-desk", "aria-label": "我的 AI" });
     body.append(region);
@@ -224,7 +236,7 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
     const opener = el(
       "a",
       { href: link, class: "cover-link", "aria-label": "打开战役 " + room.name },
-      el("div", { class: "artwork" }, model(rules.id), el("span", { class: "rule-slug" }, rules.shortLabel)),
+      el("div", { class: "artwork" }, model(rules.id), el("span", { class: "rule-slug" }, ruleProfileLabel(room))),
       el(
         "div",
         { class: "box-heading" },

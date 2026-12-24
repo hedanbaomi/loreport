@@ -1,6 +1,6 @@
 """Bounded external turn views. The local wake transport keeps its own projection."""
 
-from . import client, diagnostics, media, story
+from . import client, diagnostics, media, rule_guide, story
 from . import wake_transports as wake
 
 DEFAULT_HISTORY = 12
@@ -284,9 +284,7 @@ def _receipts(receipts, game, audience, detail, *, me=None, seat=None):
                 if limited := wake._fields(answer, ("accepted", "omitted")):
                     row["result"] = limited
             else:
-                row["result"] = wake._fields(
-                    answer, ("id", "total", "result", "expression")
-                )
+                row["result"] = rule_guide.roll_summary(answer)
         elif row.get("op") == "game.review" and isinstance(answer, dict) and len(wake._encode(answer)) <= 2000:
             # Keep the disposition even if unrelated actions consumed the budget.
             row["result"] = wake._fields(answer, ("id", "approve", "requested", "processed", "failed", "skipped"))
@@ -301,7 +299,7 @@ def _receipts(receipts, game, audience, detail, *, me=None, seat=None):
     return selected
 
 
-def _game(game, seat, detail, audience, *, me=None, focus=(), defer_archives=()):
+def _game(game, seat, detail, audience, *, me=None, focus=(), defer_archives=(), show_core=False):
     combat_gm = wake._has_perm(me, "combat")
     result = wake._fields(
         game, ("mode", "round", "current", "ended", "collecting", "reaction", "proxy")
@@ -332,6 +330,8 @@ def _game(game, seat, detail, audience, *, me=None, focus=(), defer_archives=())
         fields = ["statuses"]
         if detail or card.get("seat") == seat:
             fields.extend(("resources", "core", "resourceKeys", "appearance"))
+        elif cards_gm and show_core:
+            fields.append("core")
         if detail and card.get("id") not in defer_archives:
             fields.append("archive")
         for field in fields:
@@ -358,7 +358,7 @@ def _game(game, seat, detail, audience, *, me=None, focus=(), defer_archives=())
         if relevant:
             result["requests"] = relevant
     result["rolls"] = [
-        wake._fields(roll, ("id", "seat", "label", "expression", "total", "result"))
+        rule_guide.roll_summary(roll, history=True)
         for roll in game.get("rolls", [])
         if _roll_visible(roll, audience, me=me, seat=seat)
     ][-(12 if detail else 3) :]
@@ -511,7 +511,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
         view["seats"] = [wake._fields(seat, SEAT_FIELDS) for seat in snapshot["seats"]]
     if "settings" in snapshot:
         view["settings"] = wake._fields(
-            snapshot["settings"], ("rule", "ruleset", "listen", "approval")
+            snapshot["settings"], ("rule", "ruleset", "ruleProfile", "listen", "approval")
         )
     if audience is not None:
         view["threads"] = [
@@ -526,7 +526,7 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     if "game" in snapshot:
         view["game"] = _game(
             snapshot["game"], my_seat, detail, audience, me=me, focus=wake._review_focus(snapshot, job),
-            defer_archives=player,
+            defer_archives=player, show_core=channel == "ic" and bool(snapshot.get("ruleGuide")),
         )
     if "action_receipts" in job:
         job["action_receipts"] = _receipts(
@@ -587,6 +587,8 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
     if "events" in snapshot:
         view["events"] = list(reversed(recent))
     compact = {"snapshot": view} if "snapshot" in context else {}
+    if "snapshot" in context:
+        rule_guide.attach(snapshot, turn["job"], compact)
     if turn["job"].get("combatHost") != "advance" or turn["job"].get("rulingRequests"):
         compact.update(encounter_guide.build(snapshot, turn["job"], reference=reference))
     if player:

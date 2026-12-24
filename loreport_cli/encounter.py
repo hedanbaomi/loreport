@@ -61,6 +61,22 @@ def _snapshot(api, requested, *, context=None):
         "me": {"id": sid, "kind": "ai", "role": "assistant", "permissions": permissions},
         "game": {"cards": cards, "encounters": {"requests": [request]}},
     }
+    # A private draft needs edition constraints, never the table's free text.
+    guide = view.get("ruleGuide") if "table" in scopes else None
+    guide = guide if isinstance(guide, dict) else {}
+    profile = view.get("ruleProfile") or guide.get("profile")
+    revision = view.get("ruleRevision") or guide.get("revision")
+    editions = {"dnd": ("dnd5e", "dnd5r", "dnd3r"), "coc": ("coc7", "coc6")}
+    if profile is None and not revision:
+        # Legacy servers have no edition fields and only support these defaults.
+        profile = {"dnd": "dnd5e", "coc": "coc7"}.get(view["ruleset"])
+    if profile not in editions.get(view["ruleset"], ()) or guide.get("profile", profile) != profile:
+        raise CLIError(_CHANGED)
+    snapshot["settings"] = {"ruleProfile": profile}
+    if revision is not None:
+        if not isinstance(revision, str) or len(revision) != 16 or guide.get("revision", revision) != revision:
+            raise CLIError(_CHANGED)
+        snapshot["settings"]["ruleRevision"] = revision
     if "scene" in request:
         (scene,) = [row for row in view["scenes"]["items"] if row["id"] == request["scene"]]
         if scene.get("visibility") != "all" or not scene.get("tactical"):
@@ -163,7 +179,13 @@ def run(args, api):
             if _snapshot(api, request["id"]) != snapshot:
                 raise CLIError(_CHANGED)
             if intents[0]["op"] == "game.encounter_prepare":
-                result = _action(api, "game.encounter_prepare", intents[0]["data"])
+                draft = dict(intents[0]["data"])
+                revision = snapshot["settings"].get("ruleRevision")
+                if "ruleRevision" in draft and draft["ruleRevision"] != revision:
+                    raise CLIError(_CHANGED)
+                if revision:
+                    draft["ruleRevision"] = revision
+                result = _action(api, "game.encounter_prepare", draft)
                 if result.get("status") != "pending":
                     raise CLIError("提交结果不明，请回房间核对。")
                 return {"status": "pending", "calls": calls, "queries": sorted(kinds), "files": len(files)}

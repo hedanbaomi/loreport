@@ -5,6 +5,7 @@ import re
 
 import battle_catalog
 import game
+import rule_profiles
 import tactical
 
 
@@ -55,8 +56,7 @@ def assign(room, draft):
 
 
 def _blocked(room, draft):
-    from encounters import manages
-    from room import room_ruleset
+    from encounters import manages, matches_profile
 
     policy, state = draft["_review"], room["game"]
     author = room["seats"].get(draft["_by"])
@@ -66,7 +66,7 @@ def _blocked(room, draft):
         policy.get("invalid")
         or not manages(author)
         or author.get("kind") != "ai"
-        or room_ruleset(room) != draft["_ruleset"]
+        or not matches_profile(room, draft)
         or room["owner"] != policy["owner"]
         or voters(room, draft) != policy["players"]
         or any(
@@ -253,8 +253,7 @@ def wants_revision(reason):
 
 def revision_allowed(room, request):
     """Only a server-issued, one-draft return can be initiated by a participant."""
-    from encounters import manages
-    from room import room_ruleset
+    from encounters import manages, matches_profile
 
     guard = request.get("_revision")
     if not guard:
@@ -276,7 +275,8 @@ def revision_allowed(room, request):
         and host.get("agentId") == guard["agent"]
         and room["owner"] == guard["owner"]
         and fallback(room)
-        and room_ruleset(room) == guard["ruleset"]
+        and draft["_ruleset"] == guard["ruleset"]
+        and matches_profile(room, draft)
         and room.get("accessRevision", 0) == guard["access"]
         and not room["settings"].get("frozen")
         and not room.get("archived")
@@ -317,6 +317,8 @@ def _return_to_author(con, room, reviewer, draft, plans, part, reason):
         cards=cards,
         brief=draft.get("_brief", ""),
         _feedback=reason,
+        _ruleset=draft["_ruleset"],
+        _ruleProfile=draft.get("_ruleProfile", rule_profiles.DEFAULT[draft["_ruleset"]]),
         _cards={
             cid: encounters._stamp(encounters._card(room["game"], cid)) for cid in cards
         },

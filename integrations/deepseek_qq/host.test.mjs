@@ -160,6 +160,8 @@ test('passes shared personality material with explicit QQ and tabletop precedenc
   const prompt = f.calls[0][2];
   const [instructions, input] = prompt.split('\n\n');
   assert.match(instructions, /original QQ system and safety rules/);
+  assert.match(instructions, /ruleInstructions.*ruleGuide.*ruleRevision/);
+  assert.doesNotMatch(instructions, /1d100/);
   assert.match(instructions, /table character and room rules take precedence/);
   assert.match(instructions, /OOC and lobby.*master card.*primary personality/);
   assert.match(instructions, /selected QQ persona is a fallback/);

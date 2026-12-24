@@ -4,6 +4,7 @@ import re
 
 import battle_effects
 import game
+import rule_profiles
 
 
 _TEXT = {
@@ -27,7 +28,7 @@ _OPTIONS = {
 _FIELDS = (
     set(_TEXT)
     | set(_OPTIONS)
-    | {"manual", "cost", "range", "bonus", "area", "effect", "dc"}
+    | {"manual", "cost", "range", "bonus", "area", "effect", "dc", "threat"}
 )
 
 
@@ -116,7 +117,31 @@ def _critical(formula):
     return doubled
 
 
-def normalize_actions(actions, ruleset):
+def edition_reason(profile, action):
+    """The action schema is shared. Version-specific adjudication stays server-side."""
+    if profile not in ("dnd3r", "coc6"):
+        return
+    if action.get("slot") == "bonus":
+        return "本版本不使用附赠动作栏，请主持确认行动时机"
+    if action.get("effect") or action["kind"] in _EFFECT_TYPES:
+        return "本版本的控制、掩护和持续效果请主持裁定"
+    if profile == "dnd3r":
+        if action.get("advantage", "normal") != "normal":
+            return "3R 不使用优劣势，请主持核对修正"
+        if action["check"] == "save" and not re.search(
+            r"强韧|反射|意志|fortitude|reflex|will|^fort$|^ref$", action.get("attribute", ""), re.I
+        ):
+            return "3R 请核对强韧、反射或意志豁免总加值"
+    elif action.get("bonus"):
+        return "CoC 六版不使用奖惩骰，请主持核对修正"
+    elif action["check"] == "coc":
+        if action["kind"] != "check":
+            return "CoC 六版的战斗对抗、防御和特殊伤害请主持裁定"
+        if action.get("attribute", "").casefold() in rule_profiles.COC6_CHARACTERISTICS:
+            return "CoC 六版原始特征不能直接作百分值，请主持核对特征倍数"
+
+
+def normalize_actions(actions, ruleset, *, profile=None):
     if not isinstance(actions, list) or len(actions) > MAX_ACTIONS:
         raise ValueError(f"战棋动作必须是最多 {MAX_ACTIONS} 项的数组")
     result = []
@@ -157,6 +182,7 @@ def normalize_actions(actions, ruleset):
             ("cost", 1, 1000000),
             ("bonus", -2, 2),
             ("dc", 1, 1000000),
+            ("threat", 2, 20),
         ):
             if key in action and (
                 type(action[key]) is not int or not minimum <= action[key] <= maximum
@@ -166,6 +192,10 @@ def normalize_actions(actions, ruleset):
         if type(distance) not in (int, float) or not 0 <= distance <= 1000000:
             raise ValueError("动作范围无效")
         check = action["check"]
+        if "threat" in action and (
+            profile != "dnd3r" or check != "dnd" or action["kind"] != "damage"
+        ):
+            raise ValueError("重击威胁范围仅适用于 3R 攻击")
         if (check in ("dnd", "coc") and check != ruleset) or (
             check == "save" and ruleset != "dnd"
         ):
@@ -189,12 +219,12 @@ def normalize_actions(actions, ruleset):
                 .replace("－", "-")
             )
             game._dice_terms(formula)
-            if check == "dnd" and action["kind"] == "damage":
+            if check == "dnd" and action["kind"] == "damage" and profile != "dnd3r":
                 _critical(formula)
             action["formula"] = formula
         _validate_effects(action, ruleset)
         action.setdefault("slot", "action")
-        if action["slot"] == "reaction":
+        if action["slot"] == "reaction" or edition_reason(profile, action):
             action["manual"] = True
         result.append(action)
     return result
@@ -469,25 +499,20 @@ def _checks(room, action, source, targets):
                 "attack",
             )
         bonus_dice = (dst if check == "save" else src).get(kind + "Dice", [])
-        yield (
-            roller,
-            threshold,
-            _d20_request(
-                kind,
-                attribute,
-                modifier,
-                advantage,
-                action.get("adjustment"),
-                *bonus_dice,
-            ),
+        spec = _d20_request(
+            kind, attribute, modifier, advantage, action.get("adjustment"), *bonus_dice
         )
+        if "threat" in action:
+            spec["threat"] = action["threat"]
+        yield roller, threshold, spec
 
 
 def _roll(room, seat, card, request, threshold, emit):
     """Only the roller and combat arbiters see a roll. AC and DC stay private."""
     kind, expr = request["kind"], request["expression"]
     system, result, public_target = "generic", None, None
-    success, critical = True, False
+    success, critical, threat = True, False, False
+    profile = rule_profiles.profile_id(room)
     if kind in ("attack", "save", "initiative") or (
         kind == "check" and "advantage" in request
     ):
@@ -497,7 +522,13 @@ def _roll(room, seat, card, request, threshold, emit):
         )
         natural = detail[0]["chosen"]
         success = threshold is None or total >= threshold
-        if kind == "attack":
+        if profile == "dnd3r" and kind in ("attack", "save"):
+            success = rule_profiles.hit_3r(natural, total, threshold)
+            if kind == "attack":
+                threat = rule_profiles.threat_3r(natural, total, threshold, request.get("threat", 20))
+                if threat:
+                    result = "命中，重击威胁待主持确认"
+        elif kind == "attack":
             critical = natural == 20
             success = critical or (natural != 1 and success)
             result = {1: "大失败", 20: "大成功"}.get(natural)
@@ -506,7 +537,8 @@ def _roll(room, seat, card, request, threshold, emit):
     elif kind == "check" and "bonus" in request:
         system, public_target = "coc", threshold
         total, detail = game._coc_roll(request["bonus"])
-        result = game._check_result(total, threshold, system)
+        result = (rule_profiles.coc6_result(total, threshold) if profile == "coc6"
+                  else game._check_result(total, threshold, system))
         success = result.endswith("成功")
     else:
         total, detail = game._dice(expr)
@@ -531,11 +563,13 @@ def _roll(room, seat, card, request, threshold, emit):
             audience=list(audience),
             acl=audience.acl,
             autoSettled=True,
+            **({"ruleProfile": profile, "ruleRevision": rule_profiles.revision(room)}
+               if profile in ("dnd3r", "dnd5r", "coc6") else {}),
         )
     )
     del rolls[: -game.MAX_ROLLS]
     emit(f"{request['name']} · {expr} = {total}", audience)
-    return dict(id=rid, success=success, critical=critical, total=total)
+    return dict(id=rid, success=success, critical=critical, total=total, threat=threat)
 
 
 def _owner(room, card):
@@ -567,7 +601,8 @@ def advance(
     if clicked is not None and all(r["id"] != clicked for r in pending.values()):
         raise ValueError("待投骰子已失效")
     ids = work.setdefault("rolls", [])
-    reason = preflight(action, source, targets)
+    profile = rule_profiles.profile_id(room)
+    reason = edition_reason(profile, action) or preflight(action, source, targets)
     if reason:
         return dict(status="manual", reason=reason, rolls=list(ids))
     if action["kind"] == "check" and [t["id"] for t in targets] != [source["id"]]:
@@ -578,6 +613,12 @@ def advance(
         return dict(
             status="manual", reason="叠加后的检定超出骰式或数值上限", rolls=list(ids)
         )
+    if any(
+        (profile == "dnd3r" and spec.get("advantage", "normal") != "normal")
+        or (profile == "coc6" and spec.get("bonus"))
+        for _, _, spec in checks
+    ):
+        return dict(status="manual", reason="叠加修正与本版规则不符，请主持裁定", rolls=list(ids))
     if any(abs(spec.get("modifier", 0)) > 1000000 for _, _, spec in checks):
         return dict(status="manual", reason="检定修正超出范围", rolls=list(ids))
     results = work.setdefault("results", {})
@@ -618,6 +659,8 @@ def advance(
     ]
     if None in outcomes:
         return waiting()
+    if any(outcome.get("threat") for outcome in outcomes):
+        return dict(status="manual", reason="已命中，请主持沿用原骰确认重击、倍率和伤害", rolls=list(ids))
     saved = set()
     if action["check"] == "save":
         saved = {card["id"] for card, roll in zip(targets, outcomes) if roll["success"]}
@@ -641,6 +684,11 @@ def advance(
             return waiting()
         amount = max(0, roll["total"])
 
+    if profile == "dnd3r" and kind == "damage" and any(
+        target["core"][game._hp_keys(target)[0]] < (amount // 2 if target["id"] in saved else amount)
+        for target in affected
+    ):
+        return dict(status="manual", reason="伤害会使生命值低于零，请主持沿用原骰处理负生命值", rolls=list(ids))
     if "resource" in action:
         adjust(room, seat, source, action["resource"], -action["cost"], emit)
     work["done"] = True

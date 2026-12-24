@@ -8,6 +8,7 @@ import { createLibraryEntry } from "/library.js";
  */
 
 import { api } from "./api.js";
+import { ruleProfileEditor } from "./rule-profile.js";
 import { agentAddress, legacyAiSeatNote } from "/agents.js";
 import {
   createMediaClient,
@@ -1056,7 +1057,11 @@ export function createStudioPanel({
     clear(settingsHost);
     if (!(isKp || isOwner) || view.siteArchived) return;
 
-    const markDirty = () => { settingsDirty = true; };
+    let editCount = 0;
+    const markDirty = () => {
+      settingsDirty = true;
+      editCount++;
+    };
 
     const rulesetSel = el(
       "select",
@@ -1064,6 +1069,10 @@ export function createStudioPanel({
       RULESET_LIST.map((r) => el("option", { value: r.id, selected: r.id === rs }, r.label))
     );
     const ruleInput = el("input", { type: "text", value: s.rule || "", disabled: !isKp, maxlength: "48", onInput: markDirty });
+    const editor = isKp && view.kind !== "lounge"
+      ? ruleProfileEditor({ family: rs, settings: s, label: ruleInput, dirty: markDirty })
+      : null;
+    rulesetSel.addEventListener("change", () => editor?.setFamily(rulesetSel.value));
     const listenSel = el(
       "select",
       { disabled: !isKp, onChange: markDirty },
@@ -1108,8 +1117,17 @@ export function createStudioPanel({
       onClick: () => runGuarded(saveBtn, async () => {
         const payload = { frozen: frozenCheck.checked };
         if (isKp) {
-          payload.ruleset = rulesetSel.value;
-          if (ruleInput.value.trim()) payload.rule = ruleInput.value.trim();
+          try {
+            if (editor) {
+              await editor.ready;
+              Object.assign(payload, editor.payload());
+            }
+          } catch (err) {
+            toast(err.message, "error");
+            return;
+          }
+          if (rulesetSel.value !== rs) payload.ruleset = rulesetSel.value;
+          if (ruleInput.value.trim() && ruleInput.value.trim() !== s.rule) payload.rule = ruleInput.value.trim();
           payload.listen = listenSel.value;
           payload.teamHP = teamHpSel.value;
           payload.cardApproval = cardAppCheck.checked;
@@ -1121,10 +1139,15 @@ export function createStudioPanel({
           }
         }
         try {
+          const submitted = editCount;
           await act("room.settings", payload);
-          settingsDirty = false;
-          if (settingsRemoteNotice) settingsRemoteNotice.hidden = true;
-          toast("房间设置已保存", "ok");
+          if (editCount === submitted) {
+            settingsDirty = false;
+            if (settingsRemoteNotice) settingsRemoteNotice.hidden = true;
+            toast("房间设置已保存", "ok");
+          } else {
+            toast("已保存上一次提交，后续修改仍在编辑中。", "ok");
+          }
         } catch (err) {
           toast(err.message || "保存设置失败", "error");
         }
@@ -1138,6 +1161,7 @@ export function createStudioPanel({
         el("h3", { class: "tool-card-title" }, "⚙ 房间规则与团务设置"),
         settingsRemoteNotice,
         isKp ? el("label", { class: "field" }, el("span", { class: "field-label" }, "规则体系"), rulesetSel) : null,
+        editor?.node,
         isKp ? el("label", { class: "field" }, el("span", { class: "field-label" }, "规则名称标注"), ruleInput) : null,
         (isKp && rs !== "coc")
           ? el("label", { class: "field" }, el("span", { class: "field-label" }, "D&D 默认难度 DC (1-40)"), dndDcInput)

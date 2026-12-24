@@ -12,6 +12,7 @@ import battle_rules
 import encounter_runtime as runtime
 import encounter_reviews as reviews
 import game
+import rule_profiles
 import scenes
 import scheduler
 import tactical
@@ -22,7 +23,7 @@ MAX_PLANS = 12
 MAX_DRAFT_BYTES = 128 * 1024
 MAX_ROSTER = 32
 MAP_FIELDS = tactical.MAP_FIELDS - {"tokens", "activate", "visibility"}
-DRAFT_FIELDS = {"version", "request", "name", "map", "scene", "units", "notes"}
+DRAFT_FIELDS = {"version", "request", "name", "map", "scene", "units", "notes", "ruleRevision"}
 UNIT_FIELDS = {
     "card", "name", "core", "supplement", "at", "size", "side", "art",
     "hidden", "score", "actions", "initiativeRoll", "sight", "stride",
@@ -221,6 +222,19 @@ def _layout(room, data):
     )
 
 
+def matches_profile(room, record):
+    """Pre-version templates were authored against the original family defaults."""
+    from room import room_ruleset
+
+    family = room_ruleset(room)
+    legacy = rule_profiles.DEFAULT[family]
+    return (
+        family in ("dnd", "coc")
+        and family == record.get("_ruleset", family)
+        and record.get("_ruleProfile", legacy) == rule_profiles.profile_id(room)
+    )
+
+
 def _mark_request(room, seat, payload, plans, con):
     import helpers
     import room as rooms
@@ -264,6 +278,8 @@ def _mark_request(room, seat, payload, plans, con):
         id=uid(),
         host=host,
         owner=seat["id"],
+        _ruleset=rooms.room_ruleset(room),
+        _ruleProfile=rule_profiles.profile_id(room),
         cards=cards,
         brief=_text(payload.get("brief", ""), 2000, optional=True),
     )
@@ -324,6 +340,7 @@ def _unit(room, raw, ruleset, stamps):
         row["sight"] = scenes._number(raw["sight"])
     if "stride" in raw:
         row["stride"] = raw["stride"]  # validated by tactical.place
+    profile = rule_profiles.profile_id(room)
     actions = raw.get("actions", [])
     if "card" in raw:
         cid = _id(raw, "card")
@@ -376,11 +393,18 @@ def _unit(room, raw, ruleset, stamps):
         if ruleset != "dnd" or row["score"] is not None:
             raise ValueError("仅待投的 D&D 先攻可设置优势和额外调整")
         row["initiativeRoll"] = battle_rules.initiative_spec(raw["initiativeRoll"])
+        if profile == "dnd3r" and row["initiativeRoll"]["advantage"] != "normal":
+            raise ValueError("3R 先攻不使用优劣势，请填写总修正或已确认的先攻值")
     if row.get("initiative") and ruleset == "dnd":
         battle_rules.initiative_request(
             dict(name=row["name"], core=core), row, validate=True
         )
-    row["actions"] = battle_rules.normalize_actions(actions, ruleset)
+    row["actions"] = battle_rules.normalize_actions(actions, ruleset, profile=profile)
+    if "actions" not in raw and profile not in ("dnd5e", "coc7"):
+        # Archived JSON predates editions. A GM can explicitly model reusable
+        # actions in this draft, but an unversioned import cannot authorize rolls.
+        for action in row["actions"]:
+            action["manual"] = True
     row.update(
         at=tactical.label(tactical.parse(raw.get("at"))),
         size=raw.get("size", 1),
@@ -475,6 +499,8 @@ def _prepare(room, seat, data, plans, ruleset, job):
         DRAFT_FIELDS,
         "战斗模板",
     )
+    if "ruleRevision" in data and data["ruleRevision"] != rule_profiles.revision(room):
+        raise rule_profiles.RuleError("本桌规则已变化，请重新核对战斗草案")
     raw = data.get("units")
     if (
         type(data.get("version")) is not int
@@ -509,6 +535,8 @@ def _prepare(room, seat, data, plans, ruleset, job):
                 request["host"] == "helper" and request["owner"] == seat["id"],
                 "这不是本人的辅助 AI 请求",
             )
+        if not matches_profile(room, request):
+            raise ValueError("建模请求的规则版本已变化，请重新申请")
         _check_cards(room, request["_cards"])
         if request.get("scene") and request["scene"] != data.get("scene"):
             raise ValueError("请使用申请指定的地形")
@@ -540,6 +568,7 @@ def _prepare(room, seat, data, plans, ruleset, job):
         units=units,
         _cards=stamps,
         _ruleset=ruleset,
+        _ruleProfile=rule_profiles.profile_id(room),
         _job=job,
         _by=seat["id"],
         _requested=bool(request),
@@ -567,7 +596,7 @@ def _deploy(room, seat, draft, plans, ruleset, emit):
         raise ValueError("请先结束当前战斗和先攻收集")
     if plans.get("active", {}).get("pending"):
         raise ValueError("请先处理上一场尚未裁定的动作")
-    if draft["_ruleset"] != ruleset:
+    if not matches_profile(room, draft):
         raise ValueError("战役规则已变更，请重新制作")
     if any(r["score"] is None and not r.get("initiative") for r in draft["units"]):
         raise ValueError("有单位缺少先攻或敏捷依据，请编辑草案补充")
@@ -817,7 +846,9 @@ def project(room, seat, maps):
                 req["reviewPart"] = stored["_revision"]["part"]
         for group in ("drafts", "templates"):
             result[group] = [
-                _public(row)
+                dict(_public(row), ruleProfile=row.get(
+                    "_ruleProfile", rule_profiles.DEFAULT[row["_ruleset"]]
+                ))
                 for row in plans.get(group, {}).values()
                 if group != "drafts" or not reviews.revising(plans, row["id"])
                 if seat.get("kind") == "human"
@@ -856,6 +887,12 @@ def project(room, seat, maps):
         actors=[],
     )
     runtime.battlefield_view(active, out, board)
+    if not matches_profile(room, template):
+        out["blocked"] = "模板与当前规则版本不符，请主持重新制作或切回原版。"
+        if gm:
+            out["pending"] = [_public(item) for item in active["pending"]]
+        result["active"] = out
+        return result
     for token in scene["tokens"]:
         tid = token["id"]
         if tid not in visible:
@@ -1031,8 +1068,10 @@ def apply(con, room, seat, op, data, emit, *, job=None):
     import room as rooms
 
     ruleset = rooms.room_ruleset(room)
-    if ruleset not in ("dnd", "coc") and op != "game.encounter_abort":
-        raise ValueError("当前战斗模板支持 D&D 和 CoC")
+    if ruleset not in ("dnd", "coc") and op not in (
+        "game.encounter_abort", "game.encounter_cancel", "game.encounter_rule"
+    ):
+        raise ValueError("当前规则不支持自动战斗模板，请交主持裁定")
     if op not in OPS or not isinstance(data, dict):
         raise ValueError("战斗模板操作无效")
     if op == "game.encounter_request":
@@ -1064,7 +1103,7 @@ def apply(con, room, seat, op, data, emit, *, job=None):
     if op == "game.encounter_act":
         if (
             plans.get("active")
-            and plans["templates"][plans["active"]["id"]]["_ruleset"] != ruleset
+            and not matches_profile(room, plans["templates"][plans["active"]["id"]])
         ):
             raise ValueError("战役规则已改变，请重新确认战斗模板")
         return _act(room, seat, data, plans, emit)
@@ -1112,7 +1151,7 @@ def apply(con, room, seat, op, data, emit, *, job=None):
             raise ValueError("请核对当前战场和裁定结果")
         request = scenes._item(active["pending"], _id(data, "request"))
         if data["decision"] == "save":
-            if ruleset != "dnd" or plans["templates"][active["id"]]["_ruleset"] != ruleset:
+            if ruleset != "dnd" or not matches_profile(room, plans["templates"][active["id"]]):
                 raise ValueError("当前模板不使用 D&D 豁免")
             return runtime.adjudicate_save(room, seat, active, request, data, emit)
         if (

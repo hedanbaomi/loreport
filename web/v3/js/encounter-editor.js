@@ -23,6 +23,8 @@ function parseStats(raw) {
 
 function participant(view, initial, remove) {
   const card = view.game.cards.find(c => c.id === initial.card);
+  const profile = view.ruleGuide?.profile;
+  const third = profile === "dnd3r";
   const name = input(initial.name || "", "怪物或 NPC 名称");
   const at = input(initial.at, "如 B2", { maxlength: 4 });
   const score = input(initial.score ?? "", "留空按卡处理", { type: "number" });
@@ -30,8 +32,9 @@ function participant(view, initial, remove) {
     initial.initiativeRoll?.advantage || "normal");
   const adjustment = input(initial.initiativeRoll?.adjustment || "", "如 1d8", { maxlength: 120 });
   const roll = el("div", { class: "enc-list" },
-    group(field("先攻优劣势", advantage), field("先攻额外修正", adjustment)),
-    hint("系统按卡上先攻加值投 d20，只填额外项。请确认优势或法术已生效。"));
+    group(!third && field("先攻优劣势", advantage), field("先攻额外修正", adjustment)),
+    hint(third ? "3R 使用先攻总加值，不使用优劣势。额外修正只加一次。"
+      : "系统按卡上先攻加值投 d20，只填额外项。请确认优势或法术已生效。"));
   const size = input(initial.size ?? 1, "", { type: "number", min: 1, max: 4 });
   const sight = input(initial.sight ?? "", "0 至 1000", { type: "number", min: 0, max: 1000, step: "any" });
   const stride = input(initial.stride ?? "", "不限", { type: "number", min: 1, max: 100 });
@@ -45,10 +48,16 @@ function participant(view, initial, remove) {
   let actions = initial.actions;
   let note;
   if (!actions) {
-    try { actions = decodeActions(card?.archive); }
+    try {
+      actions = decodeActions(card?.archive);
+      if (actions.length && view.ruleGuide?.configured) {
+        actions = actions.map(action => ({ ...action, manual: true }));
+        note = hint("卡上旧动作没有版次，已勾选「总是交 KP」。核对本版规则后可逐项取消。");
+      }
+    }
     catch (e) { note = hint(e.message + "。原卡将保留，此处请另行补充动作。"); }
   }
-  const editor = createActionEditor({ actions, core: () => {
+  const editor = createActionEditor({ actions, profile, core: () => {
     try { return { ...card?.core, ...parseStats(stats.value) }; } catch { return card?.core || {}; }
   }, ruleset: normalizeRuleset(view) });
   const label = el("summary");
@@ -72,7 +81,7 @@ function participant(view, initial, remove) {
     if ((score.value && !Number.isInteger(Number(score.value))) || !at.value.trim()) throw Error("请填写有效位置，先攻填整数或留空。");
     if (!initial.card && !name.value.trim()) throw Error("请填写怪物名称。");
     const initiativeRoll = {};
-    if (advantage.value !== "normal" || initial.initiativeRoll?.advantage) initiativeRoll.advantage = advantage.value;
+    if (!third && (advantage.value !== "normal" || initial.initiativeRoll?.advantage)) initiativeRoll.advantage = advantage.value;
     if (adjustment.value.trim()) initiativeRoll.adjustment = adjustment.value.trim();
     return {
       ...(!roll.hidden && Object.keys(initiativeRoll).length ? { initiativeRoll } : {}),
@@ -152,6 +161,7 @@ export function editEncounter(view, act, source) {
     mapSelect.disabled = true;
     try {
       const data = { version: 1, name: name.value.trim(), notes: notes.value.trim(),
+        ...(view.ruleGuide?.revision ? { ruleRevision: view.ruleGuide.revision } : {}),
         ...(scene ? { scene: scene.id } : { map }),
         units: [...units.values()].map(u => {
           try { return u.read(); }

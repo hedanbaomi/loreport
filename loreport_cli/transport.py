@@ -579,6 +579,8 @@ def _cookie(headers, secure):
 
 
 def _http_error(status, path):
+    if path == "/api/rules" and status in (401, 404):
+        return CLIError(f"本站未提供公开规则目录（HTTP {status}），请向主持确认桌规")
     reasons = {
         400: "请求参数或当前状态不符合要求", 401: "请重新登录", 403: "服务器拒绝该操作",
         404: "未找到所请求的资源", 409: "服务器状态已变化", 429: "请求过于频繁，请稍后重试",
@@ -753,7 +755,7 @@ class Client:
         if not isinstance(path, str):
             raise CLIError("不支持该人类接口路径", 2)
         if method == "GET":
-            allowed = path in {"/api/me", "/api/agents"} or GET_ROUTE.fullmatch(path)
+            allowed = path in {"/api/me", "/api/agents", "/api/rules"} or GET_ROUTE.fullmatch(path)
         else:
             allowed = path in POST_PATHS or POST_ROUTE.fullmatch(path)
         if not allowed:
@@ -777,7 +779,7 @@ class Client:
                     body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError):
             raise CLIError("HTTP 请求参数无效", 2) from None
-        token = None if path in AUTH_PATHS or path == "/api/password-reset" else self._session()
+        token = None if path in AUTH_PATHS or path in ("/api/password-reset", "/api/rules") else self._session()
         headers = {"Accept": "*/*" if binary else "application/json", "Connection": "close"}
         if method == "POST":
             headers.update({

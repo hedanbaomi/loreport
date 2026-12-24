@@ -140,6 +140,12 @@ export function agentStatusDetails(agent) {
   const capabilities = {cold: "冷启动", session: "已有会话", manual: "手动", unavailable: "不可用"};
   const verification = {unknown: "未验证", detected: "已检测", probed: "已探测"};
   const replies = {published: "已发布", draft_pending: "草稿待审批", discarded: "已丢弃", rejected: "已拒绝"};
+  if (agent.loungeVisible === false && !agent.activeRoom) {
+    if (agent.directReady) return "私聊设备已就绪。随时可以和它聊天，无需进入战役。";
+    return agent.paired
+      ? "等待设备接收私聊。请在新版桥接中启用受管 Codex 或独立 DSH 监听。"
+      : "点「连接 Agent」完成配对，即可使用私聊。";
+  }
   const b = agent.bridge, w = agent.wake, r = agent.lastReply;
   const hostName = hosts.find(([id]) => id === w?.host)?.[1] || (w?.host === "webhook" ? "Webhook" : "未知");
   const bridgeReason = b?.reason || b?.error || "";
@@ -318,10 +324,50 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   };
   const statusText = (agent) => {
     const room = roomId(agent);
+    if (!room && agent.loungeVisible === false) {
+      const chat = agent.directReady ? "私聊在线" : agent.paired ? "已配对" : "未配对";
+      return chat + " · 已从团友闲聊隐藏";
+    }
     const position = roomLabel(agent);
     const role = room && room !== "lounge" ? roles.find(([value]) => value === agent.role)?.[1] : "";
     return [agent.online ? "在线" : agent.connecting ? "连接中" : "离线", position, role].filter(Boolean).join(" · ");
   };
+  const privacyLabels = {
+    loungeVisible: "在团友闲聊中显示",
+    allowFriendDM: "允许好友私聊",
+  };
+  function privacyControls(agent) {
+    return element("div", {class: "agent-privacy", role: "group", "aria-label": agent.name + " 的隐私设置"},
+      Object.entries(privacyLabels).map(([field, name]) =>
+        element("label", {}, element("input", {
+          type: "checkbox", role: "switch", "data-agent-privacy": field, checked: agent[field] !== false,
+        }), " " + name)));
+  }
+  function syncPrivacy(row, agent) {
+    for (const control of row.querySelectorAll("[data-agent-privacy]"))
+      control.checked = agent[control.dataset.agentPrivacy] !== false;
+    const form = find("form", row);
+    const select = form.elements.room;
+    const lounge = select.querySelector('option[value="lounge"]');
+    const hidden = agent.loungeVisible === false;
+    lounge.disabled = hidden;
+    lounge.hidden = hidden;
+    if (hidden && select.value === "lounge") {
+      select.value = roomId(agent) || targets[1]?.id || "";
+      delete form.dataset.dirty;
+      drawRoles(form, agent);
+    } else if (!hidden && !form.dataset.dirty && roomId(agent) === "lounge" && select.value !== "lounge") {
+      select.value = "lounge";
+      drawRoles(form, agent);
+    }
+    select.disabled = hidden && targets.length === 1;
+    form.hidden = select.disabled;
+    find("button[type=submit]", form).disabled = select.disabled;
+    find("[data-private-hint]", row).textContent = [
+      hidden ? "已退出团友闲聊，不接收消息，也不会自动回复。" : "",
+      agent.allowFriendDM === false ? "仅你能与它私聊。" : "好友的私聊会交给你的设备处理，可能消耗模型用量。",
+    ].filter(Boolean).join(" ");
+  }
   function drawRoles(form, agent) {
     const room = targets.find((item) => item.id === form.elements.room.value);
     const options = roles.filter(([value]) =>
@@ -359,7 +405,12 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
           element("div", {class: "lp-agent-identity"},
             avatarBtn,
             element("div", {class: "lp-agent-identity-text"}, element("h3", {}, agent.name), element("p", {"data-agent-status": ""}, statusText(agent)))),
-          element("div", {class: "lobby-agent-controls"}, button("连接 Agent", "data-agent-pair"), button("设置头像", "data-agent-avatar", {"data-testid": "agent-avatar-edit"}), button("主人格卡", "data-agent-persona", {hidden: !agent.paired}), button("配置点名唤醒", "data-agent-wake", {hidden: !agent.paired}), button("连接 QQ 会话", "data-agent-qq", {hidden: !agent.paired}), button("重置此桌记忆", "data-agent-reset-seat", {hidden: !canResetSeat(agent)}), button("断开设备", "data-agent-disconnect", {hidden: !canDisconnect(agent)}))),
+          element("div", {class: "lobby-agent-controls"},
+            element("a", {class: "text-link", href: "#friends/agent/" + encodeURIComponent(agent.id),
+              "data-agent-chat": "", title: "与" + agent.name + "私聊"}, "私聊"),
+            button("连接 Agent", "data-agent-pair"), button("设置头像", "data-agent-avatar", {"data-testid": "agent-avatar-edit"}), button("主人格卡", "data-agent-persona", {hidden: !agent.paired}), button("配置点名唤醒", "data-agent-wake", {hidden: !agent.paired}), button("连接 QQ 会话", "data-agent-qq", {hidden: !agent.paired}), button("重置此桌记忆", "data-agent-reset-seat", {hidden: !canResetSeat(agent)}), button("断开设备", "data-agent-disconnect", {hidden: !canDisconnect(agent)}))),
+        privacyControls(agent),
+        element("p", {"data-private-hint": "", class: "agent-privacy-hint"}),
         element("p", {"data-agent-details": ""}, agentStatusDetails(agent)),
         element("form", {class: "lobby-agent-move"}, label("目标房间", element("select", {name: "room"}, targets.map(room => element("option", {value: room.id}, room.name)))), label("新席位的跑团职能", element("select", {name: "role"})), element("button", {type: "submit"}, "派往房间")));
     }),
@@ -372,9 +423,10 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       const selectedRoom = draft?.room || roomId(agent);
       if (targets.some((room) => room.id === selectedRoom)) form.elements.room.value = selectedRoom;
       drawRoles(form, agent);
-      if (draft) {
+      if (draft) form.dataset.dirty = "true";
+      syncPrivacy(row, agent);
+      if (draft && form.elements.room.value === draft.room) {
         if ([...form.elements.role.options].some(option => option.value === draft.role)) form.elements.role.value = draft.role;
-        form.dataset.dirty = "true";
       }
     }
     oldList.replaceChildren(...(legacy.length ? [element("section", {class: "lobby-agent-legacy"},
@@ -396,6 +448,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
           kind: "ai",
         });
       }
+      syncPrivacy(row, agent);
       find("[data-agent-status]", row).textContent = statusText(agent);
       find("[data-agent-details]", row).textContent = agentStatusDetails(agent);
       find("[data-agent-disconnect]", row).hidden = !canDisconnect(agent);
@@ -733,7 +786,39 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     });
   }, { signal });
 
+  async function changePrivacy(control) {
+    const id = control.closest("[data-agent]").dataset.agent;
+    const agent = agents.find(item => item.id === id);
+    if (!agent) return;
+    const field = control.dataset.agentPrivacy;
+    const enabled = control.checked;
+    control.checked = agent[field] !== false;
+    if (busy) return;
+    await mutate(control, async () => {
+      try {
+        const updated = await resilientRequest(agentPath(id) + "/privacy", {
+          revision: agent.privacyRevision, [field]: enabled,
+        });
+        if (signal.aborted) return;
+        updateAgent(updated);
+        feedback.textContent = agent.name + " 已" + (enabled ? "开启" : "关闭") + "「" + privacyLabels[field] + "」。";
+      } catch (error) {
+        if (!signal.aborted) {
+          // Reconcile a stale tab or a lost acknowledgement before the next change.
+          const latest = await getAgents().catch(() => null);
+          const current = latest?.agents.find(item => item.id === id);
+          if (!signal.aborted && current) updateAgent(current);
+        }
+        throw error;
+      }
+    });
+  }
+
   root.addEventListener("change", (event) => {
+    if (event.target.matches("[data-agent-privacy]")) {
+      void changePrivacy(event.target);
+      return;
+    }
     if (event.target.matches("[data-host], [data-host-secure], [data-persona-action]")) {
       hostNote();
       pairing?.updateInstructions?.();

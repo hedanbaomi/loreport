@@ -12,6 +12,7 @@
 | `runtime_bus.py` | 按房间/席位/凭证/账号索引的异步通知总线与登录限流，负责长轮询唤醒 |
 | `room_runtime.py` | 进程内易失状态层（控制终端记录、私密控制回执、在线心跳 `PRESENCE_TTL = 45s`），按 TTL 过期且不落盘 |
 | `loreport_cli/` | 人类 Cookie 会话的标准库客户端。入口 `python -m loreport_cli`，房内写入与确认统一走 `Context.action`，读取本席投影生成记录和战报。 |
+| `rule_profiles.py`、`bridge/rule_guide.py`、`loreport_cli/rules.py` | 服务端生成版本目录并判定。桥接仅按任务和权限裁剪，真人及辅助 CLI 从当前指南组包。网页 `rule-profile.js` 定义桌规，`rule-dice.js` 供掷骰面板和战棋共用。[协议与边界](docs/rule-profiles.md) |
 | `room.py` | 房间命令分发、规则类型规范化（`ruleset`: `coc`/`dnd`/`custom`）、频道与副 KP 分权校验、按席位实时事件投影与双视图战报导出 |
 | `game.py` | 权威骰点/检定（通用 / CoC / D&D）、先攻队列、战斗轮调度、双层角色卡、审核申请与变动台账 |
 | `scenes.py` | 战术网格地图（Pillow 迷雾像素裁剪与 AI 局部裁图）与无限画布线索白板 |
@@ -20,6 +21,9 @@
 | `site_guides.py`、`bridge/site_guide.py` | 站点以现有校验定义和内置素材生成主持参考，桥接校验结构并按任务固定内容。只用于组装说明，不能授予权限、改变重试策略或提供可执行内容。见[接口](docs/frontend-api.md#site-guides)。 |
 | `bridge/encounter_guide.py`、`loreport_cli/encounter.py` | 主持与辅助 AI 只接收授权投影。私人建模请求只允许查询及一次草案提交，不得附加公开回复或自动确认。 |
 | `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
+| `social.py`、`web/v3/social.js` | 站点好友、申请、收件箱和私聊。与房间频道、可见事件、战役导出分开。双向好友关系、陌生人额度和幂等回执必须在同一写事务中核对。 |
+| `bridge/social.py` | 配对设备空闲时处理单独私聊。按联系人隔离，不能沿用战役线程、工具、主卡或长期记忆。撤权时同时取消领取权和回帖权。 |
+| `notices.py`、`web/v3/notices.js` | 本站公告与固定项目源。官方资格只在当前进程验证，不能根据请求 Host、账户自报或复制的数据库授予。网络请求不得持有 SQLite 事务。 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
 | `campaign_library.py`、`library_ingest.py`、`web/library.js` | 战役资料库。以房间 ID 和文件 ID 联合查找。ZIP 在内存中校验，虚拟路径不得用于主机文件读写。AI 查阅还要核验租约、任务和资料版本。 |
 | `helpers.py`、`loreport_cli/helper.py`、`web/helpers.js` | 辅助 Agent 的单房间授权、无 Cookie 下载客户端和授权管理面板。读取不得超出本人和所选席位的共同可见范围。代操作按白名单走真人席位，禁止代演和凭证混用。 |
@@ -67,6 +71,7 @@
    - 角色卡、场景和模组按冷数据分表存储，热路径（聊天、轮询、调度）不得回退为每次全量反序列化冷数据。
    - 新增房间字段或表结构变更必须兼容旧版 SQLite 自动单事务迁移，不破坏 `tests/test_storage_upgrade.py` 与 `tests/test_previous_release.py`。
 
+   - 规则变更保留三种 `ruleset` 家族。`settings.ruleProfile` 决定具体版本，按 `ruleGuide.revision` 绑定检定与新建模板。未定义的自定义机制请主持确认。版本化检定先校验，再调用原有骰源和回执。旧客户端不得按旧默认值代投新版检定。修改桌规格式时同步 `docs/custom-rules.schema.json`、示例、桥接投影与两种 CLI。
 3. **前端增量渲染、规则裁剪与状态保活**
    - 房间消息流、席位、模组、草稿、音频与游戏面板必须按稳定 ID 增量更新 DOM，禁止在轮询时整块覆写 `innerHTML`。
    - 所有不可信用户/AI 文本必须使用 `textContent` 等安全节点 API 渲染（`web/v3/` 零 `innerHTML`/`outerHTML`/`insertAdjacentHTML`），防止 XSS。
@@ -86,7 +91,7 @@
    - 已在线的大厅 AI 主动换房后，只在进程内暂存首条人类显式点名的引用，期限 45 秒。连续换房只继承剩余时间，租约生效后重新核对事件、代次和频道权限。普通离线席位不补发历史消息，团友闲聊保持自由发言。
 
 5. **前端入口与兼容**
-   - 所有用户从 `/` 打开 `web/v3/index.html`，支持 `#room/{rid}`、`#agents`、`#cards` 和访客 `#try`。无版本切换或偏好。后台 `/admin` 与管理脚本、样式均需单独鉴权。
+   - 所有用户从 `/` 打开 `web/v3/index.html`，支持 `#room/{rid}`、`#agents`、`#cards`、`#friends` 和访客 `#try`。无版本切换或偏好。后台 `/admin` 与管理脚本、样式均需单独鉴权。
    - `server.py` 将旧页面地址重定向到根路径，移除 `ui` 参数，保留其他参数和房间定位。内部静态资源沿用 `/v3/` 前缀。`_resolve_ui_asset` 限定目录、扩展名和 MIME，禁止路径穿越和隐藏文件。脚本、样式和字体均同源。
    - 入口改动须验证旧书签、静态资源白名单、普通账号无法访问后台，以及桌面和手机布局。接口见 `docs/frontend-api.md`。
 
@@ -135,6 +140,8 @@
 | 启动独立开发实例 | `py -3.11 server.py --port 18766 --db data/handoff-dev.sqlite3`（默认端口 `18765`） |
 | 人类 CLI 真实 HTTP 集成验收 | `py -3.11 -B -m unittest discover -s tests -p test_cli.py -v` |
 | Docker 构建清单 | 新增 `COPY` 来源时同步更新 `.dockerignore` 的显式清单，运行 `py -3.11 -B -m unittest discover -s tests -p test_docker_context.py -v`，发布前再用 Git 归档实际构建。 |
+| 好友、私聊、闲聊隐藏及公告 | `py -3.11 -B -m unittest discover -s tests -k test_social. -k test_social_bridge. -k test_lounge_visibility. -k test_notices.`。Chrome 用 `py -3.11 -B tests/social_browser.py` 和 `py -3.11 -B tests/notices_browser.py`。使用临时库和模拟推理，项目公告源走隔离的本地站点。 |
+| 规则版本、桥接和客户端 | `py -3.11 -B -m unittest discover -s tests -k test_rule_profiles. -k test_rule_cli. -k test_rule_bundle_cli. -k test_rule_guide_bridge. -k test_edition_encounters. -k test_helper_encounter_cli.`。在临时站点运行 `tests/rule_profile_browser.py`、`tests/rule_dice_browser.py`、`tests/rule_dice_live_browser.py`、`tests/rules_tactical_browser.py` 和 `tests/rule_drafts_browser.py`。后面三项可传 `--screenshots 目录`。 |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 个人卡库、战役带入和编辑器 | `py -3.11 -B -m unittest discover -s tests -p test_character_library.py -v`、`py -3.11 -B tests/personal_cards_browser.py`、`py -3.11 -B tests/vault_editor_browser.py` |
 | 删除账号与房主交接 | `py -3.11 -B -m unittest discover -s tests -p test_account_deletion.py -v` 和 `py -3.11 -B tests/admin_browser_acceptance.py`，仅用临时站点 |

@@ -84,6 +84,7 @@ function preview(view, act, draft, editing) {
   const noScore = units.some(u => u.score == null && !u.initiative);
   const { starting, templateStorage } = view.game.encounters;
   const capacityNote = storageNote(templateStorage);
+  const mismatch = draft.ruleProfile && view.ruleGuide && draft.ruleProfile !== view.ruleGuide.profile;
   const blocked = starting || view.game.mode !== "free" || view.game.collecting || view.game.encounters.active?.pending?.length;
   let board;
   const modal = openModal({
@@ -117,7 +118,8 @@ function preview(view, act, draft, editing) {
         body.append(item);
       }
       if (capacityNote) body.prepend(el("div", { class: "banner-alert warn" }, capacityNote));
-      if (starting) body.prepend(hint(waitingText));
+      if (mismatch) body.prepend(hint("这份草案属于其他规则版本。请切回原版或按本桌规则新建。"));
+      else if (starting) body.prepend(hint(waitingText));
       else if (blocked) body.prepend(hint("请先完成待裁定动作、结束战斗和先攻收集，再确认草案。"));
       if (noScore) body.prepend(el("div", { class: "banner-alert warn" },
         "有单位缺少先攻或敏捷依据。请在「编辑副本」中补上先攻值。"));
@@ -128,9 +130,10 @@ function preview(view, act, draft, editing) {
       }, "discard");
       const confirm = btn("确认并布阵", () => send(confirm, act, "confirm", { id, revision },
         "已布阵，进入战斗轮后即可开始行动", close), "confirm", "btn-primary btn-sm");
-      confirm.disabled = Boolean(blocked || noScore || (capacityNote && !templateStorage.automatic));
+      confirm.disabled = Boolean(mismatch || blocked || noScore || (capacityNote && !templateStorage.automatic));
       const edit = btn("编辑副本", () => editing(draft), "edit");
-      discard.disabled = edit.disabled = starting?.id === id;
+      discard.disabled = starting?.id === id;
+      edit.disabled = !!mismatch || discard.disabled;
       footer.append(discard, edit, confirm);
     },
   });
@@ -181,14 +184,19 @@ function savedTemplates(data, manager, edit, act, open) {
 export function createEncounterPanel(act) {
   const root = el("div", { class: "tool-card enc-panel", hidden: true, "data-testid": "encounter-panel" });
   let view, digest, modal, scope;
-  const edit = source => { modal = editEncounter(view, act, source); };
+  const edit = source => {
+    if (source?.ruleProfile && view.ruleGuide && source.ruleProfile !== view.ruleGuide.profile) {
+      return toast("模板属于其他规则版本，请切回原版或按本桌规则新建。", "warn");
+    }
+    modal = editEncounter(view, act, source);
+  };
   function update(next) {
     view = next;
     const data = view?.game?.encounters;
     const manager = data && canManage(view);
     const ownerCleanup = !!data?.templateStorage?.inactive?.length;
     const player = !manager && (data?.playerReview || ownerCleanup) && isRoomWritable(view) && normalizeRuleset(view) !== "custom";
-    const nextScope = JSON.stringify([view?.id, view?.me?.id, manager, player, data?.canRequest]);
+    const nextScope = JSON.stringify([view?.id, view?.me?.id, view?.ruleGuide?.revision, manager, player, data?.canRequest]);
     if (scope !== nextScope || (modal?.valid && !modal.valid(view))) {
       if (modal?.card.isConnected) modal.close();
       modal = null;

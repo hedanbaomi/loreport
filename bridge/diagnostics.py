@@ -228,6 +228,9 @@ _RULES = {
         "范围豁免的 targets 填 1 至 32 个不同的 NPC 棋子 ID，不用卡号或名字。",
         "请逐一列出受影响的 NPC 棋子 ID，不要重复",
     ),
+    "rule_mismatch": (
+        "规则版本或检定参数不匹配。核对本团最新 ruleGuide 和原回执，停止本轮操作，不要改用其他版本或重复掷骰。",
+    ),
     "wrong_ruleset": (
         "检定与本团规则不符。确认 D&D 或 CoC，勿在 CoC 中套用 D&D 豁免。",
         "当前模板不使用 D&D 豁免",
@@ -549,6 +552,8 @@ def read_code(response, status):
         body = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError, OSError, http.client.HTTPException):
         return None
+    if status in (400, 409, 422) and isinstance(body, dict) and body.get("errorCode") == "rule_mismatch":
+        return "rule_mismatch"
     message = body.get("error") if isinstance(body, dict) else None
     if not isinstance(message, str):
         return None

@@ -35,6 +35,7 @@ export function actionText(a, unit) {
     a.area && "点击落点 · " + (a.area.shape === "square" ? "方形边长 " : "半径 ") + a.area.size + " 格",
     effectText(a.effect),
     rollText(a),
+    a.threat != null ? "重击威胁 " + (a.threat === 20 ? "20" : a.threat + "–20") : "",
     a.bonus ? (a.bonus > 0 ? "奖励" : "惩罚") + Math.abs(a.bonus) + " 骰" : "",
     a.formula, a.range === 0 ? "仅自己" : a.range == null ? (a.kind === "special" ? "" : "距离待定") : a.range + " " + unit,
     a.resource && ("消耗 " + a.resource + " × " + (a.cost ?? "待定")),
@@ -61,7 +62,7 @@ export function rulings(active, scene, act) {
         p.notes && el("small", null, p.notes),
         p.saves?.map(save => el("small", null,
           name(save.target) + " · 豁免 " + save.total + (save.success ? " 成功" : " 失败") + "，请勿重投")),
-        p.priorRolls?.map(roll => el("small", null, "已有豁免骰 " + roll.total + "，请核对原记录")));
+        p.priorRolls?.map(roll => el("small", null, "已有骰点 " + roll.total + "，请核对原记录")));
       const decide = async decision => {
         const buttons = row.querySelectorAll("button");
         if (buttons[0].disabled) return;

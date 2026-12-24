@@ -39,7 +39,7 @@ export function createCombatPanel({ act, stage }) {
       placeholder: rs === "coc" ? "单位名（如 邪教徒 / 调查员）" : "单位名（如 哥布林弓手）",
       maxlength: "100",
     });
-    const scoreInput = el("input", { type: "number", value: String(existing?.score ?? (rs === "coc" ? 50 : 10)) });
+    const scoreInput = el("input", { type: "number", value: String(existing?.score ?? (rs === "coc" && currentView.ruleGuide?.profile !== "coc6" ? 50 : 10)) });
     const hiddenCheck = el("input", { type: "checkbox", checked: Boolean(existing?.hidden) });
     const activeCheck = el("input", { type: "checkbox", checked: existing ? existing.active !== false : true });
     const seats = currentView?.seats || [];
@@ -368,7 +368,9 @@ export function createCombatPanel({ act, stage }) {
         }, "结束本回合")
       : null;
 
-    const collectBtn = isCombatAdmin
+    const supportsCollection = !currentView.ruleGuide?.configured ||
+      currentView.ruleGuide.checks.some(check => check.params.includes("initiative"));
+    const collectBtn = isCombatAdmin && (supportsCollection || game.collecting)
       ? el("button", {
           type: "button",
           class: `btn-sm${game.collecting ? " btn-soft" : ""}`,
@@ -455,7 +457,7 @@ export function createCombatPanel({ act, stage }) {
           el("button", { type: "button", class: "btn-xs", onClick: openImportInitRollModal }, "导入骰点")
         );
       }
-      if (units.length && !waiting && !game.encounters?.active) {
+      if (units.length && !waiting && !game.encounters?.active && !currentView.ruleGuide?.configured) {
         const autoBtn = el("button", {
           type: "button",
           class: "btn-xs",
@@ -647,6 +649,7 @@ export function createCombatPanel({ act, stage }) {
       const g = view?.game || {};
       const digest = JSON.stringify({
         rs: normalizeRuleset(view),
+        rules: view.ruleGuide?.revision,
         autoRoll: g.encounters?.autoRoll,
         starting: g.encounters?.starting,
         activePlan: g.encounters?.active?.id,

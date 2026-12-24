@@ -725,3 +725,19 @@
   .tac-plane .tac-prop.is-flame::before { animation: tac-flicker 2.7s linear infinite alternate; }
   @keyframes tac-flicker { 0%, 57% { opacity:.62; } 48%,82% { opacity:1; } to { opacity:.8; } }
 }
+
+.tac-dice.tac-versioned { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.tac-panel:has(.tac-versioned) { scroll-padding-bottom: 55px; }
+.tac-versioned .field-label { color: inherit; }
+.tac-versioned .rule-dice-summary .badge { background: #1c4443; border-color: #50837f; }
+.tac-versioned input::placeholder { color: #9aafab; }
+.tac-versioned [hidden] { display: none; }
+.tac-versioned :is(.rule-dice-fields, .rule-dice-summary, .rule-dice-bands) { min-width: 0; }
+.tac-versioned .rule-dice-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 94px), 1fr));
+  gap: 6px;
+}
+.tac-versioned .rule-dice-summary { color: var(--mint); font-size: 12px; }
+.tac-versioned .rule-dice-summary :is(.field-hint, .badge),
+.tac-versioned .rule-dice-bands span { color: inherit; overflow-wrap: anywhere; }
+.tac-versioned .rule-dice-bands span { background: rgb(128 188 211 / 15%); }

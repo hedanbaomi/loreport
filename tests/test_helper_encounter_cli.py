@@ -96,6 +96,23 @@ class LocalDraft(unittest.TestCase):
             self.assertNotIn(word, text)
         return json.loads(text)
 
+    def test_private_draft_receives_only_needed_edition_even_without_table_access(self):
+        for with_table, profile, clue in [(False, "coc6", "不使用奖惩骰"), (True, "dnd3r", "强韧、反射或意志")]:
+            with self.subTest(profile=profile):
+                self.view.update(ruleset="dnd" if with_table else "coc", ruleProfile=profile, ruleRevision="f" * 16)
+                if with_table:
+                    self.view["scopes"].append("table")
+                    del self.view["ruleProfile"]
+                    self.view["ruleGuide"] = dict(profile=profile, revision="f" * 16, notes="EXCLUDED NOTES")
+                self.model.return_value = self.final
+                self.assertEqual(self.invoke()["status"], "pending")
+                prompt = json.loads(wake._prompt(self.model.call_args.args[1]))["context"]
+                self.assertEqual(self.actions[-1]["data"]["ruleRevision"], "f" * 16)
+                self.assertEqual(prompt["encounter"]["ruleProfile"], profile)
+                self.assertIn(clue, prompt["encounterGuide"])
+                self.assertNotIn('"advantage":"advantage"', prompt["encounterGuide"])
+                self.assertNotIn("EXCLUDED", str(prompt))
+
     def test_three_rounds_scoped_lookups_and_single_submission(self):
         self.model.side_effect = [
             answer(

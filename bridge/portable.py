@@ -1499,6 +1499,7 @@ class WakeHost:
                             stop_event=stop_ev,
                             on_publish=on_publish,
                         )
+                        listener.social_busy = False
                         listener.retry_previous_failures()
                         try:
                             with self._state_lock:
@@ -1513,12 +1514,15 @@ class WakeHost:
                                     self._report = snapshot
                             startup["report"] = snapshot
                             ready_ev.set()
-                            if config["agent"] == "dsh":
-                                from . import dsh
+                            from . import social
 
-                                dsh.listen(listener)
-                            else:
-                                listener.run()
+                            with social.running(self.worker, listener):
+                                if config["agent"] == "dsh":
+                                    from . import dsh
+
+                                    dsh.listen(listener)
+                                else:
+                                    listener.run()
                         finally:
                             with contextlib.suppress(OSError, client.BridgeError):
                                 wake.status_file(
@@ -1605,7 +1609,7 @@ class WakeHost:
                         or listener.inflight is not None or not listener.published):
                     raise client.BridgeError(changed)
                 prior, prior_probed = worker.wake_config, worker.probed
-                if listener.model_work_pending():
+                if listener.social_busy or listener.model_work_pending():
                     raise client.BridgeError(wake.MODEL_CHANGE_BUSY)
                 wake.check_model_change(config, expected, listener.published)
                 previous = listener.published

@@ -10,6 +10,7 @@ import tempfile
 from threading import Thread
 import unittest
 
+import rule_profiles
 from test_room import Player
 from server import make_server
 from storage import uid
@@ -69,6 +70,11 @@ class PreviousReleaseTests(unittest.TestCase):
                     player.action(
                         rid, "game.card_create", {"name": "Original investigator"}
                     )
+                    # Verify a pre-edition public roll, its old receipt, and the KP-only audience.
+                    old_roll_key = uid()
+                    old_roll_data = {"system": "generic", "expression": "2d6+3"}
+                    old_roll = player.action(rid, "game.roll", old_roll_data, old_roll_key)
+                    keeper.action(rid, "game.roll", {"expression": "1d6", "visibility": "kp_only"})
                     keeper.action(
                         rid,
                         "module.save",
@@ -120,6 +126,14 @@ class PreviousReleaseTests(unittest.TestCase):
                     # The v3 media projection is additive. Check the exact defaults
                     # as well as every field returned by the previous release.
                     for view in old_view:
+                        # The fixture creates a label-only custom table. No check, note,
+                        # role or card is inferred from its old display name.
+                        self.assertEqual(view["ruleset"], "custom")
+                        view["settings"].setdefault("ruleProfile", "custom")
+                        guide = view.setdefault("ruleGuide", rule_profiles.guide(view))
+                        self.assertEqual((guide["profile"], guide["family"]), ("custom", "custom"))
+                        self.assertEqual((guide["configured"], guide["notes"], guide["checks"]), (False, "", []))
+                        self.assertRegex(guide["revision"], "^[0-9a-f]{16}$")
                         for member in [view["me"], *view["seats"]]:
                             member.setdefault("avatar", None)
                             member.setdefault("avatarId", None)
@@ -140,6 +154,8 @@ class PreviousReleaseTests(unittest.TestCase):
                         ],
                         exports,
                     )
+                    self.assertEqual([len(v["game"]["rolls"]) for v in old_view], [2, 1])
+                    self.assertEqual(player.action(rid, "game.roll", old_roll_data, old_roll_key), old_roll)
                     self.assertEqual(
                         player.action(rid, "chat.send", payload, request), event
                     )

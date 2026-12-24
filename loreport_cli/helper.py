@@ -15,8 +15,10 @@ import uuid
 from bridge import diagnostics
 from . import transport as private
 from .errors import CLIError
+from .rules import check_data, guide_for
 
 
+CHECK_PARAMS = ("modifier", "target", "bonus", "advantage", "value", "threat")
 ROLL_FIELDS = ("expression", "system", "modifier", "target", "bonus", "advantage", "visibility")
 
 
@@ -154,7 +156,23 @@ save 需目标豁免键 attribute、dc 或 dcKey，伤害指定 onSave 为 half 
 """
 
 
-def _action(args):
+def _can_check(snapshot):
+    return "roll" in snapshot.get("actions", []) and any(
+        v.get("source", {}).get("kind") == "human" and "table" in v.get("scopes", [])
+        for v in snapshot.get("views", [])
+    )
+
+
+def _table_guide(snapshot, *, rolling=False):
+    if rolling and not _can_check(snapshot):
+        raise CLIError("规则检定需要本人来源的房间设置读取权限和掷骰授权", 2)
+    for view in snapshot.get("views", []):
+        if "table" in view.get("scopes", []):
+            return guide_for(view)
+    raise CLIError("没有获准读取的桌规，请向主持确认规则", 2)
+
+
+def _action(args, snapshot=None):
     command = args.command
     if command == "action":
         obj = json.load(sys.stdin)
@@ -170,6 +188,19 @@ def _action(args):
     elif command == "roll":
         op = "game.roll"
         data = {key: getattr(args, key) for key in ROLL_FIELDS if getattr(args, key) is not None}
+        if args.check is not None:
+            if "expression" in data or "system" in data:
+                raise CLIError("--check 不能覆盖桌规骰式和系统", 2)
+            guide = _table_guide(snapshot, rolling=True)
+            visibility = data.pop("visibility", None)
+            for key in ("threat", "value"):
+                if getattr(args, key) is not None:
+                    data[key] = getattr(args, key)
+            data = check_data(guide, args.check, args.rule_revision, data)
+            if visibility is not None:
+                data["visibility"] = visibility
+        elif any(v is not None for v in (args.value, args.threat, args.rule_revision)):
+            raise CLIError("这些参数需要指定 --check", 2)
     elif command == "end-turn":
         op, data = "game.end_turn", {}
     else:
@@ -186,7 +217,10 @@ def _action(args):
             return op, data
         if op == "game.end_turn" and not data:
             return op, data
-        if op == "game.roll" and set(data) <= set(ROLL_FIELDS):
+        allowed = set(ROLL_FIELDS)
+        if command == "roll" and args.check is not None:
+            allowed.update(("ruleCheck", "ruleRevision", "value", "threat"))
+        if op == "game.roll" and set(data) <= allowed:
             expr = data.get("expression")
             if (
                 isinstance(expr, str)
@@ -220,6 +254,7 @@ def _parser():
         "--server", required=True, help="服务器源地址"
     )
     sub.add_parser("read", help="读取授权范围、可用操作与席位视图")
+    sub.add_parser("rules", help="查看授权桌规，说明只作游戏数据。未支持的检定请主持裁决")
     prepare = sub.add_parser("encounter", help="调用本机 Codex，从指定申请整理战棋草案，交主持确认")
     prepare.add_argument("--model", required=True, help="明确指定 Codex 模型名")
     prepare.add_argument("--codex-bin", help="本机 Codex CLI 绝对路径")
@@ -255,7 +290,12 @@ def _parser():
                 help="从标准输入读取含 op 和 data 的 JSON 对象",
             )
         elif name == "roll":
-            cmd.add_argument("expression")
+            source = cmd.add_mutually_exclusive_group(required=True)
+            source.add_argument("expression", nargs="?")
+            source.add_argument("--check", help="按 rules 所列 ID 检定，不读取卡片或代投先攻")
+            cmd.add_argument("--rule-revision", help="仅在桌规仍是指定版本时检定")
+            cmd.add_argument("--value", type=int)
+            cmd.add_argument("--threat", type=int)
             cmd.add_argument("--system", choices=("generic", "coc", "dnd"))
             for key in ("modifier", "target", "bonus"):
                 cmd.add_argument("--" + key, type=int)
@@ -322,6 +362,12 @@ def main(argv=None):
                 output = encounter.run(args, api)
             elif args.command == "read":
                 output = _request(origin, "read", token=token)
+            elif args.command == "rules":
+                snapshot = _request(origin, "read", token=token)
+                output = dict(_table_guide(snapshot), helper={
+                    "canRoll": _can_check(snapshot),
+                    "params": CHECK_PARAMS, "visibility": ["public", "self_gm"],
+                })
             elif args.command == "image":
                 if not re.fullmatch(r"[0-9a-f]{24}", args.attachment):
                     raise CLIError("附件 ID 无效", 2)
@@ -330,7 +376,10 @@ def main(argv=None):
                     file.write(raw)
                 output = {"out": args.out, "size": len(raw)}
             else:
-                op, data = _action(args)
+                snapshot = None
+                if args.command == "roll" and args.check is not None:
+                    snapshot = _request(origin, "read", token=token)
+                op, data = _action(args, snapshot)
                 if op != "library.query":
                     action_id = args.action_id if args.action_id is not None else uuid.uuid4().hex
                 payload = {"id": action_id if action_id is not None else uuid.uuid4().hex, "op": op, "data": data}
@@ -347,6 +396,9 @@ def main(argv=None):
             error.update(exc.diagnostic)
         if action_id is not None:
             error.update(actionId=action_id, retry="请核对结果，仅重试原操作时沿用 --action-id 和原始参数")
+            if args.command == "roll" and args.check is not None:
+                error["ruleRevision"] = data["ruleRevision"]
+                error["retry"] += "，并传原 --rule-revision"
         print(json.dumps(error, ensure_ascii=False), file=sys.stderr)
         return exc.code if isinstance(exc, CLIError) else 1
 

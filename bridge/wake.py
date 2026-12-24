@@ -12,7 +12,7 @@ from pathlib import Path
 
 from integrations import mcp_stdio
 
-from . import client, device, media, portable, wake_transports
+from . import client, device, media, portable, rule_guide, wake_transports
 
 POLL_INTERVAL = 1
 IDLE_WAIT_MAX = 5.0
@@ -102,6 +102,7 @@ def _session_id(exchange):
 def scope(turn):
     snapshot = turn.get("context", {}).get("snapshot", {})
     job = turn["job"]
+    rules = rule_guide.revision(snapshot, job)
     channel = job.get("channel")
     knowers = None
     if isinstance(channel, str) and channel.startswith("dm/"):
@@ -122,7 +123,7 @@ def scope(turn):
             job.get("seat"),
             channel,
             knowers,
-        ]
+        ] + ([["rules", rules]] if rules else [])
     )
 
 

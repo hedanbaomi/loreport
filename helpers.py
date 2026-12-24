@@ -11,6 +11,7 @@ import campaign_library
 import game
 import media
 import room as rooms
+import rule_profiles
 import scenes
 import scheduler
 from storage import active_user, combat_state, digest, encode, load_room, uid
@@ -386,7 +387,9 @@ def read(con, grant, state, actor):
         view = {"source": _summary(seat), "scopes": [s for s in selected if s in scopes]}
         views.append(view)
         if "table" in scopes:
-            view["settings"] = state["settings"]
+            view["settings"] = {k: v for k, v in state["settings"].items() if not k.startswith("_")}
+            if state.get("kind") != "lounge":
+                view["ruleGuide"] = rule_profiles.guide(state)
             view["seats"] = [_summary(s) for s in state["seats"].values()]
             view["ruleset"] = rooms.room_ruleset(state)
         if scopes & {"ic", "ooc", "dm", "system"}:
@@ -411,6 +414,10 @@ def read(con, grant, state, actor):
             import encounters
 
             view["ruleset"] = rooms.room_ruleset(state)
+            # Draft generation needs edition identity even without table scope.
+            # Notes, custom checks and settings remain table-scoped.
+            view["ruleProfile"] = rule_profiles.profile_id(state)
+            view["ruleRevision"] = rule_profiles.revision(state)
             source = encounters.project(state, actor, owner_scenes)
             plans = state.get("game", {}).get("encounters", {})
             if "active" in source:
@@ -503,7 +510,7 @@ def act(app, con, grant, state, actor, body):
         )
         if prepare:
             rooms.allow(
-                data.keys() <= {"version", "name", "request", "map", "scene", "units", "notes"}
+                data.keys() <= {"version", "name", "request", "map", "scene", "units", "notes", "ruleRevision"}
                 and isinstance(data.get("request"), str) and data["request"].strip()
             )
             # The game checks the live request and the selected card set on first submission.
@@ -544,10 +551,12 @@ def act(app, con, grant, state, actor, body):
             proxy = combat_state(state).get("proxySpeaker")
             rooms.allow(not proxy or proxy["seat"] != actor["id"], "代演 NPC 期间不能代发场内消息")
     elif op == "game.roll":
+        keyed = "ruleCheck" in data or "ruleRevision" in data
+        specific = {"ruleCheck", "ruleRevision", "value", "threat"} if keyed else set()
         rooms.allow(
             "roll" in actions
-            and data.keys()
-            <= {
+            and (not keyed or ("table" in scopes and {"ruleCheck", "ruleRevision"} <= data.keys()))
+            and data.keys() <= specific | {
                 "expression",
                 "system",
                 "modifier",
@@ -562,7 +571,7 @@ def act(app, con, grant, state, actor, body):
             isinstance(expr, str)
             and re.fullmatch(r"[0-9dD+\s-]{1,120}", expr)
             and "d" in expr.lower()
-            and expr not in state.get("game", {}).get("macros", {})
+            and (keyed or expr not in state.get("game", {}).get("macros", {}))
             and data.get("visibility", "public") in ("public", "self_gm"),
             "请使用明确骰式，不能调用宏",
         )

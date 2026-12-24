@@ -1,5 +1,5 @@
 import { api, RoomPoller } from "/v3/js/api.js";
-import { getRulesetMeta, getTabsForRuleset, hasPerm, isRoomWritable } from "/v3/js/contract.js";
+import { ruleProfileLabel, getTabsForRuleset, hasPerm, isRoomWritable } from "/v3/js/contract.js";
 import { closeModal } from "/v3/js/dom.js";
 import { createDicePanel } from "/v3/js/dice-panel.js";
 import { createSheetPanel } from "/v3/js/sheet-panel.js";
@@ -770,7 +770,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       ? "已封存"
       : view.kind === "lounge"
         ? "闲聊"
-        : getRulesetMeta(view).shortLabel;
+        : ruleProfileLabel(view);
     rollPrompt.update(view);
     party.update(view);
     backdropCtrl.apply(view.desktopBackground);

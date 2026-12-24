@@ -353,7 +353,9 @@ export function createSheetPanel({
 
   function openStModal(card) {
     const rs = normalizeRuleset(currentView);
-    const placeholder = rs === "coc"
+    const placeholder = currentView.ruleGuide?.profile === "coc6"
+      ? ".st 力量12 敏捷11 意志13 HP12 HP_MAX12 SAN65 MP13 侦查70 图书馆60"
+      : rs === "coc"
       ? ".st 力量60 敏捷55 意志65 HP12 HP_MAX12 SAN65 MP13 幸运50 侦查70 图书馆60"
       : rs === "dnd"
         ? ".st 力量16 敏捷14 体质15 智力10 感知12 魅力8 HP24 HP_MAX24 AC16 法术位3"
@@ -747,7 +749,7 @@ export function createSheetPanel({
       return;
     }
     for (const [k, v] of filtered) {
-      const derived = getStatDerivedTag(rs, k, v);
+      const derived = currentView.ruleGuide?.profile === "coc6" ? "" : getStatDerivedTag(rs, k, v);
       const subTag = derived ? el("span", { class: rs === "dnd" ? "stat-mod" : "stat-half" }, derived) : null;
 
       statsGrid.append(
@@ -1020,7 +1022,11 @@ export function createSheetPanel({
     }
 
     // 1. Ruleset-Filtered Vital Gauges
-    const vitalDefs = rs === "coc" ? COC_VITALS : rs === "dnd" ? DND_VITALS : CUSTOM_VITALS;
+    const guide = currentView.ruleGuide;
+    const vitalDefs = guide?.profile === "coc6" ? COC_VITALS.filter(vd => vd.res !== "luck")
+      : rs === "coc" ? COC_VITALS : rs === "dnd" ? DND_VITALS
+      : guide?.configured ? CUSTOM_VITALS.filter(vd => card.core[findCoreKey(card, vd.res, vd.aliases)] !== undefined)
+      : CUSTOM_VITALS;
     const vitalsGrid = el(
       "div",
       { class: "vitals-grid", "data-testid": `${rs}-vitals` },
@@ -1066,7 +1072,7 @@ export function createSheetPanel({
         );
       })
     );
-    headAndVitalsHost.append(vitalsGrid);
+    if (vitalDefs.length) headAndVitalsHost.append(vitalsGrid);
 
     // 2. Persistent Stats Card (searchBox stays mounted & keeps focus/IME!)
     statsCard.hidden = false;
@@ -1234,7 +1240,7 @@ export function createSheetPanel({
         el(
           "div",
           { class: "tool-card-head" },
-          el("h3", { class: "tool-card-title" }, rs === "dnd" ? "背包、法术与背景档案" : "调查员档案与物品"),
+          el("h3", { class: "tool-card-title" }, rs === "dnd" ? "背包、法术与背景档案" : rs === "coc" ? "调查员档案与物品" : "角色档案与物品"),
           canEdit
             ? el("button", { type: "button", class: "btn-xs btn-soft", onClick: () => openArchiveModal(card) }, "+ 栏目")
             : null
@@ -1307,6 +1313,7 @@ export function createSheetPanel({
           (activeCard?.npc || activeCard?.seat !== meId)))) portraitDialog.close();
       const digest = JSON.stringify({
         rs: normalizeRuleset(view),
+        rules: view.ruleGuide?.revision,
         card: activeCard,
         npcAvatar: activeCard?.npc ? resolveCardAvatar(activeCard) : null,
         writable,
