@@ -39,7 +39,8 @@ button.rule-option {
   font-size:15px; font-weight:650; color:var(--pine); gap:9px; border:1px solid #9eafa7;
 }
 button.rule-option:hover:not(:disabled) { background:white; }
-button.rule-option[aria-pressed="true"] { color:var(--white); background:var(--pine); border-color:var(--pine); }
+button.rule-option[aria-pressed="true"],
+button.rule-option[aria-pressed="true"]:hover { color:var(--white); background:var(--pine); border-color:var(--pine); }
 .face { width:12px; height:12px; background:currentColor; }
 .face-0 { border-radius:50%; background:transparent; border:2px solid; position:relative; }
 .face-0::before { content:""; width:4px; height:4px; background:currentColor; border-radius:50%; position:absolute; top:2px; left:2px; }

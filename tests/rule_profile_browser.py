@@ -38,7 +38,15 @@ def create(page, title):
 
 def exercise(page, base, width):
     page.goto(base)
-    button(page, "D&D").click()
+    choice = button(page, "D&D")
+    pine = choice.evaluate("el => getComputedStyle(el).color")
+    if width == 320:
+        choice.tap()
+    else:
+        choice.click()
+        choice.hover()
+    expect(choice).to_have_attribute("aria-pressed", "true")
+    expect(choice).to_have_css("background-color", pine)
     button(page, "创建战役").click()
     register(page, "版本测试" + str(width))
     dialog = page.get_by_role("dialog", name="创建战役")
