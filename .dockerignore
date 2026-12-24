@@ -3,6 +3,7 @@
 !Dockerfile
 !server.py
 !site_updates.py
+!release_info.py
 !rule_profiles.py
 !social.py
 !notices.py

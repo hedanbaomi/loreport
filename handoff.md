@@ -2,7 +2,15 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-24（公开公告页、公告发布权与部署更新）
+## 当前交接点 · 2026-12-24（正式发布包、安装来源与本机升级）
+
+- 基线为已上线的 [PR #44](https://github.com/hedanbaomi/loreport/pull/44) 合并提交 `7518c58`。本站部署者已绑定，服务器能够对照官方 main。公共公告页与三个视口的访客读取已验证。本节记录新一轮合并前的发布包验收，发布版本以 [GitHub Releases](https://github.com/hedanbaomi/loreport/releases) 为准。
+- `tools/pack_release.py` 从指定 Git 提交的 Docker 清单生成 Windows x64、Linux x64 离线包和轻量服务器包，依赖见 `tools/windows_runtime.py`、`tools/linux_runtime.py`。完整构建用 Python 3.14+。用 `python tools/pack_release.py --ref HEAD --tag v0.1.0 --output <新目录>` 构建，合并后必须用合并提交重新生成附件。[安装、备份与维护](docs/releases.md)
+- `release_info.py` 和 `site_updates.py` 根据安装来源选择正式版或 main。仅本机绑定的部署者看到 `web/admin.js` 中的版本说明和对应下载地址。升级须在本机显式执行。程序按版本隔离，存档和配置在版本目录外。独立复核后补齐备份原子改名、升级与管理命令互斥、Linux 固定解释器入口和安装说明。修复了 Windows 启动器换行识别与无系统用户名容器的管理操作。
+- Windows 首轮以 #44 源码归档作为 `BYOH_PREVIOUS_SOURCE`，`py -3.11 -B -m unittest discover -s tests -v` 共 1371 项，1362 项通过，9 项跳过，0 失败。Linux 补过其中 6 个平台项，另外 3 项需要真实 QQ 环境。修复后执行 `py -3.11 -B -m unittest tests.test_release_packages tests.test_windows_runtime tests.test_site_updates tests.test_notices tests.test_admin tests.test_docker_context tests.test_agent_download`，57 项通过，1 项 POSIX 权限测试在 Linux 通过。Linux 的 `python3 -B -m unittest tests.test_release_packages tests.test_windows_runtime tests.test_bridge_sandbox` 通过 21 项。
+- `py -3.11 -B tests/<脚本>.py` 的 `deployment_browser`、`admin_browser_acceptance`、`notice_reader_browser` 三套 Chrome 验收通过。三个候选包以模拟旧版升级重启，确认账号、战役、私有提示绑定、配置、备份和旧程序保留。Windows 实测中文路径且 PATH 无 Python，Linux 实测无系统 pip 的环境。轻量包用非 root Python 容器及 Compose 两种方式验收。另用 `./loreport docker-backup` 导出快照并核对完整性，容器重建后沿用原卷。未在 macOS 和 ARM 设备实测。
+
+## 上一交接点 · 2026-12-24（公开公告页、公告发布权与部署更新）
 
 - [PR #42](https://github.com/hedanbaomi/loreport/pull/42) 和 [PR #43](https://github.com/hedanbaomi/loreport/pull/43) 已合并、部署，主工作树 `main` 已快进到 `4b214f1`。本节记录基于 #43 的 `codex/deployer-update-check` 合并前验收。发布状态以合并记录和部署主机的运维记录为准。
 - `web/v3/folio.js` 与 `web/v3/notices.{js,css}` 提供首页和大厅的「公告」入口及公开 `/#notices` 阅读页，支持来源筛选、未读、断网重试和访客本地已读。桌内快捷面板的新标签页不会丢失草稿。自建站仅管理本站公告。独立复核后在 `notices.py`、`server.py` 补齐冷启动核对、并发忙返回 503、复制库隔离和发布、撤回前的即时来源核验。

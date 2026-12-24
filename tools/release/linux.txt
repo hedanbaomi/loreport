@@ -1,0 +1,17 @@
+幕间 Loreport @TAG@ · Linux x86-64，glibc 2.28+
+
+在普通用户可写目录解压，进入 Loreport，执行 ./loreport start 即可启动。无需另外安装 Python、pip 或 Docker。默认访问地址为 http://127.0.0.1:18765/ 。按 Ctrl+C 停止。
+如使用 ARM、Alpine 或 macOS，请改用 Loreport-Server.tar.gz。
+
+  ./loreport start --port 18766
+  ./loreport admin create 站长
+  ./loreport admin deployer 站长
+  ./loreport backup
+  ./loreport check
+  ./loreport update
+
+先停止服务再执行 update。默认数据库在 data/byoh.sqlite3。升级前自动备份至 data/backups，旧版保留在 versions 目录。请另行备份自定义数据库和设备上的 AI 记忆。网页更新提醒只给本机指定的接收人。自行修改的项目请通过源码合并、构建。对外开放前请配置 HTTPS 和可信反向代理。
+
+使用手册 https://github.com/hedanbaomi/loreport/blob/@REVISION@/docs/releases.md
+对应源码 https://github.com/hedanbaomi/loreport/tree/@REVISION@
+代码采用 GNU AGPL-3.0。许可证和运行依赖来源保留在 versions/@TAG@ 及其中的 runtime 目录。

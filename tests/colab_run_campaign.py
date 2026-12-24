@@ -45,6 +45,7 @@ def run():
         "rule_profiles.py",
         "notices.py",
         "site_updates.py",
+        "release_info.py",
         "social.py",
         "room.py",
         "storage.py",

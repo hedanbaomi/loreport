@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -889,7 +890,12 @@ def main(argv=None):
             print("已解除网页更新提醒绑定。" if args.clear else "已指定接收更新提醒的管理员。")
             return
         name = account_name(args.name)
-        actor = {"name": "本机操作员 · " + getpass.getuser()}
+        try:
+            operator = getpass.getuser()
+        except (OSError, KeyError):
+            # Minimal containers can run with a numeric UID and no passwd entry.
+            operator = f"UID {os.getuid()}" if hasattr(os, "getuid") else "local"
+        actor = {"name": "本机操作员 · " + operator}
         if args.command in ("delete", "transfer-room"):
             if not Path(args.db).is_file():
                 raise ValueError("数据库不存在，请用 --db 指定服务端的数据库文件")

@@ -403,7 +403,9 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 
 ### 部署更新提醒
 
-运行 `server.py` 后，即使无人访问网页，后台也会定期查看[幕间官方仓库的 main 分支](https://github.com/hedanbaomi/loreport/commits/main/)。首次启动立即检查，成功后间隔 6 小时。网络失败会从 15 分钟起逐步延长重试间隔，遇到 GitHub 限流还会按[接口提示](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)等待。发现版本变化或检查失败时会写入服务日志，服务照常运行。
+[发布包](releases.md)读取随包的版本标记，只检查 GitHub 正式版。运行源码或从源码构建的镜像时，后台检查[幕间官方仓库的 main 分支](https://github.com/hedanbaomi/loreport/commits/main/)。两种方式在无人访问网页时都会工作。首次启动立即检查，成功后间隔 6 小时。网络失败会从 15 分钟起逐步延长重试间隔，遇到 GitHub 限流还会按[接口提示](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api)等待。发现版本变化或检查失败时会写入服务日志，服务照常运行。
+
+使用发布包请直接查看[安装包管理与更新](releases.md#管理员和更新提醒)。下面是从源码部署时的设置方法。
 
 1. **确定正在运行的版本。** Git 检出的源码会在启动时读取本地 `HEAD`。从 Git 目录构建镜像时可用 `docker build --build-arg BYOH_REVISION="$(git rev-parse HEAD)" -t byoh-room .`。也可在启动时用 `--revision` 或环境变量 `BYOH_REVISION` 指定实际部署的 40 位提交号。请勿用远端最新提交号代替本地版本。
 2. **指定网页接收人。** 在服务器上运行 `python -m admin --db data/byoh.sqlite3 deployer 站长`，换成正在使用的数据库和自己的管理员账号名。Docker 用户用 `docker exec byoh-room python -m admin --db /app/data/byoh.sqlite3 deployer 站长`。只可选择一名已启用的管理员，未绑定时仅服务日志提示更新。
@@ -412,7 +414,7 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 
 只有服务器指定的账号会收到部署提醒。大厅优先显示新公告，部署提醒可收起，也可在「公告」页单独查看。提醒不会在跑团桌上弹出。访客、其他管理员、普通成员及 AI 都不接收部署信息。若本站提交未出现在官方最近 50 条记录内，页面会提示核对分支或版本。ZIP 或无版本标记的镜像会记下第一次成功检查时的官方提交，只能提醒后续变化。断网时保留上次成功结果并标明本次失败。
 
-更新检查只向 `api.github.com` 请求[公开提交记录](https://docs.github.com/en/rest/commits/commits#list-commits)，不发送本站提交号、账号、战役、Cookie 或访问令牌。GitHub 和网络代理可看到出口地址。检查结果与网页绑定分别存放在数据库旁的 `*.updates.json` 和 `*.deployer` 文件里。迁到新站点时请在目标主机上重新绑定。
+后台更新检查仅向 `api.github.com` 请求[正式版信息](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)或[公开提交记录](https://docs.github.com/en/rest/commits/commits#list-commits)，不发送本站提交号、账号、战役、Cookie 或访问令牌。GitHub 和网络代理可看到出口地址。检查结果与网页绑定分别存放在数据库旁的 `*.updates.json` 和 `*.deployer` 文件里。迁到新站点时请在目标主机上重新绑定。
 
 ### 公网部署注意事项
 

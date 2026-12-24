@@ -112,6 +112,11 @@ class LiveAdminTests(unittest.TestCase):
             "/api/bridge/connect", {"credential": credential, "manifest": identity}
         )["lease"]
 
+    def test_local_management_in_container_without_passwd_entry(self):
+        with patch("admin.getpass.getuser", side_effect=OSError("No username set in the environment")):
+            self.run_cli("grant", "主持")
+        self.assertTrue(self.auth(self.owner, "主持", "login")["isAdmin"])
+
     def test_disabled_account_cannot_acquire_new_bridge_authority(self):
         other = self.auth(self.visitor, "协作玩家")
         room = self.create_room()

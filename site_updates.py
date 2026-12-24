@@ -1,4 +1,4 @@
-"""Read-only GitHub main watcher. The server operator, never a web request,
+"""Read-only GitHub main or packaged release watcher. The server operator, never a web request,
 chooses the one active administrator who may see the result in this install.
 The watcher owns no database connection, performs no installs and sends no local
 revision, deployment identity, user information or GitHub credentials upstream.
@@ -16,7 +16,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from functools import partial
 from pathlib import Path
+
+import release_info
 
 ORIGIN = "https://api.github.com/repos/hedanbaomi/loreport/commits?sha=main&per_page=50"
 HISTORY = 50
@@ -154,11 +157,24 @@ def fetch(etag):
 class Monitor:
     """One background worker per serving process. Readers never wait for GitHub."""
 
-    def __init__(self, db, revision, *, download=fetch, clock=time.time):
+    @classmethod
+    def for_install(cls, db, pinned=""):
+        package = release_info.read_install()
+        if package is None:
+            return cls(db, installed_revision(pinned))
+        return cls(db, package["tag"], asset=package["asset"])
+
+    def __init__(self, db, revision, *, asset="", download=None, clock=time.time):
         self.local = revision
-        self._download = download
+        self.asset = asset
+        if asset:
+            # Validate both pieces of install metadata before composing a cache path.
+            release_info.asset_url(revision, asset)
+            self._download = download or partial(release_info.fetch_latest, asset)
+        else:
+            self._download = download or fetch
         self._clock = clock
-        self._cache = _file(db, "updates.json")
+        self._cache = _file(db, f"{asset}.updates.json" if asset else "updates.json")
         self._binding = _file(db, "deployer")
         self._condition = threading.Condition()
         self._stopped = False
@@ -198,12 +214,20 @@ class Monitor:
                LIMIT 1""", (marker, actor["id"]),
         ).fetchone() is None
 
+    def _validate_history(self, rows):
+        if not self.asset:
+            return _history(rows)
+        if not isinstance(rows, list) or len(rows) != 1:
+            raise ValueError("invalid release history")
+        release_info.version_key(rows[0])
+        return rows
+
     def _restore(self):
         try:
             with self._cache.open("rb") as f:
                 data = json.loads(f.read(8193))
             checked = data["checked"]
-            history = _history(data["history"])
+            history = self._validate_history(data["history"])
             if not (type(checked) is int and 0 < checked <= self._clock()):
                 return
             self._history = history
@@ -232,6 +256,10 @@ class Monitor:
             return "tracking" if self._history[0] == self._ack else "changed"
         if self.local == self._history[0]:
             return "current"
+        if self.asset:
+            if release_info.version_key(self.local) > release_info.version_key(self._history[0]):
+                return "ahead"
+            return "available"
         if self.local in self._history:
             return "available"
         return "different"
@@ -239,14 +267,22 @@ class Monitor:
     def view(self):
         with self._condition:
             head = self._history[0] if self._history else ""
-            return {
-                "state": self._status(), "installed": self.local, "head": head,
+            status = self._status()
+            result = {
+                "state": status, "installed": self.local, "head": head,
                 "checkedAt": self._checked, "nextCheckAt": int(self._next),
                 "canCheckAt": int(self._retry), "coolingDown": self._clock() < self._retry,
                 "error": self._error,
                 "checking": self._queued or self._reading,
-                "notify": bool(head and head not in (self.local, self._ack)),
+                "notify": status in ("available", "different", "changed") and head != self._ack,
             }
+            if self.asset:
+                result.update(
+                    channel="release", asset=self.asset,
+                    releaseUrl=release_info.page_url(head) if head else "",
+                    downloadUrl=release_info.asset_url(head, self.asset) if status == "available" else "",
+                )
+            return result
 
     def handle(self, post, data):
         with self._condition:
@@ -280,7 +316,9 @@ class Monitor:
                 if not self._etag or not self._history:
                     raise ValueError("no prior response")
             else:
-                _history(history)
+                if self.asset:
+                    history = [history["tag"]]
+                self._validate_history(history)
         except (OSError, http.client.HTTPException, ValueError, RecursionError) as exc:
             with self._condition:
                 self._error = True
@@ -312,6 +350,9 @@ class Monitor:
             except OSError:
                 _LOG.warning("幕间版本检查仅保留在内存中，请检查数据目录。")
             if self.view()["notify"]:
+                if self.asset:
+                    _LOG.warning("幕间有新版本 %s · %s", head, release_info.page_url(head))
+                    return
                 message = {"available": "有新版本", "changed": "远端有新提交",
                            "different": "版本不同，请核对部署来源"}[self._status()]
                 _LOG.warning("幕间%s · 官方 main %s · https://github.com/hedanbaomi/loreport/commits/main/",

@@ -11,7 +11,9 @@ import ipaddress
 import json
 import os
 import re
+import threading
 import time
+import webbrowser
 from functools import lru_cache
 from os import PathLike
 from pathlib import Path
@@ -2234,6 +2236,17 @@ def make_server(
         raise
 
 
+def _open_browser(port):
+    url = f"http://127.0.0.1:{port}/"
+    try:
+        if webbrowser.open(url):
+            return
+    except Exception:
+        # A broken default browser must not bring down the local server.
+        pass
+    print(f"无法自动启动浏览器，请手动打开 {url}", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="BYOH 人机跑团工作台")
     parser.add_argument("--host", default="127.0.0.1")
@@ -2254,12 +2267,12 @@ if __name__ == "__main__":
     )
     parser.add_argument("--revision", default=os.environ.get("BYOH_REVISION", ""),
                         help="部署的完整 Git 提交号。源码检出会自动识别")
+    parser.add_argument("--open-browser", action="store_true", help="监听本机地址时自动打开浏览器")
     args = parser.parse_args()
     try:
-        revision = site_updates.installed_revision(args.revision)
+        updates = site_updates.Monitor.for_install(args.db, args.revision)
     except ValueError as exc:
         parser.error(str(exc))
-    updates = site_updates.Monitor(args.db, revision)
     with make_server(
         args.host,
         args.port,
@@ -2269,6 +2282,8 @@ if __name__ == "__main__":
         updates=updates,
     ) as server, updates:
         print(f"BYOH http://{args.host}:{server.server_port}/", flush=True)
+        if args.open_browser and args.host in ("127.0.0.1", "localhost", "0.0.0.0"):
+            threading.Thread(target=_open_browser, args=(server.server_port,), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
