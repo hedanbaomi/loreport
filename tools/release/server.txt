@@ -22,6 +22,8 @@
 
 Docker 使用独立命名卷。更新前应先备份卷内数据库，保留原目录和项目名称。请勿执行 down -v。拉取新包后，重新构建并启动容器。
 
+  ./loreport docker-backup
+  ./loreport docker stop
   ./loreport update
   ./loreport docker up -d --build
 

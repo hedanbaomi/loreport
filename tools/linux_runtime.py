@@ -63,6 +63,8 @@ def build_linux(cache):
         raise ValueError("缺少 Linux 运行文件或许可声明")
     if any(PurePosixPath(n).is_absolute() or ".." in PurePosixPath(n).parts for n in files):
         raise ValueError("Linux 运行文件路径不正确")
+    # Keep the bootstrap path stable when CPython changes minor versions.
+    files["bin/python3"] = files.pop("bin/python3.14")
     files["SOURCES.txt"] = (
         "CPython 3.14.11, python-build-standalone 20261215, Pillow 13.0.0, h11 0.16.0\n"
         "Runtime subset without pip, build tools or GUI support. Licenses from the matching full archive.\n"

@@ -34,5 +34,5 @@ python server.py --host 127.0.0.1 --port 18766 --db data/test.sqlite3
 
 - 网页入口 `web/v3/folio.js`，跑团桌 `web/v3/table.js`。`server.py` 处理 HTTP，`room.py` 分发房间操作，`storage.py` 持久化。[房间读写协议](docs/frontend-api.md#sync)
 - 规则查 `rule_profiles.py`、`game.py`、`encounters.py`，自定义配置看 [Schema](docs/custom-rules.schema.json)。地图查 `scenes.py`、`tactical.py`。AI 调度查 `scheduler.py`，本机桥接查 `bridge/`，辅助授权查 `helpers.py`。
-- **部署更新**　`server.py` 启动时检测官方 `main`，每 6 小时复查。Git 源码自动识别，镜像可传 `BYOH_REVISION`。网页提醒只给本机 `python -m admin --db <数据库路径> deployer <管理员账号名>` 指定的接收人，不授予项目公告权限，不自动升级。[部署说明](docs/handbook.md#部署更新提醒)
+- **部署更新**　先辨别来源。带 `loreport-release.json` 的[发布包](docs/releases.md)只跟踪正式版，用 `Update.cmd` 或 `./loreport update` 拉同平台附件。源码部署继续跟踪 `main`，自行合并、构建，镜像可传 `BYOH_REVISION`。网页提醒只给本机 `python -m admin --db <数据库路径> deployer <管理员账号名>` 指定的接收人，不授予项目公告权限，不自动升级。[部署说明](docs/handbook.md#部署更新提醒)
 - 用 `python server.py --help` 查启动选项。在临时战役中验证，按改动选[回归测试](AGENT.md#开发测试与验收命令)。不要用正式战役试发消息。

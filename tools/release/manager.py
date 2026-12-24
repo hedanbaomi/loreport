@@ -60,7 +60,7 @@ def verify(app, expected=None):
     if info["asset"] == releases.WINDOWS:
         required.add("runtime/python.exe")
     elif info["asset"] == releases.LINUX:
-        required.add("runtime/bin/python3.14")
+        required.add("runtime/bin/python3")
     else:
         required.update({"Dockerfile", "compose.yaml", "requirements.txt"})
     if not isinstance(files, dict) or not required.issubset(files):
@@ -78,9 +78,11 @@ def verify(app, expected=None):
 
 
 @contextmanager
-def exclusive(root):
+def exclusive(root, *, management=False):
     # Use OS locks so crashes don't leave a stale "running" marker.
-    with (root / ".loreport.lock").open("a+b") as lock:
+    # Local admin commands may coexist with the server. Updates need both locks.
+    name = ".loreport-admin.lock" if management else ".loreport.lock"
+    with (root / name).open("a+b") as lock:
         if not lock.tell():
             lock.write(b"0")
             lock.flush()
@@ -93,7 +95,8 @@ def exclusive(root):
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise RuntimeError("正在运行或更新幕间。请先停止本机服务后重试。") from exc
+            message = "正在管理账号或更新幕间，请稍后重试。" if management else "正在运行或更新幕间。请先停止本机服务后重试。"
+            raise RuntimeError(message) from exc
         yield
 
 
@@ -166,7 +169,7 @@ def unpack(archive, target, tag, asset):
         raise ValueError("未知的安装包类型")
     info = verify(target, {"tag": tag, "asset": asset})
     if asset == releases.LINUX:
-        (target / "runtime/bin/python3.14").chmod(0o755)
+        (target / "runtime/bin/python3").chmod(0o755)
     return info
 
 
@@ -175,7 +178,7 @@ def backup(db, folder):
         return None
     folder.mkdir(exist_ok=True, parents=True, mode=0o700)
     with tempfile.NamedTemporaryFile(dir=folder, prefix=time.strftime("%Y%m%d-%H%M%S-"),
-                                     suffix=".sqlite3", delete=False) as f:
+                                     suffix=".partial", delete=False) as f:
         path = Path(f.name)
     try:
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as live:
@@ -184,11 +187,13 @@ def backup(db, folder):
                 snap.execute("PRAGMA journal_mode=DELETE")
                 if snap.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise ValueError("数据库备份完整性检查失败，未切换程序版本")
+        handoff = path.with_suffix(".sqlite3")
+        path.replace(handoff)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    print(f"已备份数据库 {path}")
-    return path
+    print(f"已备份数据库 {handoff}")
+    return handoff
 
 
 def update(root, app, check_only=False):
@@ -266,10 +271,7 @@ def main(args):
             environment(ROOT, APP)
         module = "server" if command == "start" else "admin"
         sys.argv = [module + ".py", "--db", str(ROOT / "data/byoh.sqlite3"), *params]
-        if command == "admin":
-            runpy.run_module(module, run_name="__main__")
-            return
-        with exclusive(ROOT):
+        with exclusive(ROOT, management=command == "admin"):
             if (ROOT / "CURRENT").read_text("ascii").strip() != APP.name:
                 raise RuntimeError("版本已切换，请重新启动")
             runpy.run_module(module, run_name="__main__")
@@ -287,7 +289,7 @@ def main(args):
     elif command == "check":
         update(ROOT, APP, check_only=True)
     elif command == "update":
-        with exclusive(ROOT):
+        with exclusive(ROOT), exclusive(ROOT, management=True):
             update(ROOT, APP)
     else:
         raise ValueError("命令无效，请使用 help 查看用法")

@@ -15,7 +15,7 @@
 | 定规则 | [选规则版本](#选规则版本)或[导入自定义检定](docs/rule-profiles.md#自定义桌规)。 |
 | 找团友 | 在大厅点「好友」，[加好友或发私聊](#好友与私聊)。 |
 | AI | [当主持、当队友或整理战报](#让-ai-参加) |
-| 自建 | [安装与启动](#安装与启动) · [局域网联机](#局域网联机) · [公网部署](#公网部署) · [接收更新提醒](#部署更新提醒) |
+| 自建 | [下载发布包](#下载发布包) · [从源码安装](#取得源码) · [局域网联机](#局域网联机) · [公网部署](#公网部署) · [接收更新提醒](#部署更新提醒) |
 
 <details>
 <summary>看看跑团桌和战棋界面</summary>
@@ -130,7 +130,23 @@ AI 私聊需要新版桥接和受管的 Codex 或独立 DSH。设备未接单时
 
 如果你只参加别人的团，可以跳过这一节。自建站选 **Python 或 Docker** 即可。前端随服务器一起提供，无需安装 Node.js 或单独构建网页。
 
+### 下载发布包
+
+在 [GitHub Releases](https://github.com/hedanbaomi/loreport/releases/latest) 的 **Assets** 中按设备选一个附件。下面的链接始终指向最新正式版。
+
+| 使用环境 | 下载 | 解压后启动 |
+| --- | --- | --- |
+| Windows x64 | [Loreport-Windows-x64.zip](https://github.com/hedanbaomi/loreport/releases/latest/download/Loreport-Windows-x64.zip) | 双击 `Start.cmd`，自动打开浏览器 |
+| Linux x86-64，glibc 2.28+ | [Loreport-Linux-x64.tar.gz](https://github.com/hedanbaomi/loreport/releases/latest/download/Loreport-Linux-x64.tar.gz) | 进入 `Loreport`，执行 `./loreport start` |
+| macOS、其他 Linux、Docker | [Loreport-Server.tar.gz](https://github.com/hedanbaomi/loreport/releases/latest/download/Loreport-Server.tar.gz) | 有 Python 3.11+ 和 venv 时用 `./loreport start`。用 Docker Compose 时执行 `./loreport docker up -d --build --wait` |
+
+前两种自带运行环境，轻量服务器包会在首次启动或构建时安装依赖。在浏览器打开 [本机首页](http://127.0.0.1:18765/)。下次升级时先备份和停服，Windows 双击 `Update.cmd`，其他平台运行 `./loreport update`，然后按上表再次启动。Docker 用户请先用 `./loreport docker-backup` 备份卷内数据库。
+
+[安装包使用、校验和更新](docs/releases.md) · [SHA256SUMS](https://github.com/hedanbaomi/loreport/releases/latest/download/SHA256SUMS)
+
 ### 取得源码
+
+需要修改程序，或维护自己改过的版本时，请使用源码。自行合并改动、构建并保留原来的数据库。发布包不会替你覆盖源码。
 
 ```sh
 git clone https://github.com/hedanbaomi/loreport.git
@@ -189,6 +205,7 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 | 参数 | 默认值 | 怎么用 |
 | --- | --- | --- |
 | `--host` | `127.0.0.1` | 默认只允许本机访问。要让局域网内的设备加入，可填服务器的局域网 IP 或 `0.0.0.0`。 |
+| `--open-browser` | 关闭 | 启动后在本机打开首页。Windows 安装包的 `Start.cmd` 会传入此参数。 |
 | `--port` | `18765` | 改成 `18766` 后，用 `http://127.0.0.1:18766/` 访问。换端口不会换库。 |
 | `--db` | `data/byoh.sqlite3` | 指定 SQLite 文件。新路径会建新库。默认路径相对 `server.py` 所在目录，手填的相对路径从运行命令的目录算起。 |
 | `--revision` | 自动识别 | 指定实际部署的完整 40 位 Git 提交号。也可以设置环境变量 `BYOH_REVISION`，命令行优先。 |
@@ -235,9 +252,9 @@ docker run --rm --name byoh-room -p 127.0.0.1:18765:18765 -v byoh-data:/app/data
 
 ### 部署更新提醒
 
-服务器启动后会检查官方仓库的 `main` 分支，以后每 6 小时检查一次。有变化会写进服务日志。检查不会安装更新或重启服务。
+发布包跟踪 [GitHub 正式版](https://github.com/hedanbaomi/loreport/releases/latest)，源码部署跟踪官方 `main`。服务启动时检查一次，以后每 6 小时检查。检查只提醒，不安装更新或重启服务。用发布包的用户请按[安装包管理员设置](docs/releases.md#管理员和更新提醒)绑定接收人。
 
-要在网页上收到提醒，请先[创建或指定站点管理员](docs/handbook.md#站点管理)，再在服务器本机执行下面任意一条。把「站长」换成自己的管理员账号名，数据库路径要和服务一致。
+从源码部署时，要在网页上收到提醒，请先[创建或指定站点管理员](docs/handbook.md#站点管理)，再在服务器本机执行下面任意一条。把「站长」换成自己的管理员账号名，数据库路径要和服务一致。
 
 ```sh
 # Python 安装，在项目虚拟环境中执行

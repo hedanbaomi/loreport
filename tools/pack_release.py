@@ -103,6 +103,7 @@ def contents(files, revision, tag, asset, cache):
         doc = "linux.txt"
     else:
         root["loreport"] = files[TEMPLATES + "loreport"]
+        app["docker_backup.py"] = files[TEMPLATES + "docker_backup.py"]
         app["compose.yaml"] = files[TEMPLATES + "compose.yaml"].replace(b"@TAG@", tag.encode("ascii"))
         app[".dockerignore"] = files[".dockerignore"].rstrip() + b"\n!loreport-release.json\n!LICENSE\n!SOURCE.txt\n"
         docker = files["Dockerfile"]
@@ -139,7 +140,7 @@ def make_archive(entries, asset, dest):
                 with tarfile.open(fileobj=gz, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                     for name, body in sorted(entries.items()):
                         item = tarfile.TarInfo(name)
-                        item.mode = 0o755 if name == "Loreport/loreport" or name.endswith("/runtime/bin/python3.14") else 0o644
+                        item.mode = 0o755 if name == "Loreport/loreport" or name.endswith("/runtime/bin/python3") else 0o644
                         item.size = len(body)
                         tar.addfile(item, io.BytesIO(body))
         with tarfile.open(dest, "r|gz") as tar:

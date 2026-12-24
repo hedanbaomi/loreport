@@ -106,7 +106,7 @@ def sample(tag, asset):
     if asset == info.WINDOWS:
         data["runtime/python.exe"] = b"windows"
     elif asset == info.LINUX:
-        data["runtime/bin/python3.14"] = b"linux"
+        data["runtime/bin/python3"] = b"linux"
     else:
         data.update({"Dockerfile": b"docker", "compose.yaml": b"compose", "requirements.txt": b"req"})
     data[manager.MANIFEST] = pack.encoded({k: pack.digest(v) for k, v in data.items()})
@@ -180,7 +180,7 @@ class Installer(unittest.TestCase):
     def test_linux_upgrade_preserves_executable(self):
         self.prepare(info.LINUX)
         self.verify_update()
-        self.assertTrue(os.access(self.next / "runtime/bin/python3.14", os.X_OK))
+        self.assertTrue(os.access(self.next / "runtime/bin/python3", os.X_OK))
 
     def test_no_update_or_downgrade_and_fail_closed_on_unknown_origin(self):
         self.prepare(info.SERVER)
@@ -224,6 +224,39 @@ class Installer(unittest.TestCase):
         self.assertTrue(self.next.exists())
         self.assertEqual(self.active.read_bytes(), self.current)
         self.verify_update()
+
+    def test_backup_is_hidden_until_the_integrity_check_and_rename(self):
+        dest = self.root / "data/backups"
+        real_connect = sqlite3.connect
+        seen = []
+
+        def observe(path, *args, **kwargs):
+            if isinstance(path, Path):
+                seen.append(path.suffix)
+                self.assertEqual(list(dest.glob("*.sqlite3")), [])
+            return real_connect(path, *args, **kwargs)
+
+        with patch.object(sqlite3, "connect", side_effect=observe):
+            path = manager.backup(self.db, dest)
+        self.assertEqual(seen, [".partial"])
+        self.assertEqual(path.suffix, ".sqlite3")
+        self.assertFalse(list(dest.glob("*.partial")))
+
+    def test_admin_allowed_during_play_but_not_while_switching_version(self):
+        self.prepare(info.WINDOWS)
+        with (patch.object(manager, "ROOT", self.root), patch.object(manager, "APP", self.app),
+              patch.object(manager.runpy, "run_module") as run, patch.object(manager.sys, "argv", [])):
+            with manager.exclusive(self.root):
+                manager.main(["admin", "--help"])
+                run.assert_called_once()
+            run.reset_mock()
+            # Simulate a real updater after backup, before committing CURRENT.
+            def during_switch(root, app):
+                with self.assertRaises(RuntimeError):
+                    manager.main(["admin", "--help"])
+            with patch.object(manager, "update", side_effect=during_switch):
+                manager.main(["update"])
+            run.assert_not_called()
 
     def test_running_guard_and_recovery(self):
         with manager.exclusive(self.root):

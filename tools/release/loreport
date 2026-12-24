@@ -9,8 +9,22 @@ case "$tag" in
 esac
 case "$tag" in *[!0-9.v]*) echo 'CURRENT 格式错误' >&2; exit 1;; esac
 app="$root/versions/$tag"
-if [ -f "$app/runtime/bin/python3.14" ]; then
-    exec "$app/runtime/bin/python3.14" -E -s -B "$app/manager.py" "$@"
+if [ -f "$app/runtime/bin/python3" ]; then
+    exec "$app/runtime/bin/python3" -E -s -B "$app/manager.py" "$@"
+fi
+if [ "${1:-}" = docker-backup ]; then
+    umask 077
+    mkdir -p "$root/backups"
+    tmp=$(mktemp "$root/backups/.docker-$(date +%Y%m%d-%H%M%S)-XXXXXX")
+    docker compose --project-directory "$root" -f "$app/compose.yaml" exec -T app python -B - < "$app/docker_backup.py" > "$tmp"
+    if [ "$(head -c 15 "$tmp")" != "SQLite format 3" ]; then
+        echo '备份输出无效，未生成正式快照。' >&2
+        exit 1
+    fi
+    file="$root/backups/${tmp##*/.}.sqlite3"
+    mv "$tmp" "$file"
+    echo "数据库已备份至 $file"
+    exit 0
 fi
 if [ "${1:-}" = docker ]; then
     shift

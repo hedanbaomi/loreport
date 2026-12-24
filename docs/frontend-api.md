@@ -749,17 +749,20 @@ await act("game.card_sync", {
 | --- | --- | --- |
 | `GET /api/admin/updates?expectedUserId={uid}` | 无 | 读取内存中的检查结果，不发起联网请求 |
 | `POST /api/admin/updates?expectedUserId={uid}` | `{op:"check"}` | 请求后台提前检查，进行中或冷却中合并为一次 |
-| 同上 | `{op:"acknowledge",head}` | 只确认当前远端提交，重复确认有效，旧标签页不能确认下一版 |
+| 同上 | `{op:"acknowledge",head}` | 只确认当前远端提交或正式版标签，重复确认有效，旧标签页不能确认下一版 |
 
-三种请求均返回 `{state,installed,head,checkedAt,nextCheckAt,canCheckAt,coolingDown,error,checking,notify}`。提交号为 40 位小写十六进制或空串，时间为 Unix 秒，0 表示尚无数据。检查失败保留上次成功值，`error:true` 时应提示未能核实。`checking` 含排队或正在查询，`notify` 表示仍要提醒。后台总览通常每分钟读取一次快照，等待检查时可缩短轮询间隔。
+三种请求均返回 `{state,installed,head,checkedAt,nextCheckAt,canCheckAt,coolingDown,error,checking,notify}`。源码部署的提交号为 40 位小写十六进制或空串，时间为 Unix 秒，0 表示尚无数据。检查失败保留上次成功值，`error:true` 时应提示未能核实。`checking` 含排队或正在查询，`notify` 表示仍要提醒。后台总览通常每分钟读取一次快照，等待检查时可缩短轮询间隔。
 
 | `state` | 含义 |
 | --- | --- |
-| `unknown` | 尚未成功取得提交记录 |
-| `current` | 本站版本号与官方分支头一致 |
-| `available` | 官方最近 50 条提交里能找到本站版本，且官方分支头已变化 |
+| `unknown` | 尚未成功取得版本记录 |
+| `current` | 本站版本与所跟踪来源一致 |
+| `ahead` | 本站安装包版本高于 GitHub 最新正式版，不提示降级 |
+| `available` | 有更高的正式版，或在官方最近 50 条提交里找到本站版本且官方分支头已变化 |
 | `different` | 近期记录里找不到本站版本，可能是旧版或分支，无法确认先后 |
 | `tracking`、`changed` | 本站无版本标记，分别表示已记录官方基准或出现未确认的变化 |
+
+[发布包](releases.md)的响应另含 `channel:"release"`、`asset`、`releaseUrl`、`downloadUrl`，其中 `installed` 和 `head` 使用 `vX.Y.Z` 标签，未知远端时 `head` 和说明链接为空串。仅 `available` 提供对应平台的附件链接。确认通知不会禁止下载。不接受客户端指定上游、文件路径或版本切换。源码部署保留原有字段。
 
 ### 删除账号与房主交接
 
