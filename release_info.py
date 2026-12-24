@@ -13,7 +13,8 @@ REPOSITORY = "https://github.com/hedanbaomi/loreport"
 LATEST = "https://api.github.com/repos/hedanbaomi/loreport/releases/latest"
 WINDOWS = "Loreport-Windows-x64.zip"
 SERVER = "Loreport-Server.tar.gz"
-ASSETS = (WINDOWS, SERVER)
+LINUX = "Loreport-Linux-x64.tar.gz"
+ASSETS = (WINDOWS, LINUX, SERVER)
 MARKER = "loreport-release.json"
 MAX_METADATA = 2 * 1024 * 1024
 MAX_ASSET = 256 * 1024 * 1024
@@ -35,6 +36,12 @@ def asset_url(tag, asset):
     if asset not in ASSETS:
         raise ValueError("未知的安装包类型")
     return f"{REPOSITORY}/releases/download/{tag}/{asset}"
+
+
+def current_bytes(tag, asset):
+    # FINDSTR /X in the Windows launcher requires a CRLF-terminated line.
+    asset_url(tag, asset)
+    return tag.encode("ascii") + (bytes((13, 10)) if asset == WINDOWS else bytes((10,)))
 
 
 def read_install(root=Path(__file__).resolve().parent):

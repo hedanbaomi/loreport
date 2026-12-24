@@ -9,6 +9,9 @@ case "$tag" in
 esac
 case "$tag" in *[!0-9.v]*) echo 'CURRENT 格式错误' >&2; exit 1;; esac
 app="$root/versions/$tag"
+if [ -f "$app/runtime/bin/python3.14" ]; then
+    exec "$app/runtime/bin/python3.14" -E -s -B "$app/manager.py" "$@"
+fi
 if [ "${1:-}" = docker ]; then
     shift
     exec docker compose --project-directory "$root" -f "$app/compose.yaml" "$@"

@@ -59,6 +59,8 @@ def verify(app, expected=None):
                 "web/v3/index.html", "LICENSE"}
     if info["asset"] == releases.WINDOWS:
         required.add("runtime/python.exe")
+    elif info["asset"] == releases.LINUX:
+        required.add("runtime/bin/python3.14")
     else:
         required.update({"Dockerfile", "compose.yaml", "requirements.txt"})
     if not isinstance(files, dict) or not required.issubset(files):
@@ -153,7 +155,7 @@ def unpack(archive, target, tag, asset):
                     raise ValueError("不支持的 ZIP 条目")
                 with z.open(f) as stream:
                     store(f.filename, f.file_size, stream)
-    elif asset == releases.SERVER:
+    elif asset in (releases.SERVER, releases.LINUX):
         with tarfile.open(archive, "r|gz") as t:
             for f in t:
                 if not f.isfile() or f.issparse():
@@ -162,7 +164,10 @@ def unpack(archive, target, tag, asset):
                     store(f.name, f.size, stream)
     else:
         raise ValueError("未知的安装包类型")
-    return verify(target, {"tag": tag, "asset": asset})
+    info = verify(target, {"tag": tag, "asset": asset})
+    if asset == releases.LINUX:
+        (target / "runtime/bin/python3.14").chmod(0o755)
+    return info
 
 
 def backup(db, folder):
@@ -224,7 +229,7 @@ def update(root, app, check_only=False):
             staged.rename(destination)
         backup(root / "data" / "byoh.sqlite3", root / "data" / "backups")
         tmp_marker = Path(tmp) / "current"
-        tmp_marker.write_bytes((tag + "\n").encode("ascii"))
+        tmp_marker.write_bytes(releases.current_bytes(tag, asset))
         os.replace(tmp_marker, active)
     print(f"已切换到 {tag}，旧版本仍在 versions 目录。请重新启动幕间。")
     if asset == releases.SERVER:

@@ -1,4 +1,4 @@
-"""Build the two release archives from one pinned Git commit, never from live data."""
+"""Build release archives from one pinned Git commit, never from live data."""
 import argparse
 import gzip
 import hashlib
@@ -17,6 +17,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release_info as releases
 from tools.windows_runtime import build_runtime
+from tools.linux_runtime import build_linux
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = "tools/release/"
@@ -38,7 +39,7 @@ def source_at(ref):
     snapshot = git("-c", "core.autocrlf=false", "archive", "--format=tar", revision)
     with tarfile.open(fileobj=io.BytesIO(snapshot)) as src:
         files = {m.name: src.extractfile(m).read() for m in src if m.isfile()}
-    for name in ("tools/pack_release.py", "tools/windows_runtime.py", "release_info.py"):
+    for name in ("tools/pack_release.py", "tools/windows_runtime.py", "tools/linux_runtime.py", "release_info.py"):
         local = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
         if files.get(name) != local:
             raise ValueError(f"请先检出与目标提交一致的打包工具 {name}")
@@ -82,7 +83,7 @@ def contents(files, revision, tag, asset, cache):
     app[releases.MARKER] = encoded({"tag": tag, "revision": revision, "asset": asset, "format": 1})
     app["SOURCE.txt"] = (f"GNU AGPL-3.0\n{releases.REPOSITORY}/tree/{revision}\n"
                          f"{releases.REPOSITORY}/archive/{revision}.tar.gz\n").encode("ascii")
-    root = {"CURRENT": (tag + "\n").encode("ascii")}
+    root = {"CURRENT": releases.current_bytes(tag, asset)}
     if asset == releases.WINDOWS:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "runtime"
@@ -96,6 +97,10 @@ def contents(files, revision, tag, asset, cache):
             root[name] = batch('@echo off\nsetlocal DisableDelayedExpansion\npushd "%~dp0" || exit /b 1\n'
                                f'call loreport.cmd {cmd}\n{wait}\npopd\n')
         doc = "windows.txt"
+    elif asset == releases.LINUX:
+        root["loreport"] = files[TEMPLATES + "loreport"]
+        app.update(build_linux(cache))
+        doc = "linux.txt"
     else:
         root["loreport"] = files[TEMPLATES + "loreport"]
         app["compose.yaml"] = files[TEMPLATES + "compose.yaml"].replace(b"@TAG@", tag.encode("ascii"))
@@ -134,7 +139,7 @@ def make_archive(entries, asset, dest):
                 with tarfile.open(fileobj=gz, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                     for name, body in sorted(entries.items()):
                         item = tarfile.TarInfo(name)
-                        item.mode = 0o755 if name == "Loreport/loreport" else 0o644
+                        item.mode = 0o755 if name == "Loreport/loreport" or name.endswith("/runtime/bin/python3.14") else 0o644
                         item.size = len(body)
                         tar.addfile(item, io.BytesIO(body))
         with tarfile.open(dest, "r|gz") as tar:
@@ -174,7 +179,7 @@ if __name__ == "__main__":
     ap.add_argument("--tag", required=True, help="正式标签，例如 v0.1.0")
     ap.add_argument("--output", required=True, type=Path, help="发布文件的输出目录")
     ap.add_argument("--cache", type=Path, default=Path.home() / ".cache/loreport-release",
-                    help="经校验的 Windows 运行依赖缓存")
+                    help="经校验的运行依赖缓存")
     ap.add_argument("--server-only", action="store_true", help="只构建服务器包，不下载嵌入式运行环境")
     opts = ap.parse_args()
     build(opts.ref, opts.tag, opts.output, opts.cache, (releases.SERVER,) if opts.server_only else releases.ASSETS)
