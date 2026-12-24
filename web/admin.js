@@ -223,6 +223,7 @@ function auditDetail({ action, details }) {
 const updateLabels = {
   current: "已是最新版本",
   available: "有新版本可用",
+  ahead: "本站版本高于官方正式版",
   different: "版本不同，需核对来源",
   tracking: "正在跟踪官方版本",
   changed: "官方仓库有新提交",
@@ -237,6 +238,8 @@ function watchUpdates(card, request, userId, onDenied) {
   const state = el("strong", {role: "status"});
   const build = el("code");
   const latest = el("code");
+  const source = document.createTextNode("官方 main ");
+  const download = el("a", {target: "_blank", rel: "noreferrer noopener", class: "admin-download"});
   const times = el("p", {class: "admin-check-time"});
   const hint = el("p", {class: "admin-version-note"});
   const error = el("p", {class: "admin-error", role: "alert"});
@@ -247,7 +250,7 @@ function watchUpdates(card, request, userId, onDenied) {
     el("div", {class: "admin-version-body"},
       el("div", {class: "admin-version-heading"}, el("h2", null, "部署更新"), state),
       el("p", {class: "admin-revisions"}, el("span", null, "本站 ", build),
-        el("span", null, "官方 main ", latest)),
+        el("span", null, source, latest)),
       times, hint, error),
     el("div", {class: "admin-version-actions"}, link, check, mark),
   );
@@ -261,17 +264,37 @@ function watchUpdates(card, request, userId, onDenied) {
     state.textContent = data.checking ? "正在检查…" :
       data.error ? "暂时无法检查" : updateLabels[data.state];
     card.classList.toggle("has-update", data.notify);
-    build.textContent = data.installed?.slice(0, 10) || "未标记";
-    latest.textContent = head?.slice(0, 10) || "待检查";
-    link.href = home + (behind ? "compare/" + data.installed + "..." + head : "commits/main/");
-    link.textContent = behind ? "查看版本差异 ↗" : "查看更新记录 ↗";
+    if (data.channel === "release") {
+      source.data = "官方正式版 ";
+      build.textContent = data.installed;
+      latest.textContent = head || "待检查";
+      link.hidden = !data.releaseUrl;
+      if (data.releaseUrl) link.href = data.releaseUrl;
+      else link.removeAttribute("href");
+      link.textContent = "查看版本说明 ↗";
+      if (behind && data.downloadUrl) {
+        download.href = data.downloadUrl;
+        download.textContent = "下载 " + data.asset;
+        if (!download.isConnected) link.before(download);
+      } else {
+        download.remove();
+      }
+    } else {
+      source.data = "官方 main ";
+      build.textContent = data.installed?.slice(0, 10) || "未标记";
+      latest.textContent = head?.slice(0, 10) || "待检查";
+      download.remove();
+      link.hidden = false;
+      link.href = home + (behind ? "compare/" + data.installed + "..." + head : "commits/main/");
+      link.textContent = behind ? "查看版本差异 ↗" : "查看更新记录 ↗";
+    }
     times.replaceChildren(el("span", null, "上次成功 " + date(data.checkedAt)),
       el("span", null, "下次检查 " + date(data.nextCheckAt)));
     hint.textContent = data.state === "different"
       ? "近期记录里没有本站的提交，可能使用了分支或较早的版本。请核对后再升级。"
       : !data.installed
         ? "未提供本站提交号。首次检查会记下远端版本，之后有变化时提醒你。"
-        : behind ? "升级前请备份数据库。检查时不会安装或重启。"
+        : behind ? "升级前请备份数据库。网页不会安装更新或重启服务。"
           : "仅部署者可见。每 6 小时自动检查一次。";
     error.textContent = data.error && !data.checking
       ? (head ? "上次检查结果为“" + updateLabels[data.state] + "”。" : "") + "稍后会自动重试。" : "";

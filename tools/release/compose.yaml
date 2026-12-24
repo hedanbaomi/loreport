@@ -1,0 +1,28 @@
+services:
+  app:
+    build:
+      context: ./versions/@TAG@
+    ports:
+      - "${LOREPORT_BIND:-127.0.0.1}:${LOREPORT_PORT:-18765}:18765"
+    environment:
+      BYOH_SECURE_COOKIE: "${BYOH_SECURE_COOKIE:-0}"
+      BYOH_TRUST_PROXY: "${BYOH_TRUST_PROXY:-}"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - data:/app/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
+    healthcheck:
+      test: ["CMD", "python", "-B", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18765/api/me',timeout=4).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 8s
+volumes:
+  data:

@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+cd "$root"
+tag=$(cat CURRENT)
+case "$tag" in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) echo 'CURRENT 格式错误' >&2; exit 1 ;;
+esac
+case "$tag" in *[!0-9.v]*) echo 'CURRENT 格式错误' >&2; exit 1;; esac
+app="$root/versions/$tag"
+if [ "${1:-}" = docker ]; then
+    shift
+    exec docker compose --project-directory "$root" -f "$app/compose.yaml" "$@"
+fi
+if command -v python3 >/dev/null 2>&1 && python3 -I -B -c 'import sys;sys.exit(sys.version_info < (3,11))'; then
+    exec python3 -E -s -B "$app/manager.py" "$@"
+fi
+case "${1:-}" in
+  update|check|verify|version)
+    if command -v docker >/dev/null 2>&1; then
+        exec docker run --rm --cap-drop ALL --security-opt no-new-privileges:true --read-only \
+            --user "$(id -u):$(id -g)" --mount "type=bind,source=$root,target=/install" \
+            python:3.13-slim python -B "/install/versions/$tag/manager.py" "$@"
+    fi ;;
+esac
+echo '启动需要 Python 3.11+ 和 venv，或用 ./loreport docker up -d --build。' >&2
+exit 1

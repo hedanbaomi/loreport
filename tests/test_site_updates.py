@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import admin
+import release_info
 import site_updates as updates
 from tests.test_notices import Sites
 from tests.test_room import Player
@@ -27,6 +28,77 @@ class MonitorTests(unittest.TestCase):
 
     def monitor(self, revision=A):
         return updates.Monitor(self.db, revision, download=self.download, clock=lambda: self.now)
+
+    def packaged(self, tag="v1.9.0", asset=release_info.WINDOWS):
+        return updates.Monitor(self.db, tag, asset=asset, download=self.download, clock=lambda: self.now)
+
+    def test_install_marker_selects_only_the_matching_source(self):
+        with patch.object(release_info, "read_install", return_value=None):
+            self.assertEqual(updates.Monitor.for_install(self.db, B).local, B)
+        with patch.object(release_info, "read_install", side_effect=ValueError("invalid marker")):
+            with self.assertRaises(ValueError):
+                updates.Monitor.for_install(self.db, B)
+        package = dict(tag="v1.9.0", revision=A, asset=release_info.SERVER, format=1)
+        with (patch.object(release_info, "read_install", return_value=package),
+              patch.object(release_info, "fetch_latest", return_value=({"tag": "v1.10.0"}, '"tag"')) as latest,
+              patch.object(updates, "fetch") as main):
+            m = updates.Monitor.for_install(self.db, B)
+            m._poll()
+            latest.assert_called_once_with(release_info.SERVER, "")
+            main.assert_not_called()
+            self.assertEqual(m.view()["installed"], "v1.9.0")
+            self.assertEqual(m.view()["downloadUrl"], release_info.asset_url("v1.10.0", release_info.SERVER))
+
+    def test_release_comparison_ack_and_distinct_caches(self):
+        self.monitor()._poll()
+        m = self.packaged()
+        self.assertEqual(m.view()["state"], "unknown")
+        self.assertEqual(m.view()["releaseUrl"], "")
+        for head, state in (("v1.8.10", "ahead"), ("v1.9.0", "current"), ("v1.10.0", "available")):
+            self.download.return_value = {"tag": head}, '"release"'
+            m._poll()
+            view = m.view()
+            self.assertEqual(view["channel"], "release")
+            self.assertEqual(view["state"], state)
+            self.assertEqual(view["notify"], state == "available")
+            self.assertEqual(bool(view["downloadUrl"]), state == "available")
+            self.assertEqual(view["releaseUrl"], release_info.page_url(head))
+        m.handle(True, {"op": "acknowledge", "head": "v1.10.0"})
+        restarted = self.packaged()
+        self.assertFalse(restarted.view()["notify"])
+        self.assertTrue(restarted.view()["downloadUrl"])
+        self.assertEqual(self.monitor().view()["head"], A)
+        self.assertEqual(self.packaged(asset=release_info.SERVER).view()["head"], "")
+        self.assertEqual(self.packaged("v1.10.0").view()["state"], "current")
+        self.assertFalse(self.packaged("v2.0.0").view()["notify"])
+        self.download.return_value = {"tag": "v1.10.1"}, '"new"'
+        restarted._poll()
+        with self.assertRaises(ValueError):
+            restarted.handle(True, {"op": "acknowledge", "head": "v1.10.0"})
+        self.assertTrue(restarted.view()["notify"])
+
+    def test_release_outage_etag_and_invalid_metadata(self):
+        m = self.packaged()
+        for tag in (A, "v1.10.0-rc.1", "v1.10.0/other", None):
+            m._cache.write_text(json.dumps({"history": [tag], "checked": self.now}))
+            self.assertEqual(self.packaged().view()["state"], "unknown")
+            self.download.return_value = {"tag": tag}, ""
+            m._poll()
+            self.assertTrue(m.view()["error"])
+            self.assertFalse(m.view()["downloadUrl"])
+        self.download.return_value = {"tag": "v1.10.0"}, '"release"'
+        m._poll()
+        self.download.side_effect = OSError("offline")
+        m._poll()
+        self.assertTrue(m.view()["error"])
+        self.assertTrue(m.view()["notify"])
+        self.assertFalse(m.handle(True, {"op": "check"})["checking"])
+        self.download.side_effect = None
+        self.download.return_value = None, '"release"'
+        m._poll()
+        self.download.assert_called_with('"release"')
+        self.assertEqual(m.view()["head"], "v1.10.0")
+        self.assertFalse(m.view()["error"])
 
     def test_same_tip_history_and_private_acknowledgement(self):
         m = self.monitor()
@@ -236,6 +308,24 @@ class OperatorVisibilityTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as caught:
             client.api(path, body)
         self.assertEqual(caught.exception.code, code)
+
+    def test_release_details_are_only_for_the_bound_operator(self):
+        monitor = updates.Monitor(self.path, "v1.0.0", asset=release_info.SERVER,
+                                  download=lambda _: ({"tag": "v1.0.1"}, ""))
+        self.site.server.app.updates = monitor
+        monitor._poll()
+        self.cli("deployer", "站长")
+        view = self.operator.api(self.update)
+        self.assertEqual(view["downloadUrl"], release_info.asset_url("v1.0.1", release_info.SERVER))
+        self.assertEqual(self.operator.api(self.inbox + self.id), {"items": [], "deploymentUpdate": True})
+        for client in (self.other, self.member):
+            own = client.api("/api/me")["user"]["id"]
+            self.denied(403, client, "/api/admin/updates?expectedUserId=" + own)
+            self.assertEqual(client.api(self.inbox + own), {"items": []})
+        self.denied(400, self.operator, self.update, {"op": "install"})
+        self.denied(400, self.operator, self.update, {"op": "acknowledge", "head": B})
+        self.operator.api(self.update, {"op": "acknowledge", "head": "v1.0.1"})
+        self.assertEqual(self.operator.api(self.inbox + self.id), {"items": []})
 
     def test_binding_is_local_and_does_not_confer_project_publishing(self):
         self.denied(403, self.operator, self.update)

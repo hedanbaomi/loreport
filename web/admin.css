@@ -911,3 +911,12 @@ a { color: inherit; }
 .admin-version .admin-error:empty, .admin-version [hidden] { display: none; }
 .admin-version-actions { gap: 10px; font-size: 14px; }
 .admin-version-actions a { color: var(--admin-dark); text-underline-offset: 3px; padding-block: 10px; }
+.admin-version-actions .admin-download {
+  background: var(--admin-dark);
+  color: var(--admin-surface);
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.admin-version-actions .admin-download:hover { text-decoration: underline; }

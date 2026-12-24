@@ -1,0 +1,32 @@
+幕间 Loreport @TAG@ · Linux / macOS / Docker
+
+在解压后的 Loreport 目录中操作。请选用下列一种方式，避免连到不同的数据库。
+
+使用 Python 3.11 或更新版本
+  ./loreport start
+
+首次运行自动创建虚拟环境并下载依赖。系统需提供 python3 及 venv。浏览器访问 http://127.0.0.1:18765/ 。用 Ctrl+C 停止服务。默认数据库在 data/byoh.sqlite3。
+
+  ./loreport admin create 站长
+  ./loreport admin deployer 站长
+  ./loreport backup
+  ./loreport check
+  ./loreport update
+
+先停止服务再执行 update。默认数据库会在切换版本前备份至 data/backups。请另行备份自定义数据库和安装在其他设备上的 AI 记忆。
+
+使用 Docker Compose v2
+  ./loreport docker up -d --build
+  ./loreport docker exec app python -m admin create 站长
+  ./loreport docker exec app python -m admin deployer 站长
+
+Docker 使用独立命名卷。更新前应先备份卷内数据库，保留原目录和项目名称。请勿执行 down -v。拉取新包后，重新构建并启动容器。
+
+  ./loreport update
+  ./loreport docker up -d --build
+
+两种方式均只监听本机。公网访问前请配置 HTTPS 和可信反向代理。只有本机指定的接收人看到网页更新提示。更新器只安装 GitHub 正式版，发现定制程序文件会停止。自行修改的项目请从源码合并、构建。
+
+使用手册 https://github.com/hedanbaomi/loreport/blob/@REVISION@/docs/releases.md
+对应源码 https://github.com/hedanbaomi/loreport/tree/@REVISION@
+代码采用 GNU AGPL-3.0，许可文件见 versions/@TAG@/LICENSE。

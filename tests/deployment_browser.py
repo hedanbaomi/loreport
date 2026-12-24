@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import admin
+import release_info
 import site_updates
 from tests.test_notices import Sites
 
@@ -198,13 +199,45 @@ def exercise(browser, folder, out):
         expect(card).not_to_contain_text("暂时无法检查")
         expect(card).not_to_contain_text("上次检查结果")
         expect(card.get_by_role("button", name="已知晓此版本")).to_be_hidden()
+        # The same private panel exposes the package matching this installation.
+        for p, asset, width in ((phone, release_info.WINDOWS, 390), (desktop, release_info.SERVER, 1440)):
+            tag = "v1.10.0"
+            packaged = site_updates.Monitor(db, "v1.9.0", asset=asset, download=lambda _: ({"tag": tag}, ""))
+            site.server.app.updates = packaged
+            packaged._poll()
+            p.goto(site.origin + "/admin")
+            panel = p.locator("[data-software-update]")
+            expect(panel).to_contain_text("本站 v1.9.0")
+            expect(panel).to_contain_text("官方正式版 v1.10.0")
+            expect(panel).not_to_contain_text("main")
+            download_link = panel.get_by_role("link", name="下载 " + asset)
+            expect(download_link).to_have_attribute("href", release_info.asset_url(tag, asset))
+            expect(download_link).to_have_attribute("rel", "noreferrer noopener")
+            expect(panel.get_by_role("link", name="查看版本说明")).to_have_attribute(
+                "href", release_info.page_url(tag))
+            screen(p, out, f"release-{width}")
+            mark = panel.get_by_role("button", name="已知晓此版本")
+            mark.click()
+            expect(mark).to_be_hidden()
+            expect(download_link).to_be_visible()
+            tag = "v1.11.0"
+            packaged._poll()
+            p.reload()
+            expect(mark).to_be_visible()
+            expect(download_link).to_have_attribute("href", release_info.asset_url(tag, asset))
+            tag = "v1.8.0"
+            packaged._poll()
+            p.reload()
+            expect(panel).to_contain_text("本站版本高于官方正式版")
+            expect(download_link).to_have_count(0)
+            expect(mark).to_be_hidden()
         admin.main(["--db", str(db), "deployer", "--clear"])
         desktop.reload()
         expect(desktop.locator(".admin-metrics")).to_be_visible()
         expect(desktop.locator("[data-software-update]")).to_have_count(0)
         assert not errors, errors
         assert len(calls) == 4
-        print("PASS Chrome operator hint, site-only controls, desktop/touch, roles, queued refresh, stale tab, outage, recovery and unbind")
+        print("PASS Chrome operator hint, site-only controls, desktop/touch, roles, queued refresh, stale tab, outage, release downloads, recovery and unbind")
 
 
 if __name__ == "__main__":

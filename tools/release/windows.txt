@@ -1,0 +1,30 @@
+幕间 Loreport @TAG@ · Windows x64
+
+启动
+把压缩包完整解压到一个可写的短路径，例如 D:\Games\Loreport。不要在压缩包预览窗口里直接运行。双击 Start.cmd，浏览器会打开 http://127.0.0.1:18765/ 。如未自动打开，请手动访问该网址。按 Ctrl+C 停止服务。无需单独安装 Python、Node.js 或 Docker。
+
+升级
+先停止服务。双击 Update.cmd，会核对官方正式版、下载同类安装包、校验文件、备份默认数据库，再切换版本。完成后双击 Start.cmd。没有新版时不会改动程序。请不要用新版压缩包直接覆盖现有目录。
+
+存档与备份
+默认数据库在 data\byoh.sqlite3，升级前的快照在 data\backups。请定期把备份另存到别的磁盘。版本目录只放程序，请勿放入战役文件。使用自定义 --db 的用户需要另行备份该数据库。AI 桥接的人格和记忆仍保留在各自设备上。
+
+常用命令
+在解压目录打开 PowerShell，按需执行下面的命令。账号名可以替换。已有站点管理员时无需重复创建。
+
+  .\loreport.cmd start --port 18766
+  .\loreport.cmd admin create 站长
+  .\loreport.cmd admin deployer 站长
+  .\loreport.cmd check
+  .\loreport.cmd backup
+  .\loreport.cmd verify
+
+网页更新提示只给在本机指定的接收人。访客和成员都可以从首页「公告」查看本站和项目公告。
+
+遇到问题
+如果程序文件被改动，更新器会停止。保留定制项目时，请下载对应源码自行合并和构建。若端口被占用，请试用上面的 18766 端口。对外开放前请先阅读 HTTPS 和可信代理说明。
+
+说明与源码
+使用手册 https://github.com/hedanbaomi/loreport/blob/@REVISION@/docs/releases.md
+对应源码 https://github.com/hedanbaomi/loreport/tree/@REVISION@
+代码采用 GNU AGPL-3.0。许可证、运行依赖来源及各自许可保留在 versions\@TAG@ 和其中的 runtime 目录。
