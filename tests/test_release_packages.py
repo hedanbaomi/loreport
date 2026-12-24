@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import release_info as info
-from tools import pack_release as pack
+from tools import linux_runtime, pack_release as pack
 from tools.release import manager
 
 
@@ -301,6 +301,11 @@ class Installer(unittest.TestCase):
 
 
 class ReleaseBuilder(unittest.TestCase):
+    def test_linux_stdlib_keeps_source_and_drops_distributor_caches(self):
+        self.assertTrue(linux_runtime._runtime_file("lib/python3.14/encodings/utf_8.py"))
+        self.assertFalse(linux_runtime._runtime_file("lib/python3.14/encodings/__pycache__/utf_8.cpython-314.pyc"))
+        self.assertFalse(linux_runtime._runtime_file("lib/python3.14/site-packages/pip/__init__.py"))
+
     def test_runtime_allowlist_does_not_copy_the_repository(self):
         root = Path(__file__).resolve().parents[1]
         files = {"Dockerfile": (root / "Dockerfile").read_bytes(),

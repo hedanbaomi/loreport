@@ -61,7 +61,7 @@ def runtime_files(files):
         path = Path(name)
         if (path.is_absolute() or ".." in path.parts or path.name.startswith(".")
                 or name.startswith(("data/", "tests/", "evidence/"))
-                or path.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".pem", ".key", ".log", ".deployer"}
+                or path.suffix.lower() in {".db", ".sqlite", ".sqlite3", ".pem", ".key", ".log", ".deployer", ".pyc", ".pyo"}
                 or name.endswith(".updates.json")):
             raise ValueError(f"不打包本地文件 {name}")
     result = {n: files[n] for n in sorted(names)}

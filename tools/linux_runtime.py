@@ -25,6 +25,8 @@ ARTIFACTS = (
 
 
 def _runtime_file(name):
+    if "__pycache__" in PurePosixPath(name).parts or name.endswith((".pyc", ".pyo")):
+        return False
     if name in {"bin/python3.14", "lib/libpython3.14.so.1.0", "lib/libncursesw.so.6", "lib/libpython3.so"}:
         return True
     prefix = "lib/python3.14/"
