@@ -55,6 +55,25 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(restarted.view()["head"], C)
         self.assertEqual(self.monitor(C).view()["state"], "current")
 
+    def test_losing_build_marker_tracks_previous_head_without_false_alert(self):
+        # A host can rebuild the same checkout without its revision build arg.
+        self.monitor(A)._poll()
+        unmarked = self.monitor("")
+        self.assertEqual(unmarked.view()["state"], "tracking")
+        self.assertFalse(unmarked.view()["notify"])
+        unmarked._poll()
+        self.assertFalse(self.monitor("").view()["notify"])
+        self.download.return_value = [B, A], ""
+        unmarked._poll()
+        self.assertTrue(self.monitor("").view()["notify"])
+        self.assertEqual(self.monitor("").view()["state"], "changed")
+        self.assertEqual(self.monitor(A).view()["state"], "available")
+        marked = self.monitor(A)
+        marked._poll()
+        self.assertTrue(self.monitor("").view()["notify"])
+        marked.handle(True, {"op": "acknowledge", "head": B})
+        self.assertFalse(self.monitor("").view()["notify"])
+
     def test_unmarked_archive_observes_changes_across_restarts(self):
         m = self.monitor("")
         self.assertEqual(m.view()["state"], "unknown")

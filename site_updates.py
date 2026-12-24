@@ -208,7 +208,14 @@ class Monitor:
                 return
             self._history = history
             self._checked = checked
-            if data.get("installed") == self.local and data.get("seen") == history[0]:
+            installed = data.get("installed")
+            seen = data.get("seen")
+            if not self.local:
+                # Losing a build marker is not an upstream change. Preserve
+                # pending updates, but don't alert for a tip we ran or acknowledged.
+                if history[0] in (installed, seen):
+                    self._ack = history[0]
+            elif installed == self.local and seen == history[0]:
                 self._ack = history[0]
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             pass
