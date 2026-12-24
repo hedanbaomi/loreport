@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import admin
+import site_updates
 import agent_accounts
 import campaign_library
 import character_library
@@ -322,8 +323,9 @@ def bridge_identity(state, seat, *, include_fresh=False):
 
 
 class App:
-    def __init__(self, db, runtime=None):
+    def __init__(self, db, runtime=None, updates=None):
         self.db = db
+        self.updates = updates
         self.projects = notices.ProjectSource()
         self.runtime = AppRuntime() if runtime is None else runtime
         self.db.bind_runtime(self.runtime.rooms)
@@ -1394,6 +1396,10 @@ class Handler:
         if path == "/api/rules" and not post:
             return self.send(200, rule_profiles.catalog())
         if path == "/api/notices/project" and not post:
+            if params.get("probe") == ["1"]:
+                return self.send(200, {"version": 1, "issuer": app.projects.instance, "items": []})
+            if not app.projects.ready():
+                return self.send(503, {"error": "公告源正在核对，请稍后再试"})
             with app.db.transaction() as con:
                 return self.send(200, notices.feed(con, app.projects))
         if path == "/api/notices" and not post:
@@ -1402,7 +1408,12 @@ class Handler:
                 user = app.user(con, session, required=False)
                 if "expectedUserId" in params and (not user or params["expectedUserId"] != [user["id"]]):
                     raise LoginNeeded()
-                return self.send(200, notices.inbox(con, user, app.projects))
+                result = notices.inbox(con, user, app.projects)
+                # Keep the operator prompt out of public notices, read receipts and feeds.
+                if (not bearer and user and "expectedUserId" in params and app.updates
+                        and app.updates.allows(con, user) and app.updates.view()["notify"]):
+                    result["deploymentUpdate"] = True
+                return self.send(200, result)
         if path == "/api/notices/read" and post:
             with app.db.transaction(True) as con:
                 user = app.user(con, session)
@@ -1465,10 +1476,31 @@ class Handler:
                 else:
                     result = media.set_agent_avatar(con, account, data["raw"])
             return self.send(200, result)
+        if path == "/api/admin/updates":
+            with app.db.transaction() as con:
+                actor = app.user(con, session)
+                admin.require_admin(actor)
+                if bearer or not app.updates or not app.updates.allows(con, actor):
+                    raise PermissionError("仅限本机指定的部署者")
+                if params.get("expectedUserId") != [actor["id"]]:
+                    raise LoginNeeded()
+                if set(params) != {"expectedUserId"}:
+                    raise ValueError("请求参数无效")
+            # Only enqueue a background check. This path never calls GitHub.
+            return self.send(200, app.updates.handle(post, data))
         if path == "/api/admin/notices":
             with app.db.transaction() as con:
                 admin.require_admin(app.user(con, session))
-            app.projects.refresh(app.db)
+                if bearer:
+                    raise PermissionError("请使用本人账号登录")
+            project_action = None
+            if post and data.get("scope") == "project" and data.get("op") in ("publish", "revoke"):
+                project_action = data["op"]
+            confirmed = app.projects.refresh(app.db, project_action=project_action)
+            if project_action and confirmed is None:
+                return self.send(503, {"error": "公告源正在核对，请稍后再试"})
+            if project_action and not confirmed:
+                raise PermissionError("未核实为幕间官方发布站，无法管理项目公告")
             with app.db.transaction(write=post) as con:
                 actor = app.user(con, session)
                 admin.require_admin(actor)
@@ -1485,6 +1517,9 @@ class Handler:
                         "SELECT site_role,disabled FROM users WHERE id=?", (account[1],)
                     ).fetchone()
                 result, _ = admin.handle(con, actor, path, post, params, data)
+                if (path == "/api/admin/dashboard" and not bearer and app.updates
+                        and app.updates.allows(con, actor)):
+                    result["canCheckUpdates"] = True
                 if account:
                     include_bridge = account[2] in ("password", "delete") or bool(
                         before and not before["disabled"] and result["disabled"]
@@ -2178,7 +2213,7 @@ async def dispatch(server, request):
 
 
 def make_server(
-    host, port, database, secure_cookie=False, *, runtime=None, trust_proxy=()
+    host, port, database, secure_cookie=False, *, runtime=None, trust_proxy=(), updates=None
 ):
     """Create a server that closes its database on normal shutdown."""
     trusted_proxies = parse_trusted_proxies(trust_proxy)
@@ -2187,7 +2222,7 @@ def make_server(
     try:
         return AsyncHTTPServer(
             (host, port),
-            App(db, runtime),
+            App(db, runtime, updates),
             dispatch,
             response,
             secure_cookie=secure_cookie,
@@ -2217,14 +2252,22 @@ if __name__ == "__main__":
         default=os.environ.get("BYOH_TRUST_PROXY", ""),
         help="可信反向代理 IP/CIDR（逗号分隔，也可通过 BYOH_TRUST_PROXY 设置）",
     )
+    parser.add_argument("--revision", default=os.environ.get("BYOH_REVISION", ""),
+                        help="部署的完整 Git 提交号。源码检出会自动识别")
     args = parser.parse_args()
+    try:
+        revision = site_updates.installed_revision(args.revision)
+    except ValueError as exc:
+        parser.error(str(exc))
+    updates = site_updates.Monitor(args.db, revision)
     with make_server(
         args.host,
         args.port,
         args.db,
         args.secure_cookie,
         trust_proxy=args.trust_proxy,
-    ) as server:
+        updates=updates,
+    ) as server, updates:
         print(f"BYOH http://{args.host}:{server.server_port}/", flush=True)
         try:
             server.serve_forever()

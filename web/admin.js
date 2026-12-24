@@ -220,6 +220,120 @@ function auditDetail({ action, details }) {
   return summary ? `<span class="admin-subline">${html(summary)}</span>` : "";
 }
 
+const updateLabels = {
+  current: "已是最新版本",
+  available: "有新版本可用",
+  different: "版本不同，需核对来源",
+  tracking: "正在跟踪官方版本",
+  changed: "官方仓库有新提交",
+  unknown: "尚未取得版本信息",
+};
+
+// Loading the admin page reads a local snapshot. Only an explicit click requests
+// an earlier background check. Keep this separate from publishing notices.
+function watchUpdates(card, request, userId, onDenied) {
+  const url = "/api/admin/updates?expectedUserId=" + encodeURIComponent(userId);
+  const home = "https://github.com/hedanbaomi/loreport/";
+  const state = el("strong", {role: "status"});
+  const build = el("code");
+  const latest = el("code");
+  const times = el("p", {class: "admin-check-time"});
+  const hint = el("p", {class: "admin-version-note"});
+  const error = el("p", {class: "admin-error", role: "alert"});
+  const check = el("button", {type: "button", class: "admin-button"}, "立即检查");
+  const mark = el("button", {type: "button", class: "admin-button"}, "已知晓此版本");
+  const link = el("a", {target: "_blank", rel: "noreferrer noopener"}, "查看更新记录 ↗");
+  card.append(
+    el("div", {class: "admin-version-body"},
+      el("div", {class: "admin-version-heading"}, el("h2", null, "部署更新"), state),
+      el("p", {class: "admin-revisions"}, el("span", null, "本站 ", build),
+        el("span", null, "官方 main ", latest)),
+      times, hint, error),
+    el("div", {class: "admin-version-actions"}, link, check, mark),
+  );
+  let timer;
+  let head;
+  let inflight;
+  let disposed = false;
+  function show(data) {
+    head = data.head;
+    const behind = data.state === "available";
+    state.textContent = data.checking ? "正在检查…" :
+      data.error ? "暂时无法检查" : updateLabels[data.state];
+    card.classList.toggle("has-update", data.notify);
+    build.textContent = data.installed?.slice(0, 10) || "未标记";
+    latest.textContent = head?.slice(0, 10) || "待检查";
+    link.href = home + (behind ? "compare/" + data.installed + "..." + head : "commits/main/");
+    link.textContent = behind ? "查看版本差异 ↗" : "查看更新记录 ↗";
+    times.replaceChildren(el("span", null, "上次成功 " + date(data.checkedAt)),
+      el("span", null, "下次检查 " + date(data.nextCheckAt)));
+    hint.textContent = data.state === "different"
+      ? "近期记录里没有本站的提交，可能使用了分支或较早的版本。请核对后再升级。"
+      : !data.installed
+        ? "未提供本站提交号。首次检查会记下远端版本，之后有变化时提醒你。"
+        : behind ? "升级前请备份数据库。检查时不会安装或重启。"
+          : "仅部署者可见。每 6 小时自动检查一次。";
+    error.textContent = data.error && !data.checking
+      ? (head ? "上次检查结果为“" + updateLabels[data.state] + "”。" : "") + "稍后会自动重试。" : "";
+    mark.hidden = !data.notify;
+    mark.disabled = data.checking;
+    const cooling = data.coolingDown;
+    check.disabled = data.checking || cooling;
+    check.textContent = data.checking ? "检查中…" : cooling ? "稍后可再检查" : "立即检查";
+    check.title = cooling ? "可在 " + date(data.canCheckAt) + " 后再次检查" : "";
+    card.hidden = false;
+  }
+  async function refresh(body) {
+    if (inflight || disposed || !card.isConnected) return;
+    clearTimeout(timer);
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 10000);
+    inflight = controller;
+    check.disabled = mark.disabled = true;
+    let wait = 60000;
+    try {
+      let data;
+      let notice = "";
+      try {
+        data = await request(url, body, controller.signal);
+      } catch (err) {
+        if (!body || err.status !== 400) throw err;
+        notice = err.message;
+        data = await request(url, undefined, controller.signal);
+      }
+      if (disposed || !card.isConnected) return;
+      show(data);
+      if (notice) error.textContent = notice;
+      if (data.checking) wait = 1600;
+    } catch (err) {
+      if (disposed || !card.isConnected) return;
+      if (err.status === 403 || err.status === 401) {
+        card.remove();
+        if (err.status === 401) onDenied();
+        return;
+      }
+      card.hidden = false;
+      check.disabled = false;
+      check.textContent = "重试";
+      mark.hidden = true;
+      error.textContent = "未能取得部署信息，请刷新重试。";
+    } finally {
+      clearTimeout(deadline);
+      inflight = null;
+      if (!disposed && card.isConnected) timer = setTimeout(refresh, wait);
+    }
+  }
+  check.onclick = () => refresh({op: "check"});
+  mark.onclick = () => refresh({op: "acknowledge", head});
+  check.disabled = mark.hidden = true;
+  refresh();
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    inflight?.abort();
+  };
+}
+
 function overview(dashboard, audit) {
   const { counts, settings, status } = dashboard;
   const stats = [
@@ -242,6 +356,7 @@ function overview(dashboard, audit) {
     <div><span>有效 AI 接入租约</span><strong>${number.format(counts.activeLeases)}</strong></div>
     ${button("前往设置 ↗", 'data-section="settings"')}
   </section>
+  ${dashboard.canCheckUpdates === true ? '<section class="admin-surface admin-version" aria-label="部署更新" data-software-update hidden></section>' : ""}
   <dl class="admin-metrics" aria-label="站点统计">${stats
     .map(
       ([label, value, sub]) =>
@@ -505,6 +620,7 @@ export function mountAdmin(
   let listPage = 1;
   let loadVersion = 0;
   let validation;
+  let stopUpdates;
   let mutating = false;
 
   const toolbar = `<header class="admin-toolbar">
@@ -548,9 +664,9 @@ export function mountAdmin(
   const dialog = find(".admin-dialog");
   const status = find("[data-status]");
   const errorMessage = find("[data-error]");
-  const request = (path, body) =>
+  const request = (path, body, requestSignal = signal) =>
     requestJson(path, {
-      signal,
+      signal: requestSignal,
       cache: "no-store",
       ...(body === undefined
         ? {}
@@ -608,6 +724,8 @@ export function mountAdmin(
   }
 
   async function load() {
+    stopUpdates?.();
+    stopUpdates = undefined;
     const current = ++loadVersion;
     const [label, description] = sections[section];
     find("[data-section-description]").textContent = description;
@@ -667,6 +785,8 @@ export function mountAdmin(
       if (signal.aborted || current !== loadVersion) return;
       content.innerHTML = markup;
       if (section === "overview") {
+        const version = content.querySelector("[data-software-update]");
+        if (version) stopUpdates = watchUpdates(version, request, user.id, onDenied);
         const icons = ["group", "key", "die", "clock"];
         content.querySelectorAll(".admin-metrics dt").forEach((label, index) => {
           label.prepend(glyph(icons[index]));
@@ -1073,6 +1193,7 @@ export function mountAdmin(
     validateSession,
     hasOpenTokenModal,
     destroy() {
+      stopUpdates?.();
       lifetime.abort();
       clearInterval(validationTimer);
       if (dialog.open) dialog.close();

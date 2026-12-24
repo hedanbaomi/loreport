@@ -30,3 +30,5 @@ playwright-report/
 !/evidence/backend-load/after-*-run*.json
 /evidence/**/*.html
 /evidence/**/*.png
+*.deployer
+*.updates.json

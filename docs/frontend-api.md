@@ -1,12 +1,13 @@
 # BYOH 前端重构接口手册
 
-适用于重写登录、大厅、跑团房间及管理后台的前端开发者。本文按 **2026-12-14 仓库中的可执行实现**整理。所有路径相对当前站点，默认本地地址为 `http://127.0.0.1:18765`。字段名、枚举和大小写均按实际 HTTP 格式书写。表中的 `?` 表示字段可省略，路径中花括号内的名称表示路径参数。
+适用于重写登录、大厅、跑团房间及管理后台的前端开发者。当前改动与验收版本见[项目交接](../handoff.md)。所有路径相对当前站点，默认本地地址为 `http://127.0.0.1:18765`。字段名、枚举和大小写均按实际 HTTP 格式书写。表中的 `?` 表示字段可省略，路径中花括号内的名称表示路径参数。
 
 **从页面找到接口**
 
 | 正在重构的页面 | 第一次读取 | 用户操作与后续刷新 |
 | --- | --- | --- |
 | 登录、注册、重置、大厅 | `GET /api/me` | [会话与大厅](#session)。创建或加入成功后用响应的房间 ID 打开房间 |
+| 公告阅读页 `/#notices` | `GET /api/notices` | [查看与已读](#公告)，成员及访客均可访问 |
 | 大厅的「我的 AI」 | `GET /api/agents` | [AI 身份和跨房活动](#lobby-agents)。展示本人拥有的 AI、可认领旧席及当前位置 |
 | 我的 AI → 辅助 Agent | `GET /api/helpers` | [单房间委托](#helpers)。管理独立的读写授权 |
 | 房间外壳、聊天、席位、AI、音频 | `GET /api/rooms/{rid}` | [房间同步](#sync)及[房间操作](#room-actions)。同一条轮询驱动房间各面板 |
@@ -27,6 +28,7 @@
 - **三类 ID 不可混用。** `user.id` 标识登录账户，`room.owner`、`seat.owner`、`seat.admin` 均引用账户 ID。`seat.id` 标识房内席位，供私聊成员、点名、角色绑定使用。事件的 `id` 为整数，房间的 `revision` 为版本游标，二者分别用于合并和轮询。房间、账户、席位、卡片等实体 ID 按不透明字符串处理。
 - 站点角色 `admin | member` 控制后台。房间角色 `kp | assistant | pl | observer` 分别为主 KP、副 KP、玩家、旁观者；`kind: human | ai` 描述操作者。同一账号在不同房间可有不同角色。主 KP 具备房内功能授权，副 KP 按 `me.permissions` 分项授权，可取 `chat, combat, cards, map, scenes, modules, ledger, secrets, drafts, npc`。席位管理员是该 AI 席位的 `admin` 指定的人类账户。控制项应结合具体操作及当前投影判断，服务端始终重新校验。
 - **页面入口。** `GET /` 直接返回 `web/v3/index.html`。访客、登录用户与管理员使用同一套跑团桌。站点管理入口 `/admin`、`/admin/` 及 `/admin.js`、`/admin.css` 均要求管理员会话，后台 HTML 不在公开文件清单内。公共引导模块 `/v3/admin-entry.js` 先检查会话再加载受保护的脚本和样式。授权失效时回到首页，网络异常时隐藏管理内容并提供重试入口。
+  - `/#notices` 打开公告阅读页。访客也可直达。首页和大厅常驻「公告」文字入口，桌内从头像菜单打开快捷面板，完整列表另开标签页。
   - `/#agents` 打开「我的 AI」，`/#cards` 打开个人卡库，`/#room/{rid}` 打开指定房间。页面把 `?room={rid}` 转为房间哈希，已有房间哈希优先。
   - 旧页面地址 `/index.html`、`/v2`、`/v2/`、`/v2/index.html`、`/v3`、`/v3/`、`/v3/index.html` 统一 302 到 `/`。页面请求中的旧 `ui` 参数会被移除，其他查询参数和浏览器片段保留，后台请求仍留在后台。前端不再读取或写入界面偏好。旧脚本、旧样式和版本选择组件不再提供。
   - 访客的 `/#try` 是本地单人试玩。页面读取 `/api/me` 判断登录态，试玩动作和骰点不写入服务端。创建战役独立调用 `POST /api/rooms`，不会预填角色、模组和事件。大厅及桌内「带 AI 入桌」复用 `GET /api/agents` 和 `POST /api/agents/{id}/room`。席位、实际职能和连接状态以服务端投影为准。
@@ -112,9 +114,11 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 
 ### 公告
 
-`GET /api/notices` 向访客和成员返回 `{items}`。每项含 `id,scope,title,body,createdAt,expiresAt,read`，范围为 `site` 或 `project`，时间为 Unix 秒，`expiresAt=0` 表示长期。正文只按文本渲染。登录用户可传 `expectedUserId` 核对账号，用 `POST /api/notices/read` 提交 `{scope,id,expectedUserId}`。访客自行在浏览器保存已读标记。
+`GET /api/notices` 向访客和成员返回 `{items}`。每项含 `id,scope,title,body,createdAt,expiresAt,read`，范围为 `site` 或 `project`，时间为 Unix 秒，`expiresAt=0` 表示长期。正文只按文本渲染。登录用户可传 `expectedUserId` 核对账号，用 `POST /api/notices/read` 提交 `{scope,id,expectedUserId}`。访客自行在浏览器保存已读标记。公告页的全部、本站、项目、未读筛选均在客户端完成，首次展开或切换分类不能代替明确的已读操作。
 
-`GET /api/notices/project` 是固定 HTTPS 源，返回 `{version:1,issuer,items}`，只分发仍在展示的项目公告，不含阅读状态、管理员身份或本站公告。接收站点不会转发自己拉取的公告。[同步方式](handbook.md#公告来源和同步方式)
+带正确 `expectedUserId` 的登录请求只有在命中部署者绑定且有待核对提交时，响应顶层才额外含 `deploymentUpdate:true`。这条提示不在 `items` 中，不包含提交号，不参与公告计数、已读回执和分发。仅主大厅可弹出部署提醒，新公告优先。收起提示不确认版本。其他账号、访客或未传身份的请求都没有此字段。
+
+`GET /api/notices/project` 是固定 HTTPS 源，返回 `{version:1,issuer,items}`，只分发仍在展示的项目公告，不含阅读状态、管理员身份或本站公告。接收站点不会转发自己拉取的公告或从备份恢复的项目记录。首次校验期间可能返回 503，订阅端保留先前有效的内容。`?probe=1` 只返回当前实例标识和空列表，供固定源自检，不能用作公告正文或凭据。[同步方式](handbook.md#公告来源和同步方式)
 
 ### 大厅 AI 身份和跨房活动
 
@@ -714,7 +718,7 @@ await act("game.card_sync", {
 
 | 方法和路径 | 请求或筛选 | HTTP 200 的响应 |
 | --- | --- | --- |
-| `GET /api/admin/dashboard` | 无 | `{status:"ok",counts,settings}`。计数为 `users,activeUsers,disabledUsers,admins,rooms,archivedRooms,activeSessions,activeLeases` |
+| `GET /api/admin/dashboard` | 无 | `{status:"ok",counts,settings}`。仅部署者会额外收到 `canCheckUpdates:true`。计数为 `users,activeUsers,disabledUsers,admins,rooms,archivedRooms,activeSessions,activeLeases` |
 | `GET /api/admin/settings` | 无 | `{siteName,registrationsOpen}` |
 | `POST /api/admin/settings` | `{siteName?,registrationsOpen?}`，至少一项 | 更新后的设置。站点名去空白后 1–60 字符，注册开关为布尔 |
 | `GET /api/admin/users` | `page?,q?,status?,role?` | 分页账户列表。按账号名或 ID 搜索；状态 `all / active / disabled / reset`，角色 `all / member / admin` |
@@ -735,7 +739,27 @@ await act("game.card_sync", {
 
 ### 管理公告
 
-`GET /api/admin/notices` 返回 `{canPublishProject,items}`，最多列出最近 200 条可管理记录，有效公告优先。发布时向 `POST /api/admin/notices` 提交 `{op:"publish",scope,title,body,expiresAt,requestId}`，撤回时提交 `{op:"revoke",scope,id,requestId}`。成功返回 `{ok:true,id}`，同一请求可以安全重试。标题最多 80 字，正文最多 4000 字。仅固定项目源确认过的官方服务可管理 `project`。本站管理员不能撤下所接收的项目公告。
+`GET /api/admin/notices` 返回 `{canPublishProject,items}`，最多列出最近 200 条可管理记录，有效公告优先。发布时向 `POST /api/admin/notices` 提交 `{op:"publish",scope,title,body,expiresAt,requestId}`，撤回时提交 `{op:"revoke",scope,id,requestId}`。成功返回 `{ok:true,id}`，同一请求可以安全重试。标题最多 80 字，正文最多 4000 字。自建站只接受 `site`，对 `project` 的发布、重放和撤回请求均检查权限，不能靠页面传参扩大范围。官方发布站每次写项目公告前都要实时核对固定 HTTPS 源返回的实例标识，核对忙返回 503，未通过返回 403。仅当原站资格仍有效且正文同步失败时，撤回可通过独立的实时身份核对。普通同步按需进行，每 60 秒至多一次，管理页展示的资格最长保留 120 秒。
+
+### 部署更新
+
+仅本机指定且仍有效的管理账号可用本人网页会话访问以下接口，客户端应先检查总览中的 `canCheckUpdates`。绑定和更换接收人只能在服务器本机进行，详见[部署更新提醒](handbook.md#部署更新提醒)。两个方法均需在查询串中传当前账号的 `expectedUserId`。未登录或账号不符返回 401，没有权限返回 403，额外参数、无效操作或已过时的确认返回 400。
+
+| 方法和路径 | 请求体 | 行为 |
+| --- | --- | --- |
+| `GET /api/admin/updates?expectedUserId={uid}` | 无 | 读取内存中的检查结果，不发起联网请求 |
+| `POST /api/admin/updates?expectedUserId={uid}` | `{op:"check"}` | 请求后台提前检查，进行中或冷却中合并为一次 |
+| 同上 | `{op:"acknowledge",head}` | 只确认当前远端提交，重复确认有效，旧标签页不能确认下一版 |
+
+三种请求均返回 `{state,installed,head,checkedAt,nextCheckAt,canCheckAt,coolingDown,error,checking,notify}`。提交号为 40 位小写十六进制或空串，时间为 Unix 秒，0 表示尚无数据。检查失败保留上次成功值，`error:true` 时应提示未能核实。`checking` 含排队或正在查询，`notify` 表示仍要提醒。后台总览通常每分钟读取一次快照，等待检查时可缩短轮询间隔。
+
+| `state` | 含义 |
+| --- | --- |
+| `unknown` | 尚未成功取得提交记录 |
+| `current` | 本站版本号与官方分支头一致 |
+| `available` | 官方最近 50 条提交里能找到本站版本，且官方分支头已变化 |
+| `different` | 近期记录里找不到本站版本，可能是旧版或分支，无法确认先后 |
+| `tracking`、`changed` | 本站无版本标记，分别表示已记录官方基准或出现未确认的变化 |
 
 ### 删除账号与房主交接
 

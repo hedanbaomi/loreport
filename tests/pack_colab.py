@@ -28,6 +28,7 @@ FILES = (
     "site_guides.py",
     "rule_profiles.py",
     "notices.py",
+    "site_updates.py",
     "social.py",
     "room.py",
     "storage.py",

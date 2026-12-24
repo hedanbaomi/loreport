@@ -2,6 +2,7 @@
 !requirements.txt
 !Dockerfile
 !server.py
+!site_updates.py
 !rule_profiles.py
 !social.py
 !notices.py

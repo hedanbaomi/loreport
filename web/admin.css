@@ -874,3 +874,40 @@ a { color: inherit; }
 @media (max-width: 820px) {
   .admin-notices { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Operational metadata is rendered only for the explicitly selected account. */
+.admin-version:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px 30px;
+  margin-top: 18px;
+}
+.admin-version.has-update { border-left: 4px solid var(--admin-warning); }
+.admin-version-body { flex: 1 1 360px; min-width: 0; }
+.admin-version-heading, .admin-version-actions, .admin-revisions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+.admin-version-heading h2 { margin: 0; font: 400 24px var(--serif); }
+.admin-version .admin-check-time { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.admin-version .admin-check-time span { white-space: nowrap; }
+.admin-version-heading strong { color: var(--admin-dark); font-size: 14px; }
+.has-update .admin-version-heading strong {
+  padding: 3px 10px;
+  border-radius: 99px;
+  font-size: 13px;
+  color: var(--admin-danger);
+  background: var(--admin-warning-bg);
+}
+.admin-version .admin-revisions { margin: 8px 0 6px; font-size: 14px; }
+.admin-revisions code { font: 600 13px var(--mono); color: var(--admin-dark); font-variant-numeric: tabular-nums; }
+.admin-version :is(.admin-check-time,.admin-version-note,.admin-error) {
+  font-size: 13px; margin: 3px 0 0; overflow-wrap: anywhere;
+}
+.admin-version :is(.admin-check-time,.admin-version-note) { color: var(--c-muted); }
+.admin-version .admin-error:empty, .admin-version [hidden] { display: none; }
+.admin-version-actions { gap: 10px; font-size: 14px; }
+.admin-version-actions a { color: var(--admin-dark); text-underline-offset: 3px; padding-block: 10px; }

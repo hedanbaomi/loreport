@@ -16,6 +16,7 @@ import character_library
 import media
 import room as rooms
 import scheduler
+import site_updates
 import social
 from storage import (
     ACTIVE_ACCOUNT,
@@ -870,6 +871,10 @@ def main(argv=None):
     commands.add_parser("reset", help="通过本机终端重置现有账户口令").add_argument(
         "name"
     )
+    deployer = commands.add_parser("deployer", help="仅本机可指定接收版本提醒的管理员")
+    target = deployer.add_mutually_exclusive_group(required=True)
+    target.add_argument("name", nargs="?", help="现有站点管理员账号名")
+    target.add_argument("--clear", action="store_true", help="解除网页提醒接收人，保留服务日志")
     remove = commands.add_parser("delete", help="预览删除范围，确认后永久删除账号及其名下 AI")
     remove.add_argument("name", help="目标账号名")
     remove.add_argument("--preview", action="store_true", help="仅预览，不执行删除")
@@ -879,6 +884,10 @@ def main(argv=None):
     transfer.add_argument("successor_id", help="预览中的接任人账号 ID")
     args = parser.parse_args(argv)
     try:
+        if args.command == "deployer":
+            site_updates.bind(args.db, None if args.clear else account_name(args.name))
+            print("已解除网页更新提醒绑定。" if args.clear else "已指定接收更新提醒的管理员。")
+            return
         name = account_name(args.name)
         actor = {"name": "本机操作员 · " + getpass.getuser()}
         if args.command in ("delete", "transfer-room"):
@@ -915,6 +924,8 @@ def main(argv=None):
     except (ValueError, PermissionError, LookupError, sqlite3.Error, OSError) as exc:
         parser.exit(1, f"{exc}\n")
     print("已完成。")
+    if args.command in ("create", "grant"):
+        print("若由此账号接收网页更新提醒，请在本机将上述子命令改为 deployer 后再运行。")
 
 
 if __name__ == "__main__":

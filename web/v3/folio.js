@@ -339,9 +339,10 @@ async function show(intent = "") {
     );
     const nav = el("div", { class: "nav-tools" }, help, repository);
     bar.append(start, nav);
-    const mode = user ? (roomId ? "table" : "club") : "guest";
+    const reading = !roomId && url.hash === "#notices";
+    const mode = reading ? "notices" : user ? (roomId ? "table" : "club") : "guest";
     document.body.dataset.view = mode;
-    const notices = mountNotices({ nav, current, user, view: mode, onAuthInvalid: handleAuthExpired });
+    const notices = mountNotices({ nav, page, current, user, view: mode, onAuthInvalid: handleAuthExpired });
     const count = el("span", { class: "inbox-count", hidden: true, "aria-hidden": "true" });
     const onCounts = ({ unread, pending }) => {
       const total = unread + pending;
@@ -350,9 +351,9 @@ async function show(intent = "") {
       const trigger = roomId ? nav.querySelector(".avatar") : count.closest(".friends-link");
       if (trigger) trigger.title = total ? `${unread} 条未读私聊，${pending} 条好友申请` : roomId ? user.name : "好友与私聊";
     };
-    const stop = user && (roomId || !friends) ? watchInbox(user, current, onCounts) : null;
+    const stop = user && !reading && (roomId || !friends) ? watchInbox(user, current, onCounts) : null;
     closeExtras = () => { notices.dispose(); stop?.(); };
-    document.title = (settings.siteName || "幕间") + " · Loreport 在线跑团";
+    document.title = (reading ? "公告 · " : "") + (settings.siteName || "幕间") + " · Loreport 在线跑团";
     if (!user) {
       const showLogin = (next) => signIn(settings || {}, current, next);
       const play = action("登录", () => showLogin(), "solid login");
@@ -362,6 +363,7 @@ async function show(intent = "") {
       nav.insertBefore(ai, help);
       nav.append(play);
       bar.insertBefore(el("span", { class: "subtitle" }, "多人在线跑团"), nav);
+      if (reading) return;
       if (location.hash === "#try") {
         cleanup = playCase(page, () => showLogin());
       } else {
@@ -387,6 +389,7 @@ async function show(intent = "") {
         accountBtn: account, current, openNotices: roomId ? notices.open : null, inbox: count,
       }));
       nav.append(account);
+      if (reading) return;
       if (roomId) {
         nav.append(count);
         const { mountTable } = await import("./table.js");
