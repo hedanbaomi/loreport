@@ -60,6 +60,8 @@
 
 ## 代码与素材许可
 
+[README 中的致谢](../README.md#战棋设计致谢)记录了设计参考。核对上述版本及幕间的战棋实现后，未发现随幕间分发的上游代码或美术。今后若引入 PlanarAlly、GameTable 或 Glenmoor Story 的软件副本或实质性部分，应按 [MIT 许可](https://opensource.org/license/mit)随副本保留原版权声明和许可声明。只列项目名或仓库链接无法代替这些声明。MapTool 的[测距工具](https://github.com/RPTools/maptool/blob/4b9450efb946528609d43d5d239c302e99178159/src/main/java/net/rptools/maptool/client/tool/MeasureTool.java#L1-L14)等源文件标明适用 AGPL 第 3 版或更高版本。
+
 | 项目 | 根许可 | 美术和内容的核查范围 |
 | --- | --- | --- |
 | PlanarAlly | [MIT](https://github.com/Kruptein/PlanarAlly/blob/8b929895a1279b53d1fdd436d5316e34db9ec612/LICENSE) | [字体目录](https://github.com/Kruptein/PlanarAlly/blob/8b929895a1279b53d1fdd436d5316e34db9ec612/client/src/core/fonts/LICENSE.txt)另附 Apache 2.0。未确认其他插画可单独分发。 |

@@ -252,4 +252,24 @@ py -3.11 -m loreport_cli --profile keeper room list
 
 ## 开源协议
 
-代码按 [GNU AGPL-3.0](LICENSE) 发布。通过网络提供修改版服务时，请留意许可证第 13 条。美术素材的授权需单独核对，参见[素材来源说明](docs/tactical-references.md)。
+幕间的代码按 [GNU AGPL-3.0](LICENSE) 发布。通过网络提供修改版服务时，请按第 13 条向远程用户提供获取该版本对应源码的途径。
+
+### 战棋设计致谢
+
+感谢以下项目的作者和贡献者。幕间在自己的战斗引擎上实现了这些交互，没有引入这四个项目的源码或美术。具体版本和文件见[源码对照记录](docs/tactical-references.md)。
+
+| 项目与作者 | 参考的设计 |
+| --- | --- |
+| [PlanarAlly](https://github.com/Kruptein/PlanarAlly) · [MIT](https://github.com/Kruptein/PlanarAlly/blob/8b929895a1279b53d1fdd436d5316e34db9ec612/LICENSE)<br>Darragh Van Tichelen | 地图分层、门窗、光照与视野 |
+| [GameTable](https://github.com/mnavas/gametable) · [MIT](https://github.com/mnavas/gametable/blob/d7c4372737da7caf3c9ef465faf30e19ef542be4/LICENSE)<br>GameTable 团队 | 战役素材管理、主持和玩家各自可见的内容 |
+| [Glenmoor Story](https://github.com/hyunghwan/glenmoor-story) · [MIT](https://github.com/hyunghwan/glenmoor-story/blob/f9b3f77b7e091a31fc437246a0c9489913e996c0/LICENSE)<br>Glenmoor Story contributors | 等距地图、路径预览与攻击演出 |
+| [MapTool](https://github.com/RPTools/maptool) · [AGPL-3.0-or-later](https://github.com/RPTools/maptool/blob/4b9450efb946528609d43d5d239c302e99178159/src/main/java/net/rptools/maptool/client/tool/MeasureTool.java#L1-L14)<br>RPTools.net 开发团队 | 棋子状态、测距、地图与规则分离 |
+
+### 依赖、字体与图鉴
+
+- **h11** 负责处理 HTTP，作者为 Nathaniel J. Smith 和其他贡献者，采用 [MIT 许可](https://github.com/python-hyper/h11/blob/v0.16.0/LICENSE.txt)。
+- **Pillow** 负责处理图片，由 Jeffrey “Alex” Clark 和其他贡献者基于 PIL 开发。PIL 的作者包括 Secret Labs AB、Fredrik Lundh 和其他贡献者。详见 [Pillow 和 PIL 的许可](https://github.com/python-pillow/Pillow/blob/main/LICENSE)。
+- 标题字体 **Loreport Stage** 由 atelierAnchor 的[得意黑 v2.0.1](https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1) 裁剪并改名，随附 [SIL OFL 1.1 许可](web/v3/media/SmileySans-LICENSE.txt)。
+- 怪物图鉴按需加载 Oozejar 的《Illustrated Bestiary》、The Battle for Wesnoth 美术团队和 Wikimedia Commons 作者的作品。使用图片前请查看[图源、改动和许可](docs/tactical-maps.md#角色立绘与公开怪物图鉴)，也可以在[图鉴索引](web/v3/media/monsters.json)里按名称查找。
+
+分发含第三方组件的安装包或镜像时，请保留相应版本的版权声明和许可文件。

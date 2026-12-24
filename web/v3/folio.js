@@ -285,7 +285,20 @@ async function show(intent = "") {
     const start = brand();
     const help = action(el("span", null, "玩法说明"), guide, "quiet help-key", "book");
     help.setAttribute("aria-label", "玩法说明");
-    const nav = el("div", { class: "nav-tools" }, help);
+    const repository = el(
+      "a",
+      {
+        class: "text-link repo-link",
+        href: "https://github.com/hedanbaomi/loreport",
+        target: "_blank",
+        rel: "noopener noreferrer",
+        "aria-label": "GitHub 仓库（在新标签页打开）",
+        title: "在新标签页打开幕间的 GitHub 仓库",
+      },
+      "GitHub",
+      glyph("go", 16),
+    );
+    const nav = el("div", { class: "nav-tools" }, help, repository);
     bar.append(start, nav);
     const mode = user ? (roomId ? "table" : "club") : "guest";
     document.body.dataset.view = mode;
