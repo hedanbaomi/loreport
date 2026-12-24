@@ -238,6 +238,9 @@ def exercise(browser, base, out):
         data={"change":{"kind":"core", "key":"HP", "action":"delta", "value":-1}}))
     review = gm.locator(".table-reviews").get_by_text("改卡待审 1")
     expect(review).to_be_visible()
+    gm.set_viewport_size({"width": 320, "height": 568})
+    expect(gm.get_by_role("link", name="GitHub 仓库")).to_be_in_viewport(ratio=1)
+    expect(review).to_be_in_viewport(ratio=1)
     review.click()
     expect(gm.locator(".work-pane .game-pending-item")).to_be_visible()
     api(mobile, base, path + "/action", dict(op="game.request_cancel", id=token_hex(16),

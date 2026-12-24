@@ -2,7 +2,15 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-24（玩家入门与 AI 助手速读）
+## 当前交接点 · 2026-12-24（GitHub 入口与开源署名）
+
+- `web/v3/folio.js`、`web/v3/paper.css`、`web/v3/desk.css` 在共用顶栏提供 GitHub 链接。打开新标签页，保留当前战役与草稿。小屏有待审申请时另起一行，避免长频道名盖住审批按钮。未改接口、静态资源白名单或权限。
+- `README.md`、`docs/tactical-references.md` 区分设计参考和实际依赖。检查四个上游固定版本的文件清单及 37 份参考源码，未发现相同文件或直接复制的代码段。图鉴 105 项均可查到作者、来源和许可，未逐张重新审定原图权属。
+- `node --check web/v3/folio.js`、`git diff --check` 通过。`py -3.11 -B -m unittest discover -s tests -k test_admin. -k test_async_server.AsyncRoomHTTP.test_deep_link -k test_async_server.AsyncRoomHTTP.test_static_routing -k test_async_server.AsyncRoomHTTP.test_retired_ui -v` 通过 11 项，另用 `-p test_docker_context.py` 通过 1 项，均无跳过。
+- `py -3.11 -B -u tests/v3_browser_acceptance.py --screenshots <输出目录>` 与 `py -3.11 -B -u tests/tactical_effects_browser.py` 两套通过、0 跳过。前者在本地拦截新标签页并检查草稿，后者在 320 像素宽的主持界面点击真实待审项。另用 Chrome 键盘和触屏模拟各打开一次公开仓库，确认来源和 opener 为空。含模拟长私聊名、双待审和重连在内的 182 组顶栏布局检查通过。
+- Marked 与 github-slugger 校验 146 处相对引用（含 89 个页内定位），Chrome 本地预览署名区 1200、390、320 像素均通过。Ubuntu 本地 `docker build --force-rm --pull=false -q .` 后以 `docker run --rm --read-only --network none` 检查 h11 0.16.0、Pillow 13.0.0、字体许可和两份桥接下载包。未发布镜像或部署站点。
+
+## 上一交接点 · 2026-12-24（玩家入门与 AI 助手速读）
 
 - `README.md` 按试玩、入团、主持、自建和 AI 接入组织，列出 Windows、macOS/Linux、Docker 安装方法，覆盖 `server.py` 的五项配置与两个环境变量。`README-AI.md` 分开说明独立 AI 席位、辅助授权、原设备恢复和开发入口。详细使用说明移至 `docs/handbook.md`，修正 `docs/frontend-api.md` 和 `bridge/README.md` 的链接。仅改文档。
 - `py -3.11 -B -m unittest discover -s tests -v -k test_cli. -k test_bridge_https. -k test_docker_context. -k test_helper_client. -k test_auto_host.` 共 147 通过、0 跳过。分别运行 `py -3.11 -B -u tests/v3_browser_acceptance.py`、`tests/agent_onboarding_browser.py`、`tests/tactical_workshop_browser.py`，3 个 Chrome 脚本通过，0 跳过。本地临时战役另按教程走通注册邀请、聆听 60 录卡审批、公开检定、地图预览及两种 HTML 导出，5 组通过。桥接使用脚本应答，未调用真实模型。

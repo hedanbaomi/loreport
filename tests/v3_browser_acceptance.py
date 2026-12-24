@@ -58,6 +58,31 @@ def check_layout(page, widths):
             width,
             height,
         )
+        expect(page.get_by_role("link", name="GitHub 仓库")).to_be_in_viewport(ratio=1)
+
+
+def check_repository_link(page, *, touch):
+    url = "https://github.com/hedanbaomi/loreport"
+    link = page.get_by_role("link", name="GitHub 仓库")
+    expect(link).to_have_attribute("href", url)
+    expect(link).to_have_attribute("target", "_blank")
+    # Intercept the new tab's first request, keeping acceptance fully local.
+    page.context.route(url, lambda route: route.fulfill(content_type="text/html", body="OK"), times=1)
+    room = page.url
+    editor = page.get_by_test_id("composer-input")
+    editor.fill("未发送的草稿")
+    with page.expect_popup() as opened:
+        if touch:
+            link.tap()
+        else:
+            link.press("Enter")
+    popup = opened.value
+    popup.wait_for_url(url, wait_until="domcontentloaded", timeout=6500)
+    assert popup.evaluate('window.opener === null && document.referrer === ""')
+    popup.close()
+    expect(page).to_have_url(room)
+    expect(editor).to_have_value("未发送的草稿")
+    editor.clear()
 
 
 def trial(page):
@@ -490,6 +515,8 @@ def acceptance(base, browser, screenshots=None):
         expect(page.locator(".party-list li")).to_have_count(2)
         expect(phone.get_by_test_id("main-timeline")).to_be_visible()
         capture(phone, "fresh-room-mobile")
+        check_repository_link(page, touch=False)
+        check_repository_link(phone, touch=True)
         speak(page, "楼道里很静，深处突然传来一连串敲击声。")
         expect(phone.get_by_test_id("main-timeline")).to_contain_text("敲击声")
         speak(phone, "我蹲下来，把耳朵贴近木地板。")
