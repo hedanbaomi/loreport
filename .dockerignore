@@ -2,6 +2,9 @@
 !requirements.txt
 !Dockerfile
 !server.py
+!rule_profiles.py
+!social.py
+!notices.py
 !site_guides.py
 !async_http.py
 !runtime_bus.py
@@ -16,6 +19,7 @@
 !loreport_cli/errors.py
 !loreport_cli/transport.py
 !loreport_cli/helper.py
+!loreport_cli/rules.py
 !loreport_cli/encounter.py
 !character_library.py
 !media.py
@@ -42,6 +46,8 @@
 !bridge/media.py
 !bridge/agent_setup.py
 !bridge/portable.py
+!bridge/social.py
+!bridge/rule_guide.py
 !bridge/wake.py
 !bridge/wake_transports.py
 !bridge/turn_context.py

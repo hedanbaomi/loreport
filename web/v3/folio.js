@@ -1,4 +1,5 @@
-import { api } from "/v3/js/api.js";
+import { api, requestJson } from "/v3/js/api.js";
+import { mountNotices } from "./notices.js";
 import { closeModal } from "/v3/js/dom.js";
 import { guardVaultHashNavigation } from "/character-vault-ui.js";
 import { mediaClient, sanitizeMediaUrl } from "/media-shared.js";
@@ -11,6 +12,7 @@ const page = document.querySelector("#main");
 const bar = document.querySelector("#bar");
 const accounts = "BroadcastChannel" in window ? new BroadcastChannel("loreport-account") : null;
 let cleanup = null;
+let closeExtras = null;
 let navigation = 0;
 
 function signIn(settings, current, next = "") {
@@ -146,7 +148,7 @@ async function logOut() {
   await show();
 }
 
-function profile(user, { accountBtn, current } = {}) {
+function profile(user, { accountBtn, current, openNotices, inbox } = {}) {
   const { dialog, area } = sheet("我的账号");
   const avatarNode = createAvatarNode({
     url: user.avatar || null,
@@ -238,6 +240,13 @@ function profile(user, { accountBtn, current } = {}) {
     el("div", { class: "profile-head" }, avatarNode, el("p", { class: "profile-name" }, user.name)),
     el("div", { class: "profile-avatar-actions" }, changeBtn, resetBtn),
   );
+  if (openNotices) {
+    area.append(
+      el("a", { class: "text-link", href: "#friends", target: "_blank", rel: "noopener" },
+        inbox.hidden ? "好友与私聊" : "好友与私聊 · " + inbox.textContent, glyph("go")),
+      action("公告", () => { dialog.close(); openNotices(); }, "quiet", "book"),
+    );
+  }
   if (user.isAdmin) area.append(el("a", { class: "text-link", href: "/admin" }, "站点管理", glyph("go")));
   area.append(action("退出登录", logOut, "outline", "enter"));
   dialog.showModal();
@@ -253,17 +262,46 @@ function leaveRoom() {
 }
 
 function handleAuthExpired(err) {
-  // Preserve current hash (#room/<id>, #agents, or #cards) so re-login returns directly!
+  // Preserve the current route so signing in again returns to the same view.
   closeAllMediaDialogs();
   const msg = err?.message || "登录状态已失效，请重新登录。";
   return show().then(() => toast(msg, "error"));
 }
 
+function watchInbox(user, current, onCounts) {
+  const controller = new AbortController();
+  let timer;
+  async function check() {
+    if (!current() || controller.signal.aborted) return;
+    if (!document.hidden) {
+      try {
+        const counts = await requestJson("/api/social/summary?expectedUserId=" + encodeURIComponent(user.id),
+          { signal: controller.signal, cache: "no-store" });
+        if (current()) onCounts(counts);
+      } catch (err) {
+        if (current() && err.status === 401) return handleAuthExpired(err);
+      }
+    }
+    if (current()) timer = setTimeout(check, 15000);
+  }
+  check();
+  return () => {
+    controller.abort();
+    clearTimeout(timer);
+  };
+}
+
+function closeView() {
+  cleanup?.();
+  cleanup = null;
+  closeExtras?.();
+  closeExtras = null;
+}
+
 async function show(intent = "") {
   const run = ++navigation;
   const current = () => run === navigation;
-  cleanup?.();
-  cleanup = null;
+  closeView();
   closeAllMediaDialogs();
   closeModal();
   document.querySelector("#toast-layer").replaceChildren();
@@ -275,6 +313,7 @@ async function show(intent = "") {
     if (!current()) return;
     const { user, settings = {}, rooms } = session;
     const url = new URL(location.href);
+    const friends = url.hash.match(/^#friends(?:\/(user|agent)\/([0-9a-f]{24}))?$/);
     const roomHash = url.hash.match(/^#\/?room\/([^/?#]+)/);
     const roomId = roomHash ? decodeURIComponent(roomHash[1]) : url.searchParams.get("room")?.trim();
     if (url.searchParams.has("room")) {
@@ -302,6 +341,17 @@ async function show(intent = "") {
     bar.append(start, nav);
     const mode = user ? (roomId ? "table" : "club") : "guest";
     document.body.dataset.view = mode;
+    const notices = mountNotices({ nav, current, user, view: mode, onAuthInvalid: handleAuthExpired });
+    const count = el("span", { class: "inbox-count", hidden: true, "aria-hidden": "true" });
+    const onCounts = ({ unread, pending }) => {
+      const total = unread + pending;
+      count.hidden = !total;
+      count.textContent = total > 99 ? "99+" : String(total);
+      const trigger = roomId ? nav.querySelector(".avatar") : count.closest(".friends-link");
+      if (trigger) trigger.title = total ? `${unread} 条未读私聊，${pending} 条好友申请` : roomId ? user.name : "好友与私聊";
+    };
+    const stop = user && (roomId || !friends) ? watchInbox(user, current, onCounts) : null;
+    closeExtras = () => { notices.dispose(); stop?.(); };
     document.title = (settings.siteName || "幕间") + " · Loreport 在线跑团";
     if (!user) {
       const showLogin = (next) => signIn(settings || {}, current, next);
@@ -316,7 +366,7 @@ async function show(intent = "") {
         cleanup = playCase(page, () => showLogin());
       } else {
         cleanup = welcome(page, showLogin);
-        if (roomId || location.hash === "#agents" || location.hash === "#cards" || location.hash.startsWith("#cards/")) {
+        if (roomId || friends || location.hash === "#agents" || location.hash === "#cards" || location.hash.startsWith("#cards/")) {
           showLogin();
         }
       }
@@ -333,9 +383,12 @@ async function show(intent = "") {
         testId: "v3-user-avatar",
       });
       account.setAttribute("aria-label", "我的账号");
-      account.addEventListener("click", () => profile(user, { accountBtn: account, current }));
+      account.addEventListener("click", () => profile(user, {
+        accountBtn: account, current, openNotices: roomId ? notices.open : null, inbox: count,
+      }));
       nav.append(account);
       if (roomId) {
+        nav.append(count);
         const { mountTable } = await import("./table.js");
         if (current()) cleanup = mountTable({ page, bar, nav, roomId, user, current, leaveRoom, onAuthInvalid: handleAuthExpired, rooms });
       } else {
@@ -350,6 +403,10 @@ async function show(intent = "") {
             current,
             visitRoom,
             onAuthInvalid: handleAuthExpired,
+            friends: Boolean(friends),
+            contact: friends?.[1] ? { kind: friends[1], id: friends[2] } : null,
+            count,
+            onCounts,
             agents: location.hash === "#agents",
             cards: location.hash === "#cards" || location.hash.startsWith("#cards/"),
             intent,
@@ -380,8 +437,7 @@ window.addEventListener("hashchange", (event) => {
 });
 window.addEventListener("pagehide", () => {
   navigation++;
-  cleanup?.();
-  cleanup = null;
+  closeView();
   closeAllMediaDialogs();
   closeModal();
   page.replaceChildren();

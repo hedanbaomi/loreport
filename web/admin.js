@@ -1,10 +1,11 @@
 import { requestJson } from "/v3/js/api.js";
-import { brand, glyph, uid } from "/v3/ui.js";
+import { brand, el, glyph, uid } from "/v3/ui.js";
 
 const sections = {
   overview: ["总览", "查看站点运行状态和最近的管理操作。"],
   users: ["账号", "管理站点角色、账号状态和登录会话。"],
   rooms: ["房间", "查看房间资料，管理站点层面的封存状态。"],
+  notices: ["公告", "发布公告，查看发布记录或撤下仍在展示的公告。"],
   settings: ["设置", "设置公开站点名称和新账号注册。"],
   audit: ["审计日志", "查阅管理员执行的站点操作。"],
 };
@@ -21,9 +22,12 @@ const actions = {
   "room.archive": "站点封存房间",
   "room.transfer": "交接房主",
   "room.restore": "解除站点封存",
+  "notice.publish": "发布公告",
+  "notice.revoke": "撤下公告",
   "settings.update": "更新站点设置",
 };
 const targetTypes = {
+  notice: "公告",
   user: "账号",
   room: "房间",
   site: "站点",
@@ -97,6 +101,9 @@ function deletionCounts(counts) {
     backgrounds,
   } = counts;
   const extras = [];
+  if (Number.isInteger(counts.socialChats)) {
+    extras.push(`${number.format(counts.socialLinks)} 条好友关系或申请`, `${number.format(counts.socialChats)} 个站内私聊`);
+  }
   if (Number.isInteger(characterCards)) {
     extras.push(`${number.format(characterCards)} 张个人角色卡`);
   }
@@ -156,6 +163,8 @@ function deletionImpact({
   user,
   agents,
   characterCards = 0,
+  socialLinks = 0,
+  socialChats = 0,
   avatars = 0,
   backgrounds = 0,
   rooms,
@@ -183,8 +192,10 @@ function deletionImpact({
       <p>${avatarCount || backgroundCount ? `将清理该账号名下的 ${number.format(avatarCount)} 个个人头像与 ${number.format(backgroundCount)} 项个人桌面背景（不影响共享战役 NPC 头像、全团共享背景与历史聊天图片）。` : "没有个人头像或个人桌面背景。"}</p>
       <h3>受影响的房间与席位 · ${number.format(rooms.length)} 个房间</h3>
       ${rooms.length ? rooms.map(roomDeletionImpact).join("") : "<p>没有受影响的房间。</p>"}
+      <h3>好友与站内私聊</h3>
+      <p>清除 ${number.format(socialLinks)} 条好友关系或申请和 ${number.format(socialChats)} 个站内私聊，包括好友与该账号名下 AI 的对话。对方也会失去这些聊天记录。</p>
       <h3>删除后保留的记录</h3>
-      <p>保留共享房间、战役存档、历史发言及其可见范围。其他玩家的数据和设备上的本地记忆不受影响。</p>
+      <p>保留共享房间、战役存档、房间历史发言及其可见范围。设备上的本地记忆不受影响。</p>
     </section>
     <p><strong>删除后无法恢复。</strong>将清理账号、名下 AI、个人角色卡、个人头像与个人桌面背景、成员关系和标记为「移除」的席位，撤销登录、重置凭证、配对码及设备授权。</p>`;
 }
@@ -204,6 +215,8 @@ function auditDetail({ action, details }) {
   } else if (action === "room.transfer" && details?.result === "transferred") {
     summary = `${details.from} → ${details.to}`;
   }
+  if (action === "notice.publish" || action === "notice.revoke")
+    summary = noticeNames[details?.scope];
   return summary ? `<span class="admin-subline">${html(summary)}</span>` : "";
 }
 
@@ -325,6 +338,96 @@ function roomsTable(items) {
   );
 }
 
+const noticeNames = { site: "本站公告", project: "幕间项目公告" };
+
+function noticePanel({ canPublishProject, items }, confirmAction) {
+  const official = canPublishProject === true;
+  const form = el("form", { class: "admin-surface admin-notice-form", "data-notice-form": true });
+  const scope = official ? el("select", { name: "scope" },
+    el("option", { value: "site" }, noticeNames.site),
+    el("option", { value: "project" }, noticeNames.project),
+  ) : null;
+  const title = el("input", { name: "title", required: true, placeholder: "最多 80 字" });
+  const body = el("textarea", { name: "body", required: true, rows: 6, placeholder: "仅支持纯文本，最多 4000 字" });
+  const expiry = el("input", { name: "expiresAt", type: "datetime-local" });
+  const audience = el("p", { role: "status" });
+  const submit = el("button", { type: "submit", class: "admin-button admin-primary" });
+  function updateScope() {
+    const project = scope?.value === "project";
+    audience.textContent = project
+      ? "所有保留内置订阅的站点都会同步，公告对各站的成员和访客公开。"
+      : "仅本站的成员和访客可见。";
+    audience.classList.toggle("admin-tone-warning", project);
+    submit.textContent = "发布" + noticeNames[project ? "project" : "site"];
+  }
+  scope?.addEventListener("change", updateScope);
+  updateScope();
+  form.append(
+    el("div", { class: "admin-section-head" }, el("h2", null, official ? "新建公告" : "新建本站公告")),
+    ...(scope ? [el("label", null, "发布范围", scope)] : []),
+    audience, el("label", null, "标题", title), el("label", null, "正文", body),
+    el("label", null, "失效时间（本地时间，留空长期展示）", expiry), submit,
+  );
+  form.oninput = (event) => event.target.setCustomValidity("");
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    for (const [input, limit] of [[title, 80], [body, 4000]]) {
+      const length = Array.from(input.value.trim()).length;
+      if (!length || length > limit) {
+        input.setCustomValidity("请填写 1 至 " + limit + " 字。");
+        input.reportValidity();
+        return;
+      }
+    }
+    const expiresAt = expiry.value ? new Date(expiry.value).getTime() / 1000 : 0;
+    if (expiry.value && !(expiresAt > Date.now() / 1000)) {
+      expiry.setCustomValidity("请选择未来的时间。");
+      expiry.reportValidity();
+      return;
+    }
+    const preview = el("div", { class: "admin-notice-preview" },
+      el("strong", null, title.value.trim()), el("p", null, body.value.trim()),
+      el("small", null, expiresAt ? date(expiresAt) + " 失效" : "长期展示"),
+    );
+    confirmAction({
+      label: submit.textContent, note: audience.textContent, preview,
+      path: "/api/admin/notices",
+      body: { op: "publish", scope: scope?.value || "site", title: title.value.trim(),
+        body: body.value.trim(), expiresAt, requestId: uid("notice") },
+    });
+  };
+
+  const history = el("section", { class: "admin-surface admin-notice-history" },
+    el("div", { class: "admin-section-head" }, el("h2", null, "发布记录")));
+  for (const item of items) {
+    if (item.scope !== "site" && !(official && item.scope === "project")) continue;
+    const expired = item.expiresAt && item.expiresAt <= Date.now() / 1000;
+    const state = item.revokedAt ? "已撤下" : expired ? "已失效" : "展示中";
+    const row = el("article", null,
+      el("div", { class: "admin-notice-meta" }, noticeNames[item.scope],
+        el("span", { class: "admin-tag" + (state === "展示中" ? " admin-tone-good" : "") }, state)),
+      el("details", null, el("summary", null, item.title), el("p", null, item.body)),
+      el("small", null, date(item.createdAt) + " 发布",
+        item.revokedAt ? " · " + date(item.revokedAt) + " 撤下" :
+          item.expiresAt ? " · " + date(item.expiresAt) + " 失效" : " · 长期展示"),
+    );
+    if (!expired && !item.revokedAt) {
+      const revoke = el("button", { class: "admin-button", type: "button",
+        "data-notice-revoke": item.id, "aria-label": "撤下公告 " + item.title }, "撤下");
+      revoke.onclick = () => confirmAction({
+        label: "撤下" + noticeNames[item.scope],
+        note: item.scope === "project" ? "所有自建站同步后都将停止展示这条公告。" : "本站将停止展示这条公告。",
+        path: "/api/admin/notices",
+        body: { op: "revoke", scope: item.scope, id: item.id, requestId: uid("notice") },
+      }, item.title);
+      row.append(revoke);
+    }
+    history.append(row);
+  }
+  if (!history.querySelector("article")) history.append(el("p", { class: "admin-empty" }, "暂无发布记录。"));
+  return el("div", { class: "admin-notices" }, form, history);
+}
+
 function settingsForm(settings) {
   return `<form class="admin-surface admin-settings" data-settings>
     <label>站点名称<input name="siteName" value="${html(settings.siteName)}" maxlength="60" required aria-describedby="admin-site-note"></label>
@@ -437,7 +540,7 @@ export function mountAdmin(
   find(".admin-brand").append(brand("/"));
   find(".admin-toolbar a").prepend(glyph("back"));
   find("[data-refresh]").prepend(glyph("restart", 17));
-  const icons = { overview: "grid", users: "group", rooms: "die", settings: "tune", audit: "book" };
+  const icons = { overview: "grid", users: "group", rooms: "die", notices: "bubble", settings: "tune", audit: "book" };
   for (const tab of root.querySelectorAll(".admin-rail [data-section]")) {
     tab.prepend(glyph(icons[tab.dataset.section]));
   }
@@ -527,6 +630,11 @@ export function mountAdmin(
           request("/api/admin/audit"),
         ]);
         markup = overview(dashboard, audit);
+      } else if (section === "notices") {
+        details = await request("/api/admin/notices");
+        if (signal.aborted || current !== loadVersion) return;
+        content.replaceChildren(noticePanel(details, confirmAction));
+        return;
       } else if (section === "settings") {
         details = await request("/api/admin/settings");
         markup = settingsForm(details);
@@ -895,6 +1003,7 @@ export function mountAdmin(
         <button type="button" class="admin-button admin-primary" data-confirm>确认${html(action.label)}</button>
       </div>`,
     );
+    if (action.preview) dialog.querySelector(".admin-dialog-buttons").before(action.preview);
     if (back) dialog.querySelector("[data-back]").onclick = back;
     dialog.querySelector("[data-back], [data-dismiss]").focus();
     dialog.querySelector("[data-confirm]").onclick = async () => {

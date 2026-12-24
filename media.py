@@ -13,6 +13,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 import game
 import room as rooms
+import social
 from storage import combat_state, load_room, npc_aliases, public_user, uid
 
 
@@ -1096,7 +1097,7 @@ def read_avatar(con, user_id, avatar_id):
                 ).fetchone()
                 is not None
             )
-    if not authorized:
+    if not authorized and not social.can_read_avatar(con, user_id, row["owner_user"], scope, avatar_id):
         raise LookupError("头像不存在")
     return row["body"], row["mime"], f"avatar-{row['sha256']}"
 

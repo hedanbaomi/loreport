@@ -10,6 +10,7 @@ import unicodedata
 from collections import defaultdict
 
 import game
+import rule_profiles
 import scenes
 import scheduler
 from storage import (
@@ -89,12 +90,61 @@ def string(value, label, limit=160, empty=False):
 
 def parse_ruleset(value):
     if not isinstance(value, str):
-        raise ValueError("规则类型无效（仅支持 coc、dnd、custom）")
+        raise ValueError("规则类型无效，请查看规则目录并选择规则体系或具体版本")
     cleaned = " ".join(value.strip().lower().split())
     canonical = _RULESET_ALIASES.get(cleaned)
+    if canonical is None and (profile := rule_profiles.recognized(cleaned)):
+        return rule_profiles.family(profile)
     if canonical is None:
-        raise ValueError("规则类型无效（仅支持 coc、dnd、custom）")
+        raise ValueError("规则类型无效，请查看规则目录并选择规则体系或具体版本")
     return canonical
+
+
+def _select_rules(data, previous=None):
+    """Only explicit configuration changes an existing table's edition."""
+    old = previous.get("settings", {}) if previous else {}
+    before = rule_profiles.profile_id(previous) if previous else None
+    raw = data.get("ruleset")
+    implicit = rule_profiles.recognized(raw)
+    explicit = rule_profiles.recognized(data.get("ruleProfile"))
+    if "ruleProfile" in data and not explicit:
+        raise rule_profiles.RuleError("规则版本无效，请刷新规则列表")
+    if implicit and implicit != "custom" and explicit and implicit != explicit:
+        raise rule_profiles.RuleError("指定了两个不同的规则版本")
+    if raw is not None and (not isinstance(raw, str) or raw.strip()):
+        base = parse_ruleset(raw)
+    elif explicit:
+        base = rule_profiles.family(explicit)
+    elif previous:
+        base = room_ruleset(previous)
+    else:
+        implicit = rule_profiles.recognized(data.get("rule"))
+        base = rule_profiles.family(implicit) if implicit else infer_ruleset(data.get("rule"))
+    profile = explicit or (implicit if implicit != "custom" else None)
+    if not profile:
+        profile = (before if before and rule_profiles.family(before) == base
+                   else rule_profiles.DEFAULT[base])
+    if rule_profiles.family(profile) != base:
+        raise rule_profiles.RuleError("规则版本与所选规则体系不符")
+    name = data.get("rule")
+    if name is not None and (not isinstance(name, str) or name.strip()):
+        name = string(name, "规则", 48)
+    elif old.get("rule") and (profile == before or (
+            old["rule"] not in RULESET_LABELS.values()
+            and old["rule"] != rule_profiles.PROFILES[before][1])):
+        name = old["rule"]
+    else:
+        name = (RULESET_LABELS[base] if profile == rule_profiles.DEFAULT[base]
+                else rule_profiles.PROFILES[profile][1])
+    custom = None
+    if "customRules" in data:
+        custom = rule_profiles.validate_custom(data["customRules"])
+        if custom and profile != "custom":
+            raise rule_profiles.RuleError("请先选择自定义规则版本")
+    elif profile == before == "custom":
+        custom = old.get("customRules")
+    return {"ruleset": base, "ruleProfile": profile, "rule": name,
+            **({"customRules": custom} if custom else {})}
 
 
 def infer_ruleset(rule):
@@ -116,6 +166,8 @@ def resolve_ruleset(ruleset, rule=None):
         cleaned = " ".join(ruleset.strip().lower().split())
         if cleaned in _RULESET_ALIASES:
             return _RULESET_ALIASES[cleaned]
+        if (profile := rule_profiles.recognized(cleaned)):
+            return rule_profiles.family(profile)
     return infer_ruleset(rule)
 
 
@@ -181,18 +233,8 @@ def make_ai_seat(room, actor, name, role, persona=None):
 
 def create(con, user, data):
     name = string(data.get("name"), "房间名称", 80)
-    raw_ruleset = data.get("ruleset")
-    raw_rule = data.get("rule")
-    if raw_ruleset is not None and (
-        not isinstance(raw_ruleset, str) or raw_ruleset.strip()
-    ):
-        ruleset = parse_ruleset(raw_ruleset)
-    else:
-        ruleset = infer_ruleset(raw_rule if isinstance(raw_rule, str) else None)
-    if raw_rule is not None and (not isinstance(raw_rule, str) or raw_rule.strip()):
-        rule = string(raw_rule, "规则", 48)
-    else:
-        rule = RULESET_LABELS[ruleset]
+    selection = _select_rules(data)
+    ruleset = selection["ruleset"]
     seat = make_seat(user["id"], user["name"], "kp")
     rid, invite = uid(), secrets.token_urlsafe(12)
     room = {
@@ -213,13 +255,15 @@ def create(con, user, data):
             "publicLimit": 4,
             "privateLimit": 3,
             "cardApproval": True,
-            "rule": rule,
-            "ruleset": ruleset,
+            **selection,
         },
     }
     insert_room(con, room, invite)
     con.execute("INSERT INTO members VALUES(?,?,?)", (rid, user["id"], seat["id"]))
-    return {"id": rid, "ruleset": ruleset}
+    result = {"id": rid, "ruleset": ruleset}
+    if "ruleProfile" in data or "customRules" in data or selection["ruleProfile"] != rule_profiles.DEFAULT[ruleset]:
+        result["ruleProfile"] = selection["ruleProfile"]
+    return result
 
 
 LOUNGE = "0" * 24
@@ -398,6 +442,8 @@ def named_seats(room, channel, text, mentions):
 
 
 def visible(room, seat, event):
+    if "_loungeAfter" in seat and event.get("id", 0) <= seat["_loungeAfter"]:
+        return False
     audience = event.get("audience")
     acl = event.get("acl")
     if acl and seat["id"] not in acl["direct"]:
@@ -457,6 +503,7 @@ def event_from_row(row):
 
 
 def event_stream(con, room, seat, since=None, through=None, start_id=0):
+    start_id = max(start_id, seat.get("_loungeAfter", 0))
     for row in con.event_rows(room["id"], since, through, start_id):
         event = event_from_row(row)
         if visible(room, seat, event):
@@ -625,6 +672,7 @@ def project(con, room, seat, since=None, with_events=True):
         item = dict(member)
         item["wake"] = scheduler.wake_mode(room, member)
         item.pop("_wakeExplicit", None)
+        item.pop("_loungeAfter", None)
         if member["kind"] == "ai" and manages(seat, member):
             item["wakeExplicit"] = member.get("_wakeExplicit", False) or member.get("wake") in ("manual", "free")
         aid = avatars.get(item["id"])
@@ -676,9 +724,11 @@ def project(con, room, seat, since=None, with_events=True):
             )
         seatlist.append(item)
     ruleset = room_ruleset(room)
-    settings = dict(room["settings"], ruleset=ruleset)
+    settings = dict(room["settings"], ruleset=ruleset, ruleProfile=rule_profiles.profile_id(room))
+    settings.pop("_ruleEpoch", None)
     me_item = dict(seat, wake=scheduler.wake_mode(room, seat))
     me_item.pop("_wakeExplicit", None)
+    me_item.pop("_loungeAfter", None)
     me_aid = avatars.get(seat["id"])
     me_item["avatar"] = media.avatar_url(me_aid)
     me_item["avatarId"] = me_aid
@@ -698,6 +748,7 @@ def project(con, room, seat, since=None, with_events=True):
         "me": me_item,
         "seats": seatlist,
         "settings": settings,
+        **({"ruleGuide": rule_profiles.guide(room)} if room.get("kind") != "lounge" else {}),
         "events": events(con, room, seat, since) if with_events else [],
         "threads": [
             {key: value for key, value in t.items() if key != "_departures"}
@@ -1133,7 +1184,7 @@ class Commands:
             import encounters
 
             allow(s["role"] != "observer")
-            if op == "game.encounter_act" and human(s):
+            if op in ("game.encounter_act", "game.encounter_roll") and human(s):
                 # Only a successful declaration may queue a referee. Capture
                 # its own private receipt, never arbitrary chat or dice events.
                 receipt = None
@@ -1144,7 +1195,7 @@ class Commands:
                     return receipt
 
                 res = encounters.apply(con, room, s, op, d, capture, job=job)
-                if res.get("status") == "manual" and receipt:
+                if res.get("status") == "manual" and res.get("request") and receipt:
                     current = room["game"]["encounters"]["active"]
                     request = scenes._item(current["pending"], res["request"])
                     request["_rulingRef"] = scheduler.host_reference(receipt, res["request"])
@@ -1542,22 +1593,27 @@ class Commands:
                     and val.strip()
                 ):
                     updates[key] = val.strip()
+                elif key in ("ruleProfile", "customRules"):
+                    continue  # Validate the complete profile atomically below.
                 elif key == "ruleset":
                     updates[key] = parse_ruleset(val)
                 elif key == "dndDC" and type(val) is int and 1 <= val <= 40:
                     updates[key] = val
                 else:
                     raise ValueError("房间设置无效")
-            if (
-                "ruleset" in updates
-                and "rule" not in updates
-                and room["settings"].get("rule") in (None, "", *RULESET_LABELS.values())
-            ):
-                updates["rule"] = RULESET_LABELS[updates["ruleset"]]
-            if "ruleset" in updates and updates["ruleset"] != room_ruleset(room):
+            if d.keys() & {"ruleset", "rule", "ruleProfile", "customRules"}:
                 import encounter_runtime
 
-                encounter_runtime.guard(room,"game.mode")
+                selected = _select_rules(d, room)
+                old = room["settings"]
+                if (selected["ruleProfile"] != rule_profiles.profile_id(room)
+                        or selected.get("customRules") != old.get("customRules")
+                        or (selected["ruleProfile"] == "custom" and selected["rule"] != old.get("rule"))):
+                    encounter_runtime.profile_changed(room)
+                    updates["_ruleEpoch"] = old.get("_ruleEpoch", 0) + 1
+                if "customRules" not in selected:
+                    old.pop("customRules", None)
+                updates.update(selected)
             room["settings"].update(updates)
             if updates.get("publicLimit") == 0:
                 room.get("scheduler", {}).pop("hosting", None)

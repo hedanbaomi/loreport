@@ -20,11 +20,13 @@ def launch_browser(p):
 
 
 @contextmanager
-def local_server():
+def local_server(*, project_feed=None):
     with TemporaryDirectory(prefix="byoh-browser-") as temporary:
         with make_server(
             "127.0.0.1", 0, Path(temporary) / "acceptance.sqlite3"
         ) as server:
+            # Browser fixtures stay local, including the project announcement feed.
+            server.app.projects._download = project_feed or (lambda: {"version": 1, "issuer": "a" * 24, "items": []})
             server.daemon_threads = False
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()

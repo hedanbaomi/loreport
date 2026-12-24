@@ -1,0 +1,48 @@
+{
+  "notes": "夜航团。玩家先描述做法，主持给出检定和代价。观察按成功枚数判定。潮汐只报点数，由主持说明后果。同一次行动只投一次。",
+  "checks": [
+    {
+      "id": "sneak",
+      "name": "潜行",
+      "expression": "2d6",
+      "method": "bands",
+      "attributeMode": "add",
+      "bands": [
+        {"min": 10, "label": "无人察觉"},
+        {"min": 7, "label": "通过，但留下痕迹"}
+      ],
+      "fallback": "守卫发现了你"
+    },
+    {
+      "id": "observe",
+      "name": "观察",
+      "expression": "3d6",
+      "method": "pool",
+      "attributeMode": "pool",
+      "hitAt": 5,
+      "defaultTarget": 2
+    },
+    {
+      "id": "climb",
+      "name": "攀上甲板",
+      "expression": "1d12",
+      "method": "high",
+      "attributeMode": "add",
+      "defaultTarget": 8
+    },
+    {
+      "id": "balance",
+      "name": "站稳",
+      "expression": "1d100",
+      "method": "low",
+      "attributeMode": "target",
+      "defaultTarget": 60
+    },
+    {
+      "id": "tide",
+      "name": "潮汐",
+      "expression": "1d6",
+      "method": "manual"
+    }
+  ]
+}

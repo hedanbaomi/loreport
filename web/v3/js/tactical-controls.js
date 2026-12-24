@@ -2,6 +2,7 @@ import { appendChildren, el, openModal, toast } from "./dom.js";
 import { cellName, coords, choices, draftScene, mapExamples } from "./tactical-grid.js";
 import { workshop } from "./tactical-editor.js";
 import { mountBoard } from "./tactical-board.js";
+import { ruleInputs } from "./rule-dice.js";
 
 export const button = (label, action, props = {}) => el("button", { type: "button", onClick: action, ...props }, label);
 function field(title, control) {
@@ -148,7 +149,7 @@ export function designMap(view, act, activate = false) {
 }
 
 /** Native checks and free dice share game.roll with the dice panel. */
-export function diceControls(ruleset, mode, refresh) {
+export function diceControls(ruleset, mode, refresh, guide) {
   const dnd = ruleset === "dnd", coc = ruleset === "coc";
   const formula = el("input", { value: mode === "heal" ? "1d8" : mode === "buff" ? "1d4" : "1d6", maxlength: 120 });
   const type = select(dnd || coc ? [["check", coc ? "百分骰检定" : "d20 检定"], ["effect", "效果骰"]] : [["effect", "自定骰式"]]);
@@ -175,10 +176,21 @@ export function diceControls(ruleset, mode, refresh) {
   type.onchange = sync;
   range.oninput = radius.oninput = refresh;
   sync();
-  const controls = el("div", { class: "tac-dice" },
+  // Use the live edition for configured tables. Ordinary damage/healing dice
+  // remain separate from a check and never imply an automatic settlement.
+  const inputs = guide?.configured && ruleInputs({
+    guide, tactical: true, defaultExpression: guide.profile === "custom" ? "" : formula.value,
+  });
+  if (inputs) {
+    if (["heal", "buff"].includes(mode) || guide.profile === "custom") inputs.picker.value = "";
+    else if (dnd) inputs.picker.value = "attack";
+    inputs.render();
+  }
+  const controls = el("div", { class: inputs ? "tac-dice tac-versioned" : "tac-dice" },
       el("div", { class: "tac-inputs" }, field("距离上限", range),
-        mode === "area" ? field("半径", radius) : null, field("骰种", type)),
-      check, diceHint, effect, visibility);
+        mode === "area" ? field("半径", radius) : null,
+        inputs ? field("检定方式", inputs.picker) : field("骰种", type)),
+      ...(inputs ? inputs.details : [check, diceHint, effect]), visibility);
   const compact = el("details", { class: "tac-compact", open: !matchMedia("(max-height: 690px)").matches },
     el("summary", null, "射程与检定设置"), controls);
   return {
@@ -188,6 +200,7 @@ export function diceControls(ruleset, mode, refresh) {
     data(label) {
       const data = { label, system: ruleset === "custom" ? "generic" : ruleset,
         visibility: visibility.disabled ? "self_gm" : visibility.value };
+      if (inputs) return { ...data, ...inputs.read() };
       if (type.value === "effect") {
         data.expression = formula.value.trim();
         if (!data.expression) throw new Error("请填写骰式");

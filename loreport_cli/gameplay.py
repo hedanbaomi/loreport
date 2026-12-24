@@ -7,6 +7,7 @@ import sys
 
 from .common import add_payload, atomic_write, optional_room, payload, read_text, select
 from .errors import CLIError
+from .rules import check_data, guide_for
 
 
 SYSTEMS = ("generic", "coc", "dnd")
@@ -125,9 +126,69 @@ def _track(a):
     return "data:audio/" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
 
 
+def _roll_scope(ctx, view, a, data):
+    if a.label:
+        data["label"] = a.label
+    if a.visibility:
+        data["visibility"] = a.visibility
+    if a.audience:
+        data["audience"] = _seats(ctx, view, a.audience)
+
+
+def _rule_roll(ctx, view, a):
+    if a.expr is not None or a.system is not None:
+        raise CLIError("--check 的骰式和系统由桌规指定，请移除 EXPR 和 --system", 2)
+    if a.audience and a.visibility in ("public", "kp_only"):
+        raise CLIError("指定受众时请省略 --visibility 或选 self_gm", 2)
+    values = {key: getattr(a, key) for key in ("modifier", "target", "advantage", "value", "threat")
+              if getattr(a, key) is not None}
+    if a.bonus is not None or a.penalty is not None:
+        values["bonus"] = (a.bonus or 0) - (a.penalty or 0)
+    if a.attribute_mode:
+        values["attributeMode"] = a.attribute_mode
+    if a.attribute is not None:
+        values["attribute"] = a.attribute
+    if a.initiative:
+        values["initiative"] = True
+    data = check_data(guide_for(view), a.check, a.rule_revision, values)
+    if a.card is not None or a.attribute is not None:
+        if a.card is not None:
+            card = _card(view, a.card)
+        else:
+            own = [c for c in _game(view)["cards"] if c.get("seat") == view["me"]["id"] and not c.get("npc")]
+            if len(own) != 1:
+                raise CLIError("请用 --card 指定一张可读角色卡", 2)
+            card = own[0]
+        if a.attribute is not None and a.attribute not in (card.get("core") or {}):
+            raise CLIError("这张卡没有可读的指定属性，请先用 sheet show 核对 core", 2)
+        data["card"] = card["id"]
+    _roll_scope(ctx, view, a, data)
+    try:
+        return ctx.action(view["id"], "game.roll", data)
+    except CLIError as exc:
+        if exc.code != 1:
+            raise
+        # A lost response may already have recorded the roll. Pin the original
+        # revision as well as the action ID before attempting any retry.
+        raise CLIError(f"{exc}。先核对原回执，勿重复掷骰。原桌规 --rule-revision {data['ruleRevision']}") from exc
+
+
 def roll(ctx, a):
     view = _view(ctx, a)
     ruleset = view.get("ruleset")
+    if a.check is not None:
+        return _rule_roll(ctx, view, a)
+    if a.rule_revision is not None or a.value is not None or a.threat is not None:
+        raise CLIError("--rule-revision、--value 和 --threat 需要 --check", 2)
+    guide = view.get("ruleGuide") or {}
+    if guide.get("configured") or (view.get("settings", {}).get("ruleProfile") not in
+                                   (None, "dnd5e", "coc7", "custom")):
+        if (not a.expr or a.system not in (None, "generic") or a.target is not None
+                or a.attribute or a.attribute_mode or a.initiative):
+            raise CLIError("请用 rules show 查看桌规并指定 --check，未支持的检定请主持裁决。自由骰需写明骰式", 2)
+        a.system = "generic"
+    elif a.expr is None and ruleset not in ("coc", "dnd") and a.system not in ("coc", "dnd"):
+        raise CLIError("本桌没有默认骰式，请明确指定骰式或请主持裁决", 2)
     if a.expr is not None and not a.expr.strip():
         raise CLIError("骰式不能为空", 2)
     explicit = a.expr.strip().lower() if a.expr is not None else None
@@ -159,8 +220,7 @@ def roll(ctx, a):
     if a.modifier is not None and system == "dnd" and not bare:
         raise CLIError("--mod 只叠加在 1d20 检定上", 2)
     data = {"system": system, "expression": expr}
-    if a.label:
-        data["label"] = a.label
+    _roll_scope(ctx, view, a, data)
     if system == "coc" and has_coc:
         data["bonus"] = (a.bonus or 0) - (a.penalty or 0)
     if system == "dnd":
@@ -174,10 +234,6 @@ def roll(ctx, a):
             data["modifier"] = 0 if a.modifier is None else a.modifier
     if a.target is not None:
         data["target"] = a.target
-    if a.visibility:
-        data["visibility"] = a.visibility
-    if a.audience:
-        data["audience"] = _seats(ctx, view, a.audience)
     if a.card:
         data["card"] = _card(view, a.card)["id"]
     if a.attribute:
@@ -266,6 +322,11 @@ def combat(ctx, a):
             data["expression"] = a.expression
         if not data["ids"]:
             raise CLIError("先攻表为空，请先添加单位")
+        guide = view.get("ruleGuide") or {}
+        if guide.get("configured"):
+            if not data.get("expression"):
+                raise CLIError("本桌自动先攻需指定 --expression，或由主持手动录入", 2)
+            data.setdefault("ruleRevision", guide["revision"])
         return ctx.action(rid, "game.initiative_auto", data)
     if cmd == "initiative-roll":
         data = dict(_json(a) or {})
@@ -671,8 +732,12 @@ def _change_args(p):
 
 
 def register(add):
-    p = add("roll", roll, "掷骰：通用 / CoC 百分骰 / D&D d20，默认按房间规则")
-    p.add_argument("expr", nargs="?", metavar="EXPR", help="骰式，默认 CoC 为 1d100、其余为 1d20")
+    p = add("roll", roll, "按桌规检定，或明确指定骰式自由掷骰")
+    p.add_argument("expr", nargs="?", metavar="EXPR", help="自由骰式。旧版 CoC 7、D&D 5E 可省略")
+    p.add_argument("--check", metavar="ID", help="当前桌规中的检定 ID，见 rules show")
+    p.add_argument("--rule-revision", help="仅在桌规仍是指定版本时检定")
+    p.add_argument("--value", type=int, help="检定原值或骰池枚数")
+    p.add_argument("--threat", type=int, help="重击威胁下界")
     p.add_argument("--system", choices=SYSTEMS)
     p.add_argument("--label")
     group = p.add_mutually_exclusive_group()

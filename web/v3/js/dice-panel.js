@@ -7,7 +7,8 @@
 
 import { dndAttributeMode, dndCheckHint, dndInitiativeFields } from "/character-vault.js";
 import { hasPerm, isRoomWritable, normalizeRuleset } from "./contract.js";
-import { clear, el, openModal, toast } from "./dom.js";
+import { createRuleDice } from "./rule-dice.js";
+import { clear, el, openModal, toast, uid } from "./dom.js";
 
 const COC_SUCCESS_BADGES = {
   "大成功": "badge-accent",
@@ -27,6 +28,10 @@ export function createDicePanel({ act }) {
   let selectedAttr = "";
   let pendingPrefill = null; // { cardId, attrKey } preserved across async view updates
   let rolling = false;
+  let uncertain = null;
+  let ruleDice = null;
+  let showChecks = false;
+  let guideRevision = null;
   let lastStructureKey = "";
   let lastRollsDigest = "";
   let lastMacrosDigest = "";
@@ -238,7 +243,8 @@ export function createDicePanel({ act }) {
     const kpOpt = [...visibilitySelect.options].find((o) => o.value === "kp_only");
     if (kpOpt) kpOpt.disabled = !isMainKp;
     if (!isMainKp && visibilitySelect.value === "kp_only") {
-      visibilitySelect.value = "public";
+      visibilitySelect.value = "self_gm";
+      audienceSelect.value = "";
     }
     audienceSelect.hidden = visibilitySelect.value !== "self_gm";
 
@@ -246,11 +252,13 @@ export function createDicePanel({ act }) {
     const seatSig = seats.map((s) => `${s.id}:${s.name}`).join("|");
     if (audienceSelect.dataset.sig !== seatSig) {
       audienceSelect.dataset.sig = seatSig;
+      const previous = audienceSelect.value;
       clear(audienceSelect);
       audienceSelect.appendChild(el("option", { value: "" }, "额外知情席位（默认仅自己与主持）"));
       for (const s of seats) {
         audienceSelect.appendChild(el("option", { value: s.id }, s.name));
       }
+      if (seats.some(s => s.id === previous)) audienceSelect.value = previous;
     }
   }
 
@@ -332,6 +340,10 @@ export function createDicePanel({ act }) {
     const data = { system: sys };
 
     if (overrides) {
+      if (overrides.attribute && pendingPrefill) {
+        toast("卡面还未同步，请核对属性后再掷骰。", "warn");
+        return;
+      }
       Object.assign(data, overrides);
     } else {
       const lbl = labelInput.value.trim();
@@ -380,10 +392,14 @@ export function createDicePanel({ act }) {
 
     buildVisibilityPayload(data);
 
+    // Preserve the operation id when the transport lost the receipt.
+    const signature = JSON.stringify(data);
+    const actionId = uncertain?.signature === signature ? uncertain.id : uid("roll");
     rolling = true;
     if (submitBtnEl) submitBtnEl.disabled = true;
     try {
-      const res = await act("game.roll", data);
+      const res = await act("game.roll", data, actionId);
+      uncertain = null;
       if (res && res.total !== undefined) {
         const resLabel = res.result ? ` · ${res.result}` : "";
         toast(`掷骰结果：${res.total}${resLabel}`, "ok");
@@ -391,7 +407,13 @@ export function createDicePanel({ act }) {
         toast("暗骰已提交", "info");
       }
     } catch (err) {
-      toast(err.message || "掷骰失败", "error");
+      if (err.status === 0 || err.status >= 500) {
+        uncertain = { signature, id: actionId };
+        toast("未收到掷骰回执，请先核对记录。原样重试会沿用本次编号。", "warn", 5500);
+      } else {
+        uncertain = null;
+        toast(err.message || "掷骰失败", "error");
+      }
     } finally {
       rolling = false;
       if (submitBtnEl) submitBtnEl.disabled = false;
@@ -450,11 +472,42 @@ export function createDicePanel({ act }) {
     const sys = activeRollSystem();
     const dndDC = view?.settings?.dndDC ?? 10;
     const collecting = Boolean(view?.game?.collecting);
-    const key = `${rs}|${sys}|${dndDC}|${collecting}`;
+    const guide = view.ruleGuide;
+    if (guideRevision !== guide?.revision) {
+      if (guideRevision !== null) {
+        pendingPrefill = null;
+        attrSelect.value = selectedAttr = "";
+        targetInput.value = "";
+        syncAttributeLabel();
+        resetDndOverrides();
+      }
+      guideRevision = guide?.revision;
+      showChecks = !!guide?.configured;
+    }
+    function toggleChecks() {
+      showChecks = !showChecks;
+      rebuildRollerStructure(currentView);
+      ruleDice?.update(currentView);
+    }
+    const key = showChecks ? "rules|" + guideRevision : `${rs}|${sys}|${dndDC}|${collecting}|${guideRevision}`;
     if (key === lastStructureKey) return;
     lastStructureKey = key;
 
     clear(rollerCard);
+
+    ruleDice = null;
+    if (guide && showChecks) {
+      rollerCard.dataset.testid = "dice-rule-section";
+      ruleDice = createRuleDice({
+        guide, card: cardSelect, attribute: attrSelect,
+        visibility: visibilitySelect, audience: audienceSelect, submit: fireRoll,
+        back: guide.configured ? null : toggleChecks,
+      });
+      submitBtnEl = ruleDice.button;
+      submitBtnEl.disabled = rolling;
+      rollerCard.append(ruleDice.form);
+      return;
+    }
 
     // Header
     if (rs === "coc") {
@@ -502,6 +555,12 @@ export function createDicePanel({ act }) {
       rollerCard.append(
         el("div", { class: "tool-card-head" }, el("h3", { class: "tool-card-title" }, "✦ 自由检定工坊"), seg)
       );
+    }
+
+    if (guide?.checks?.length) {
+      rollerCard.append(el("button", {
+        type: "button", class: "btn-soft btn-sm", "data-testid": "show-rule-checks", onClick: toggleChecks,
+      }, "按规则检定 · " + guide.name));
     }
 
     // Quick Presets strictly per system
@@ -788,7 +847,7 @@ export function createDicePanel({ act }) {
                 type: "button",
                 class: "quick-chip",
                 title: expression,
-                onClick: () => fireRoll({ system: activeRollSystem(), expression: name, label: name }),
+                onClick: () => fireRoll({ system: ruleDice ? "generic" : activeRollSystem(), expression: name, label: name }),
               }, `${name} (${expression})`)
             )
           )
@@ -800,16 +859,29 @@ export function createDicePanel({ act }) {
     if (!Array.isArray(roll.detail) || !roll.detail.length) return "";
     if (roll.system === "coc" && roll.detail[0]?.candidates) {
       const d = roll.detail[0];
-      return `候选十位 [${d.candidates.join(", ")}] · 个位 ${d.ones}${d.bonus ? ` · 奖惩 ${d.bonus > 0 ? "+" : ""}${d.bonus}` : ""}`;
+      if (d.active != null) {
+        return d.passive != null ? `主动 ${d.active} · 被动 ${d.passive}` : `原始特征 ${d.active}`;
+      }
+      return d.bonus ? `候选点数 [${d.candidates.join(", ")}] · 奖惩 ${d.bonus > 0 ? "+" : ""}${d.bonus}`
+        : `十位 ${d.tens?.[0] ?? "—"} · 个位 ${d.ones}`;
     }
     if (roll.system === "dnd" && roll.detail[0]?.chosen != null) {
       const d = roll.detail[0];
-      const extras = roll.detail.slice(1).filter((part) => part.values)
-        .map((part) => (part.sign < 0 ? " -" : " +") + part.dice + " [" + part.values.join(", ") + "]").join("");
-      return `d20 [${d.values.join(", ")}] → 取 ${d.chosen}${d.modifier ? ` ${d.modifier >= 0 ? "+" : ""}${d.modifier}` : ""}` + extras;
+      const signed = n => n ? (n > 0 ? " +" : " ") + n : "";
+      const extras = roll.detail.slice(1).filter(part => part.values).map(part =>
+        part.confirmation
+          ? ` · 重击确认 d20 [${part.chosen}]${signed(part.modifier)} = ${part.total}`
+          : (part.sign < 0 ? " -" : " +") + part.dice + " [" + part.values.join(", ") + "]"
+      ).join("");
+      const source = d.damage != null ? "受伤 " + d.damage + " · " : "";
+      return source + `d20 [${d.values.join(", ")}] → 取 ${d.chosen}${signed(d.modifier)}` + extras;
     }
     return roll.detail
-      .map((part) => {
+      .map((part, index) => {
+        if (part.hits != null) return `${part.dice} [${part.values.join(", ")}] · ≥ ${part.hitAt} 命中 ${part.hits} 枚`;
+        if (part.faces) return "4dF [" + part.faces.map(n => n > 0 ? "+" + n : n).join(", ") + "]";
+        // The projected Fate faces already include the 4d3-8 conversion.
+        if (index === 1 && roll.detail[0].faces && part.modifier === -8) return "";
         if (part.values) return `${part.sign === -1 ? "-" : ""}[${part.values.join("+")}]`;
         if (part.modifier !== undefined) return `${part.modifier >= 0 ? "+" : ""}${part.modifier}`;
         return "";
@@ -820,7 +892,7 @@ export function createDicePanel({ act }) {
 
   function renderRollsAndContest(view) {
     const rollsRaw = view?.game?.rolls || [];
-    const rollsDigest = JSON.stringify(rollsRaw.slice(-20));
+    const rollsDigest = JSON.stringify([view.ruleGuide?.revision, rollsRaw.slice(-20)]);
     if (rollsDigest === lastRollsDigest) return;
     lastRollsDigest = rollsDigest;
 
@@ -832,7 +904,9 @@ export function createDicePanel({ act }) {
       rollsList.append(el("div", { class: "empty-state", style: { padding: "16px" } }, "暂无检定记录"));
     } else {
       for (const r of rolls.slice(0, 20)) {
-        const resClass = COC_SUCCESS_BADGES[r.result] || (r.result === "成功" ? "badge-ok" : r.result === "失败" ? "badge-danger" : "");
+        const resClass = Object.hasOwn(COC_SUCCESS_BADGES, r.result) ? COC_SUCCESS_BADGES[r.result] : "";
+        const checkName = r.ruleCheck && r.ruleRevision === view.ruleGuide?.revision
+          ? view.ruleGuide?.checks.find(c => c.id === r.ruleCheck)?.name : "";
         const detailStr = formatRollDetail(r);
         rollsList.append(
           el(
@@ -844,7 +918,7 @@ export function createDicePanel({ act }) {
               el(
                 "div",
                 { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
-                el("strong", { style: { fontSize: "12.5px" } }, r.label || seatMap.get(r.seat) || "检定"),
+                el("strong", { style: { fontSize: "12.5px" } }, r.label || checkName || seatMap.get(r.seat) || "检定"),
                 r.audience !== null && r.audience !== undefined ? el("span", { class: "badge badge-dm" }, "暗骰") : null,
                 r.result ? el("span", { class: `badge ${resClass}` }, r.result) : null
               ),
@@ -862,24 +936,25 @@ export function createDicePanel({ act }) {
     }
 
     // Update contest dropdowns preserving selection
+    const eligible = rolls.filter((r) => !r.ruleRevision || r.ruleRevision === view.ruleGuide?.revision);
     const prevA = contestFirstSel.value;
     const prevB = contestSecondSel.value;
-    const sig = rolls.slice(0, 20).map((r) => r.id).join("|");
+    const sig = eligible.slice(0, 20).map((r) => r.id).join("|");
     if (contestFirstSel.dataset.sig !== sig) {
       contestFirstSel.dataset.sig = sig;
       clear(contestFirstSel);
       clear(contestSecondSel);
       contestFirstSel.appendChild(el("option", { value: "" }, "选择骰点 A"));
       contestSecondSel.appendChild(el("option", { value: "" }, "选择骰点 B"));
-      for (const r of rolls.slice(0, 20)) {
+      for (const r of eligible.slice(0, 20)) {
         const txt = `#${r.total} ${r.label || seatMap.get(r.seat) || r.expression || ""}`;
         contestFirstSel.appendChild(el("option", { value: r.id }, txt));
         contestSecondSel.appendChild(el("option", { value: r.id }, txt));
       }
-      if (rolls.some((r) => r.id === prevA)) contestFirstSel.value = prevA;
-      if (rolls.some((r) => r.id === prevB)) contestSecondSel.value = prevB;
+      if (eligible.some((r) => r.id === prevA)) contestFirstSel.value = prevA;
+      if (eligible.some((r) => r.id === prevB)) contestSecondSel.value = prevB;
     }
-    contestCard.hidden = rolls.length < 2;
+    contestCard.hidden = eligible.length < 2 || !!view.ruleGuide?.configured;
   }
 
   return {
@@ -896,6 +971,10 @@ export function createDicePanel({ act }) {
         cardSelect.value = cardId;
         syncAttributeDropdown();
       }
+      if (ruleDice) {
+        ruleDice.prefill(attrKey);
+        return;
+      }
       sheetLabel = true;
       syncAttributeLabel();
       labelInput.focus();
@@ -904,6 +983,7 @@ export function createDicePanel({ act }) {
       currentView = view;
       syncCardAndAudienceDropdowns(view);
       rebuildRollerStructure(view);
+      ruleDice?.update(view);
       renderMacros(view);
       renderRollsAndContest(view);
     },

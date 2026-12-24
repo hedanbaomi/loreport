@@ -87,6 +87,16 @@ export function getRulesetMeta(source) {
   return RULESETS[normalizeRuleset(source)] || RULESETS.custom;
 }
 
+const profileLabels = {
+  coc7: "CoC 7版", coc6: "CoC 6版", dnd5e: "D&D 5E", dnd5r: "D&D 5R",
+  dnd3r: "D&D 3R", pf2e: "PF2e", fate: "Fate", pbta: "PbtA", custom: "自定义",
+};
+
+export function ruleProfileLabel(source) {
+  const profile = source.ruleProfile ?? source.settings?.ruleProfile ?? source.ruleGuide?.profile;
+  return Object.hasOwn(profileLabels, profile) ? profileLabels[profile] : getRulesetMeta(source).shortLabel;
+}
+
 export function getTabsForRuleset(source) {
   return getRulesetMeta(source).tabs;
 }

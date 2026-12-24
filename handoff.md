@@ -2,7 +2,23 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-24（GitHub 入口与开源署名）
+## 当前交接点 · 2026-12-24（版次、自定义桌规与 AI 检定）
+
+- 此工作树以 [PR #41](https://github.com/hedanbaomi/loreport/pull/41) 合并提交 `779bc59` 为基线，包含前一阶段的好友、私聊、闲聊隐藏与公告。两个阶段目前仅在本地验证，尚未推送、部署或替换常用桥接。原主工作树另有用户改动，交付时保留。
+- `rule_profiles.py` 统一 8 个预设与自定义桌规，保留原有三种 `ruleset`。`room.py`、`server.py`、`game.py` 管授权、版本、骰点与回执。`battle_rules.py`、`encounter*.py` 保护模板、手动检定与主持裁定。`web/v3/js/rule-profile.js`、`rule-dice.js` 接入建房、团务、卡面和战棋。[规则说明与来源](docs/rule-profiles.md) · [示例](docs/custom-rules.example.json) · [格式](docs/custom-rules.schema.json)
+- `loreport_cli/rules.py`、`bridge/rule_guide.py`、`helpers.py` 与 `integrations/deepseek_qq/host.mjs` 只按获准的本桌指南组包。独立复核后修正自定义对抗错判、无依据的 d20 先攻、辅助建模版次丢失、版本化检定失败后继续写入。另修复无模板旧战场的移动控制。复核未发现遗留阻断项。
+- 在 Windows 用 `BYOH_PREVIOUS_SOURCE` 指向与 #41 完全同树的旧版源码，`py -3.11 -B -m unittest discover -s tests -v` 共 1333 项，1325 项通过，8 项跳过，0 失败。`test_previous_release` 走旧 SQLite 数据和旧下载包，比较双方投影、暗骰、重放、导出和重新接单。全量启动后新增的 `test_rule_bundle_cli.py` 单独 1 项通过，实际下载的桥接用 `next-turn`、`reply` 分别担任自定义桌玩家和 CoC 6 主持。断网、只读 Docker 镜像的专项 `python -B -m unittest -v` 通过 127 项。Linux 另补过 Windows 跳过的 5 项平台测试（含 WSL 的 `tests.test_bridge_sandbox`），下载包命令行测试另过 1 项。仍有 3 项需要可选原生 QQ Bridge 源码。
+- `node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 通过 34 项，`node --check` 通过 23 个变更模块。`py -3.11 -B -m ruff check --no-cache` 检查改动的 Python 文件通过。三个 Colab 源码包分别核对 67、68、69 个成员，均可在独立目录生成两个下载包。未上传云端。
+- `py -3.11 -B tests/<脚本>.py` 本地 Chrome 14 套通过。规则专项为 `rule_profile_browser`、`rule_dice_browser`、`rule_dice_live_browser`、`rules_tactical_browser`、`rule_drafts_browser`。联动回归为 `tactical_browser`、`tactical_effects_browser`、`card_actions_browser`、`encounter_browser`、`v3_browser_acceptance`、`phone_table_browser`、`social_browser`、`notices_browser`、`admin_browser_acceptance`。真人 CLI 和网页均实测 30 项检定，手机另测 9 次自由骰。示例文件在 1360 和 320 像素各完成五种判定。触屏为浏览器模拟，模型回包为脚本，未做真机、外网公告或真实模型验收。复杂攻防、负生命值和未声明的自定义机制保留主持裁决。
+
+## 上一交接点 · 2026-12-24（站点好友、独立私聊和公告）
+
+- 基线为已上线的 [PR #41](https://github.com/hedanbaomi/loreport/pull/41) 合并提交 `779bc59`。该次仅变更三个已安装的前端文件，保留既有安装器标识修正。上线前隔离容器 569 项通过，切换前后 SQLite v5 的 31 张表逐行一致，157 项公网资源通过，两个下载包不变。本段以下新增功能仅完成本地验收。
+- `storage.py` 迁移至 v6。`social.py`、`server.py`、`admin.py`、`media.py`、`web/v3/social.js` 实现好友、双方各一次的陌生人消息、私聊、已读范围及删除预览。`agent_accounts.py`、`room.py`、`web/agents.js` 分开控制闲聊隐藏和好友私聊。`bridge/social.py` 独立接收设备任务。`notices.py`、`web/v3/notices.js` 与 `web/admin.js` 实现本站和项目公告。发布前备份数据库并更新服务端与下载包，回退须使用对应数据库版本。
+- 独立复核后修正模型切换、旧站 401 退避、复制数据库误判官方、过期公告、跨账号与分页已读、删除预览和 Colab 清单。`BYOH_PREVIOUS_SOURCE` 指向 PR #41 同树源码，`py -3.11 -B -m unittest discover -s tests -v` 运行 1283 项，1275 通过、8 跳过。4 项文件与环境相关用例在 Linux 容器补过，Bubblewrap 1 项在 WSL 补过，3 项原生 QQ 需另配兼容源码。新增头像用例单跑通过。最后用 `-k test_social. -k test_social_bridge. -k test_lounge_visibility. -k test_notices. -k test_agent_accounts. -k test_agent_report. -k test_admin. -k test_account_deletion. -k test_agent_download. -k test_docker_context.` 复测 87 项，全部通过。
+- 本地 Docker 构建后只读、断网运行 89 项及补充 5 项，均通过。`node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 通过 34 项。`py -3.11 -B tests/<脚本>.py` 运行 `social_browser`、`notices_browser`、`admin_browser_acceptance`、`v3_browser_acceptance`、`lobby_agents_browser`、`phone_table_browser`、`table_notifications_browser`，7 套均通过。使用临时站点、模拟模型及回环公告源，未在公网发公告，未调用真人 QQ 或付费模型。
+
+## 上一交接点 · 2026-12-24（GitHub 入口与开源署名）
 
 - `web/v3/folio.js`、`web/v3/paper.css`、`web/v3/desk.css` 在共用顶栏提供 GitHub 链接。打开新标签页，保留当前战役与草稿。小屏有待审申请时另起一行，避免长频道名盖住审批按钮。未改接口、静态资源白名单或权限。
 - `README.md`、`docs/tactical-references.md` 区分设计参考和实际依赖。检查四个上游固定版本的文件清单及 37 份参考源码，未发现相同文件或直接复制的代码段。图鉴 105 项均可查到作者、来源和许可，未逐张重新审定原图权属。

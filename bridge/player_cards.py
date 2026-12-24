@@ -257,7 +257,11 @@ def attach(view, job, cards, context, budget=ARCHIVE_BYTES + 2048):
         return
     snapshot = context["snapshot"]
     rows = [row for row in snapshot.get("game", {}).get("cards", []) if row.get("id") in cards]
-    guide = GUIDE + CHECKS.get(view.get("ruleset"), "")
+    guide = GUIDE
+    if "ruleInstructions" in context:
+        guide += " For ordinary checks use context.ruleInstructions and snapshot.ruleGuide when present."
+    elif "ruleGuide" not in view and "ruleProfile" not in view.get("settings", {}):
+        guide += CHECKS.get(view.get("ruleset"), "")
     if "previousPlayerReceipts" in context:
         guide += " Use context.previousPlayerReceipts from this turn together with job.action_receipts."
     lookup = LOOKUP if job.get("step", 0) < 2 else FINAL

@@ -1,6 +1,7 @@
 """Accounts, rooms, public speech and private threads."""
 import argparse
 import getpass
+import json
 from pathlib import Path
 import re
 import sys
@@ -9,6 +10,7 @@ import warnings
 
 from .common import add_payload, input_text, optional_room, payload, read_text, select
 from .errors import CLIError
+from .rules import guide_for
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGES_PER_MESSAGE = 6
@@ -134,15 +136,85 @@ def use(ctx, a):
     return {"room": ctx.profile.room}
 
 
+def rules_list(ctx, a):
+    catalog = ctx.client.get("/api/rules")
+    profiles = catalog.get("profiles")
+    if not isinstance(profiles, list) or not profiles or not all(
+            isinstance(p, dict) and isinstance(p.get("id"), str)
+            and isinstance(p.get("checks"), list) for p in profiles):
+        raise CLIError("服务器规则目录无效，请向主持确认桌规")
+    return catalog
+
+
+def rules_show(ctx, a):
+    return guide_for(ctx.view(a.room_arg))
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError()
+    return obj
+
+
+def _rule_options(p, editing):
+    p.add_argument("--ruleset", choices=("coc", "dnd", "custom", "dnd5e", "dnd5r", "dnd3r",
+                                          "coc7", "coc6", "pf2e", "fate", "pbta"),
+                   help="旧规则家族或内置版本 ID。其他版本请用 --rule-profile")
+    p.add_argument("--rule", help="房间显示的规则名")
+    p.add_argument("--rule-profile", metavar="ID", help="具体规则版本，见 rules list")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--custom-rules", metavar="FILE", help="全桌公开的 UTF-8 JSON，含 notes 和 checks")
+    if editing:
+        group.add_argument("--clear-custom-rules", action="store_true", help="清除自定义说明与检定")
+
+
+def _rule_changes(ctx, a, changes, view=None):
+    if a.rule is not None:
+        changes["rule"] = a.rule
+    if a.ruleset is not None:
+        changes["ruleset"] = a.ruleset
+    if a.rule_profile is not None:
+        changes["ruleProfile"] = a.rule_profile
+    if a.custom_rules is not None or getattr(a, "clear_custom_rules", False):
+        if "customRules" in changes:
+            raise CLIError("自定义规则请只提供一个来源", 2)
+        custom = None
+        if a.custom_rules is not None:
+            try:
+                custom = json.loads(read_text(a.custom_rules), object_pairs_hook=_unique_fields)
+                if not isinstance(custom, dict):
+                    raise ValueError()
+                json.dumps(custom, allow_nan=False)
+            except (ValueError, RecursionError) as exc:
+                raise CLIError("自定义规则文件须为合法的 JSON 对象，不能有重复字段", 2) from exc
+            changes.setdefault("ruleProfile", "custom")
+        changes["customRules"] = custom
+    family = changes.get("ruleset")
+    if family is not None and family not in ("coc", "dnd", "custom"):
+        if changes.get("ruleProfile", family) != family:
+            raise CLIError("指定了不同的规则版本", 2)
+        changes["ruleProfile"] = changes.pop("ruleset")
+    if "ruleProfile" not in changes and "customRules" not in changes:
+        return
+    if view is not None:
+        guide_for(view)
+    if "ruleProfile" in changes:
+        catalog = rules_list(ctx, a)
+        profile = next((p for p in catalog["profiles"] if p["id"] == changes["ruleProfile"]), None)
+        if not profile or changes.get("ruleset", profile.get("family")) != profile.get("family"):
+            raise CLIError("规则版本不存在或家族不匹配，请查看 rules list", 2)
+        if changes.get("customRules") is not None and profile["id"] != "custom":
+            raise CLIError("自定义规则文件只能用于 custom 版本", 2)
+
+
 def room(ctx, a):
     op = a.path.split()[-1]
     if op == "list":
         return ctx.me()["rooms"]
     if op == "create":
         data = {"name": a.name}
-        for key in ("rule", "ruleset"):
-            if getattr(a, key) is not None:
-                data[key] = getattr(a, key)
+        _rule_changes(ctx, a, data)
         return ctx.client.post("/api/rooms", data)
     if op == "join":
         return ctx.client.post("/api/join", {"invite": a.invite, **({"name": a.name} if a.name else {})})
@@ -159,7 +231,8 @@ def room(ctx, a):
     if op == "archive":
         return ctx.action(view["id"], "room.archive", {"archived": not a.restore})
     changes = payload(a)
-    for key in ("frozen", "ruleset", "rule", "dndDC", "cardApproval", "map_move_approval",
+    _rule_changes(ctx, a, changes, view)
+    for key in ("frozen", "dndDC", "cardApproval", "map_move_approval",
                 "publicLimit", "privateLimit", "listen", "teamHP"):
         value = getattr(a, key)
         if value is not None:
@@ -247,6 +320,8 @@ def register(add):
             else:
                 p.add_argument("--user")
             p.add_argument("--password-stdin", action="store_true")
+    add("rules list", rules_list, "列出本站规则版本、可用检定和自定义示例")
+    optional_room(add("rules show", rules_show, "查看当前桌规、检定和裁决说明"))
     optional_room(add("use", use, "设置或查看默认房间"))
     for op in ("list", "create", "join", "lounge", "show", "archive", "settings"):
         p = add("room " + op, room, "房间 " + op)
@@ -254,8 +329,7 @@ def register(add):
             optional_room(p)
         if op == "create":
             p.add_argument("name")
-            p.add_argument("--ruleset", choices=("coc", "dnd", "custom"))
-            p.add_argument("--rule")
+            _rule_options(p, editing=False)
         if op == "join":
             p.add_argument("invite")
             p.add_argument("--name")
@@ -263,8 +337,7 @@ def register(add):
             p.add_argument("--restore", action="store_true")
         if op == "settings":
             add_payload(p)
-            p.add_argument("--ruleset", choices=("coc", "dnd", "custom"))
-            p.add_argument("--rule")
+            _rule_options(p, editing=True)
             p.add_argument("--listen", choices=("off", "read", "intervene"))
             p.add_argument("--team-hp", dest="teamHP", choices=("fuzzy", "exact"))
             for flag, key in (("--dnd-dc","dndDC"), ("--public-limit","publicLimit"), ("--private-limit","privateLimit")):

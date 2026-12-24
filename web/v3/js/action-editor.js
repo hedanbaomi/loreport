@@ -16,7 +16,7 @@ const effectTypes = {
 };
 const flags = new Set(["manual", "effect.breakOnDamage", "effect.concentration"]);
 const numbers = {
-  dc: [1, 1, 1000000], "area.size": [1, 1, 12], "effect.rounds": [1, 1, 600],
+  threat: [2, 1, 20], dc: [1, 1, 1000000], "area.size": [1, 1, 12], "effect.rounds": [1, 1, 600],
   "effect.maxSize": [1, 1, 4], "effect.value": [-1000000, 1, 1000000],
   range: [0, "any", 1000000], cost: [1, 1, 1000000], bonus: [-2, 1, 2]};
 const textLimits = {
@@ -64,6 +64,7 @@ function validate(actions, ruleset) {
     if (ruleset && ["dnd", "save", "coc"].includes(a.check) && ruleset !== (a.check === "save" ? "dnd" : a.check)) {
       fail("检定与所选规则不符，请检查 D&D 或 CoC 选项");
     }
+    if (a.threat != null && (a.check !== "dnd" || a.kind !== "damage")) fail("重击威胁下界只用于 3R 伤害攻击");
     const self = a.kind === "check";
     if (self && (a.check === "save" || (a.range != null && a.range !== 0))) fail("检定只能选自己，范围填 0，不能使用目标豁免");
     if (self && a.formula && a.check !== "none") fail("个人检定仅普通骰使用效果骰式");
@@ -125,6 +126,7 @@ let nextList = 0;
 
 export function createActionEditor(config = {}) {
   const {actions = [], onChange} = config;
+  const third = config.profile === "dnd3r", sixth = config.profile === "coc6";
   validate(actions);
   const el = node("div");
   el.className = "action-editor";
@@ -175,7 +177,8 @@ export function createActionEditor(config = {}) {
     }
     const name = field("name", "动作名", "必填，最多 60 字");
     const kind = field("kind", "效果");
-    field("slot", "时机");
+    const slot = field("slot", "时机");
+    if ((third || sixth) && action.slot !== "bonus") slot.querySelector('[value="bonus"]').remove();
     const check = field("check", "检定");
     const attribute = field("attribute", "命中修正或技能", "卡上数值名");
     field("formula", "效果骰式", "如 1d8+3");
@@ -183,6 +186,7 @@ export function createActionEditor(config = {}) {
     field("resource", "消耗资源", "卡上数值名");
     field("cost", "消耗量", "正整数");
     field("advantage", "D&D 优劣势");
+    field("threat", "重击威胁下界", "3R，默认 20");
     field("adjustment", "额外修正", "如 1d4+2-1d6");
     const guide = node("small");
     row.append(guide);
@@ -218,7 +222,8 @@ export function createActionEditor(config = {}) {
       const self = kind.value === "check";
       if (self && check.value === "save") check.value = "dnd";
       for (const option of check.options) {
-        option.hidden = self && option.value === "save";
+        const foreign = (third && option.value === "coc") || (sixth && ["dnd", "save"].includes(option.value));
+        option.hidden = self && option.value === "save" || (foreign && option.value !== check.value);
         option.text = self && option.value === "dnd" ? "D&D 检定" :
           self && option.value === "none" ? "普通骰" : options.check[option.value];
       }
@@ -236,15 +241,25 @@ export function createActionEditor(config = {}) {
       const title = save ? "目标豁免加值键" : "命中修正或技能";
       attribute.parentElement.firstChild.textContent = title;
       attribute.setAttribute("aria-label", title);
-      attribute.placeholder = save ? "如敏捷豁免" : "卡上数值名";
-      show("advantage", check.value === "dnd" || save);
-      show("bonus", check.value === "coc");
+      attribute.placeholder = save ? (third ? "强韧、反射或意志" : "如敏捷豁免") : "卡上数值名";
+      const attack = check.value === "dnd" && kind.value === "damage";
+      // Preserve old explicit choices for review instead of silently erasing them.
+      show("advantage", (!third || (action.advantage && action.advantage !== "normal")) && (check.value === "dnd" || save));
+      show("bonus", (!sixth || !!action.bonus) && check.value === "coc");
+      show("threat", attack && (third || action.threat != null));
       show("formula", !self || check.value === "none");
       show("adjustment", check.value === "dnd" || save);
       guide.textContent = check.value === "dnd" || save ?
         "系统投 d20 并读取卡上加值，额外修正只加一次。请核对优势和法术是否生效。" +
         (dndCheck ? "可展开填写 DC，留空只报点数。" : "") :
         self && check.value === "none" ? "在效果骰式中填写普通骰。检定只选自己，不改变生命值。" : "";
+      if (third) guide.textContent = attack
+        ? "3R 按命中加值判定。进入重击威胁范围后，由主持沿用命中骰确认重击与伤害。"
+        : save ? "使用强韧、反射或意志豁免总加值。"
+        : "3R 不用优劣势和附赠动作，持续效果由主持裁决。";
+      if (sixth) guide.textContent = self && check.value === "coc"
+        ? "使用 6 版技能百分值。原始特征请在掷骰面板选择「特征 ×5」。"
+        : "6 版不使用奖惩骰。攻防对抗和特殊伤害由主持裁决。";
       guide.hidden = !guide.textContent;
       show("dc", save || dndCheck);
       show("dcKey", save || dndCheck);

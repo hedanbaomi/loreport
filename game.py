@@ -17,6 +17,8 @@ import secrets
 import unicodedata
 import uuid
 
+import rule_profiles
+
 
 MAX_ROLLS = 500
 MAX_UNIT_BATCH = 50
@@ -1712,10 +1714,11 @@ def apply(room, seat, op, data, emit):
             g.update(current=None, ended=False)
         emit("进入" + ("战斗轮" if mode == "combat" else "自由叙事"))
     elif op == "game.roll":
+        check = rule_profiles.check_request(room, data)
         raw_expr = data.get("expression")
         explicit_expr = isinstance(raw_expr, str) and bool(raw_expr.strip())
         expr = str(raw_expr) if explicit_expr else "1d20"
-        macro = g["macros"].get(expr) if explicit_expr else None
+        macro = g["macros"].get(expr) if explicit_expr and check is None else None
         private_macro = False
         if macro:
             if isinstance(macro, dict):
@@ -1739,6 +1742,8 @@ def apply(room, seat, op, data, emit):
                     raise ValueError("先攻收集只能使用本人角色卡，请切换角色卡或取消绑定")
         target = data.get("target")
         attribute_value = None
+        if check and "card" in data and not _read_card(seat, _card(g, card_id)):
+            raise PermissionError("无法读取该角色的数值")
         if data.get("attribute"):
             card = _card(g, card_id)
             if not _read_card(seat, card):
@@ -1756,7 +1761,10 @@ def apply(room, seat, op, data, emit):
         expr_compact = re.sub(r"\s+", "", expr.lower())
         is_coc_percentile_expr = bool(re.fullmatch(r"1?d100(?:[+-]0+)*", expr_compact))
         dnd_chat_detail = None
-        if system == "coc":
+        if check:
+            # Resolve only after verifying the visibility of this roll below.
+            pass
+        elif system == "coc":
             if (
                 explicit_expr
                 and not is_coc_percentile_expr
@@ -1821,7 +1829,7 @@ def apply(room, seat, op, data, emit):
                     dnd_chat_detail = ([nat], nat, mod_sum, "normal")
         else:
             total, detail = _dice(expr)
-        if system != "dnd" and attribute_value is not None:
+        if not check and system != "dnd" and attribute_value is not None:
             target = attribute_value
         audience = data.get("audience")
         if data.get("visibility") == "kp_only":
@@ -1855,11 +1863,14 @@ def apply(room, seat, op, data, emit):
             and _hidden_card(g, g["cards"][str(card_id)])
         ):
             raise ValueError("隐藏单位的骰点必须使用暗骰")
-        result = (
-            _check_result(total, _num(target, "检定目标"), system)
-            if target not in (None, "")
-            else None
-        )
+        if check:
+            total, detail, result, target = rule_profiles.roll(room, check, data, attribute_value)
+        else:
+            result = (
+                _check_result(total, _num(target, "检定目标"), system)
+                if target not in (None, "")
+                else None
+            )
         roll = {
             "id": _id(),
             "seat": sid,
@@ -1876,6 +1887,16 @@ def apply(room, seat, op, data, emit):
             if isinstance(audience, Audience)
             else None,
         }
+        if check:
+            roll.update(ruleCheck=check["id"], ruleProfile=rule_profiles.profile_id(room),
+                        ruleRevision=data["ruleRevision"])
+            if check["method"] == "pool":
+                # Keep the catalog formula on the request, the actual pool on the receipt.
+                roll["expression"] = detail[0]["dice"]
+            expr = rule_profiles.annotation(check, data, detail, target)
+        elif rule_profiles.configured(room):
+            # A manual roll stays manual after switching to another edition.
+            roll.update(ruleProfile=rule_profiles.profile_id(room), ruleRevision=rule_profiles.revision(room))
         g["rolls"].append(roll)
         if len(g["rolls"]) > MAX_ROLLS:
             del g["rolls"][:-MAX_ROLLS]
@@ -1940,7 +1961,10 @@ def apply(room, seat, op, data, emit):
                 collected.append(sid)
         if not _visible_roll(roll, seat):
             return {"accepted": True}
-        return {key: roll[key] for key in ("id", "total", "result", "expression")}
+        keys = ("id", "total", "result", "expression")
+        if check:
+            keys += ("ruleCheck", "ruleProfile", "ruleRevision", "system", "target", "detail")
+        return {key: roll[key] for key in keys}
     elif op == "game.macro":
         _require_gm(seat, "combat")
         name = _text(data.get("name"), "宏名称", 80)
@@ -2041,6 +2065,12 @@ def apply(room, seat, op, data, emit):
             emit(text, audience)
     elif op == "game.initiative_auto":
         _require_gm(seat, "combat")
+        if rule_profiles.configured(room):
+            if (data.get("ruleRevision") != rule_profiles.revision(room)
+                    or not isinstance(data.get("expression"), str) or not data["expression"].strip()):
+                raise rule_profiles.RuleError("自动先攻需要明确骰式和当前规则版本，也可通过先攻表手动录入")
+        elif "ruleRevision" in data and data["ruleRevision"] != rule_profiles.revision(room):
+            raise rule_profiles.RuleError("自动先攻规则已变化，请刷新后核对")
         ids = data.get("ids")
         if (
             not isinstance(ids, list)
@@ -2083,6 +2113,8 @@ def apply(room, seat, op, data, emit):
         roll = next((r for r in g["rolls"] if r["id"] == data.get("roll")), None)
         if not roll or not _visible_roll(roll, seat):
             raise ValueError("骰点不存在或不可见")
+        if roll.get("ruleRevision") and roll["ruleRevision"] != rule_profiles.revision(room):
+            raise rule_profiles.RuleError("该骰点属于之前的规则，请主持核对后手动录入先攻")
         if roll["audience"] is not None and not unit["hidden"]:
             raise ValueError("暗骰只能录入隐藏单位的先攻")
         unit["score"] = roll["total"]
@@ -2102,6 +2134,10 @@ def apply(room, seat, op, data, emit):
             or not all(_visible_roll(r, seat) for r in (first, second))
         ):
             raise ValueError("对抗骰不存在或不可见")
+        if (rule_profiles.configured(room) or any(
+                r.get("ruleRevision") and r["ruleRevision"] != rule_profiles.revision(room)
+                for r in (first, second))):
+            raise rule_profiles.RuleError("本桌或旧版骰点没有适用的自动对抗规则，请主持裁决")
         # CoC compares success tiers first; ties remain a GM decision.
         tiers = {
             "大失败": 0,

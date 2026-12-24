@@ -1,0 +1,42 @@
+.rule-profile, .rp-stack, .rp-field {
+  display:grid;
+  grid-template-columns:minmax(0, 1fr);
+  gap:9px;
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+.rule-profile { color:var(--ink-secondary); font-size:14px; line-height:1.5; }
+.rule-profile :is([hidden],.rp-stack:empty,.rp-error:empty) { display:none; }
+.rule-profile .rp-field { gap:4px; font-weight:600; font-size:13px; }
+.rule-profile :is(input,select,textarea) {
+  width:100%; min-width:0; max-width:100%; min-height:38px;
+  font:400 14px/1.45 var(--font-sans); padding:7px 9px;
+}
+.rule-profile textarea { resize:vertical; }
+.rule-profile small { font-size:13px; line-height:1.55; color:var(--ink-secondary); }
+.rule-profile .rp-error { color:#a33019; }
+.rule-profile details { min-width:0; }
+.rule-profile summary { color:var(--pine); cursor:pointer; font-weight:600; padding-block:4px; }
+.rule-profile summary:hover { text-decoration:underline; }
+.rule-profile .rp-supported p { font-size:13px; margin:5px 0; }
+.rp-tools { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
+.rule-profile button { min-height:34px; padding:6px 10px; font-size:13px; justify-self:start; }
+.rp-row { display:grid; gap:8px; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; }
+.rp-band { grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) auto; }
+.rp-check { padding:7px 10px; border:1px solid var(--hairline); background:var(--bg-surface-card); border-radius:10px; }
+.rp-check[open]>summary { border-bottom:1px solid var(--hairline); margin-bottom:10px; padding-bottom:9px; }
+.rp-preview { white-space:pre-line; }
+.rp-transfer textarea { font-family:var(--font-mono); }
+.rp-transfer .rp-tools { margin-top:8px; }
+.new-game .rule-preview>div { min-width:0; overflow-wrap:anywhere; }
+.new-game .rule-preview img { flex:none; }
+@media (max-width:600px) {
+  .rule-profile :is(input,select,textarea) { font-size:16px; }
+  .rule-profile button { min-height:38px; }
+}
+.rp-check { container-type:inline-size; }
+@container (max-width:270px) {
+  .rp-band { grid-template-columns:minmax(0,1fr) auto; }
+  .rp-band .rp-field:nth-child(2) { grid-column:1/-1; }
+  .rp-band button { grid-column:2; grid-row:1; }
+}

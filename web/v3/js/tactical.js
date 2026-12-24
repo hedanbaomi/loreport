@@ -345,7 +345,7 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     routes = mode === "move" || mode === "inspect" ? grid.routes(actor) : null;
     if (mode === "skill" && selectedAction()?.range === 0) target = grid.cells.get(actor.at);
     if (mode !== "skill") choice = "";
-    dice = mode !== "move" && mode !== "inspect" && mode !== "skill" ? diceControls(system, mode, refresh) : null;
+    dice = mode !== "move" && mode !== "inspect" && mode !== "skill" ? diceControls(system, mode, refresh, view.ruleGuide) : null;
     if (dice) visual.replaceChildren(el("option", { value: "" }, "仅显示骰点"),
       ...presentations.filter(([, , modes]) => modes.includes(mode)).map(
         ([key, name]) => el("option", { value: key }, name)));
@@ -560,7 +560,7 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
         const detail = dest ? [dest.name, info.text, ...info.tags].filter(Boolean).join(" · ") : target.name;
         lines.push(target.id + "  " + detail, aim.length + " 格 · " + +(scene.scale * aim.length).toFixed(3) + " " + scene.unit);
         if (aim.blocked) lines.push("射线被墙、边界或迷雾挡住");
-        else if (aim.cover) lines.push(system === "coc" ? "途经掩体 · 核对惩罚骰" : "途经掩体 · 核对防御");
+        else if (aim.cover) lines.push(system === "coc" && !view.ruleGuide?.configured ? "途经掩体 · 核对惩罚骰" : "途经掩体 · 核对防御");
         if (far) lines.push("超出设定距离");
         if (mode === "area") {
           const allies = aim.affected.filter(t => t.side === actor.side);
@@ -637,7 +637,7 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     const reaction = game.reaction;
     const responder = view.seats.find(s => s.id === reaction?.seat);
     round.textContent = [
-      systems[system], live ? "第 " + game.round + " 轮" : "自由探索",
+      view.ruleGuide?.name || systems[system], live ? "第 " + game.round + " 轮" : "自由探索",
       reaction ? (responder?.name || "临时") + " 响应" : current?.name,
       game.ended ? "已结束" : "",
     ].filter(Boolean).join(" · ");
@@ -673,14 +673,14 @@ function mountBattle(modal, act, id, stage, chatPlacement) {
     reviews.update({ game: { ...game, requests: pendingCards }, seats: view.seats, me: view.me,
       admin: hasPerm(view, "cards"), writable: writable() });
     system = normalizeRuleset(view);
-    const key = JSON.stringify([map, personalTheme(view, map), system, game.initiative, game.current,
+    const key = JSON.stringify([map, personalTheme(view, map), system, view.ruleGuide?.revision, game.initiative, game.current,
       game.cards.map(({ id, name, avatar, core, resources, statuses, hp, hpMax, condition, archiveVersion }) =>
         [id, name, avatar, core, resources, statuses, hp, hpMax, condition, archiveVersion]),
       view.seats.map(s => [s.id, s.avatar, s.name]), game.mode, game.round,
       game.ended, game.reaction, game.encounters?.active, view.me.permissions, view.me.role, view.settings?.map_move_approval, writable()]);
     if (key === digest) return;
     digest = key;
-    const incoming = JSON.stringify([map.current, game.mode, game.round, game.reaction, system, encounter()?.turn, encounter()?.id, encounter()?.waiting]);
+    const incoming = JSON.stringify([map.current, game.mode, game.round, game.reaction, system, view.ruleGuide?.revision, encounter()?.turn, encounter()?.id, encounter()?.waiting]);
     const changed = turnKey !== incoming;
     turnKey = incoming;
     scene = map;

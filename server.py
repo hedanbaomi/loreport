@@ -24,10 +24,13 @@ import campaign_library
 import character_library
 import helpers
 import media
+import notices
 import room as rooms
+import rule_profiles
 import scenes
 import scheduler
 import site_guides
+import social
 import tactical_assets
 from async_http import MAX_REQUEST_BODY, WORKERS, AsyncHTTPServer, Response
 from runtime_bus import AppRuntime, PollTarget
@@ -225,12 +228,12 @@ def helper_download():
     with ZipFile(stream, "w") as archive:
         archive.writestr(ZipInfo("__main__.py"),
                          b"from loreport_cli.helper import main\nraise SystemExit(main())\n")
-        for module in ("__init__", "errors", "transport", "helper", "encounter"):
+        for module in ("__init__", "errors", "transport", "helper", "encounter", "rules"):
             path = f"loreport_cli/{module}.py"
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
         # The opt-in local drafting command reuses the same isolated model
         # transport as a seat. The helper still has only its scoped credential.
-        for module in ("__init__", "client", "diagnostics", "site_guide", "media", "wake_transports", "player_cards",
+        for module in ("__init__", "client", "diagnostics", "site_guide", "rule_guide", "media", "wake_transports", "player_cards",
                        "encounter_guide", "story", "story_digest", "turn_context", "persona", "persona_files"):
             path = f"bridge/{module}.py"
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
@@ -249,6 +252,8 @@ def agent_download():
         "bridge/__init__.py",
         "bridge/agent_setup.py",
         "bridge/portable.py",
+        "bridge/social.py",
+        "bridge/rule_guide.py",
         "bridge/wake.py",
         "bridge/wake_transports.py",
         "bridge/turn_context.py",
@@ -319,6 +324,7 @@ def bridge_identity(state, seat, *, include_fresh=False):
 class App:
     def __init__(self, db, runtime=None):
         self.db = db
+        self.projects = notices.ProjectSource()
         self.runtime = AppRuntime() if runtime is None else runtime
         self.db.bind_runtime(self.runtime.rooms)
         self.db.add_room_listener(self.runtime.bus.room_changed)
@@ -705,7 +711,7 @@ class App:
         access_before = None
         if not bridge:
             if op == "room.settings":
-                access_before = state["settings"].get("listen")
+                access_before = (state["settings"].get("listen"), state["settings"].get("_ruleEpoch", 0))
             elif op == "seat.update" and isinstance(data.get("seat"), str):
                 subj = state["seats"].get(data["seat"])
                 if subj:
@@ -980,7 +986,7 @@ class App:
         access_changed = False
         if not bridge:
             if op == "room.settings":
-                access_changed = state["settings"].get("listen") != access_before
+                access_changed = (state["settings"].get("listen"), state["settings"].get("_ruleEpoch", 0)) != access_before
             elif op == "seat.update" and access_before is not None:
                 subj = state["seats"].get(data.get("seat"))
                 if subj:
@@ -1385,6 +1391,47 @@ class Handler:
             if upload_post
             else (self.body() if post else {})
         )
+        if path == "/api/rules" and not post:
+            return self.send(200, rule_profiles.catalog())
+        if path == "/api/notices/project" and not post:
+            with app.db.transaction() as con:
+                return self.send(200, notices.feed(con, app.projects))
+        if path == "/api/notices" and not post:
+            app.projects.refresh(app.db)
+            with app.db.transaction() as con:
+                user = app.user(con, session, required=False)
+                if "expectedUserId" in params and (not user or params["expectedUserId"] != [user["id"]]):
+                    raise LoginNeeded()
+                return self.send(200, notices.inbox(con, user, app.projects))
+        if path == "/api/notices/read" and post:
+            with app.db.transaction(True) as con:
+                user = app.user(con, session)
+                if data.pop("expectedUserId", user["id"]) != user["id"]:
+                    raise LoginNeeded()
+                result = notices.mark_read(con, user, data, app.projects)
+            return self.send(200, result)
+        if path == "/api/social" or path.startswith("/api/social/"):
+            if bearer:
+                raise PermissionError("请使用本人账号登录")
+            if (post and params) or any(len(values) != 1 for values in params.values()):
+                raise ValueError("请求参数无效")
+            payload = data if post else {key: values[0] for key, values in params.items()}
+            with app.db.transaction(post) as con:
+                user = app.user(con, session)
+                if payload.pop("expectedUserId", user["id"]) != user["id"]:
+                    raise LoginNeeded()
+                result = social.request(con, user["id"], post, path, payload)
+            return self.send(200, result)
+        if path in ("/api/bridge/agent-dm", "/api/bridge/agent-dm-reply"):
+            if not post:
+                raise LookupError()
+            with app.db.transaction(True) as con:
+                account = agent_accounts.authenticate(con, bearer)
+                if path.endswith("-reply"):
+                    result = social.reply(con, account, data)
+                else:
+                    result = social.claim(con, account, data)
+            return self.send(200, result)
         avatar_get = AVATAR_GET_ROUTE.fullmatch(path) if not post else None
         if avatar_get:
             with app.db.transaction(False) as con:
@@ -1417,6 +1464,15 @@ class Handler:
                     result = media.reset_agent_avatar(con, account)
                 else:
                     result = media.set_agent_avatar(con, account, data["raw"])
+            return self.send(200, result)
+        if path == "/api/admin/notices":
+            with app.db.transaction() as con:
+                admin.require_admin(app.user(con, session))
+            app.projects.refresh(app.db)
+            with app.db.transaction(write=post) as con:
+                actor = app.user(con, session)
+                admin.require_admin(actor)
+                result = notices.manage(con, actor, post, data, app.projects)
             return self.send(200, result)
         if path.startswith("/api/admin/") or path == "/api/admin":
             with app.db.transaction(write=post) as con:
@@ -1506,7 +1562,7 @@ class Handler:
                             site_guides.attach(result, state, actor, helper=True)
             return self.send(200, result)
         agent = re.fullmatch(
-            r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat)", path
+            r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat|privacy)", path
         )
         if path == "/api/agents" or agent:
             with app.db.transaction(post) as con:
@@ -1519,6 +1575,8 @@ class Handler:
                     account = agent_accounts.owned(con, agent[1], user["id"])
                     if agent[2] == "pair":
                         result = agent_accounts.issue_pair(con, account, data, session)
+                    elif agent[2] == "privacy":
+                        result, _ = agent_accounts.set_privacy(con, account, user, data)
                     elif agent[2] == "disconnect":
                         result, _ = agent_accounts.disconnect(con, account, data)
                     elif agent[2] == "reset-seat":
@@ -1830,6 +1888,7 @@ class Handler:
                             """SELECT r.id,r.name,r.owner,r.kind,r.seat_count,r.updated,
                                       r.archived,s.role,sa.room IS NOT NULL AS site_locked,
                                       json_extract(r.body,'$.settings.ruleset') AS ruleset,
+                                      json_extract(r.body,'$.settings.ruleProfile') AS profile,
                                       json_extract(r.body,'$.settings.rule') AS rule
                                FROM rooms r JOIN members m ON r.id=m.room
                                JOIN room_seats s ON s.room=m.room AND s.seat=m.seat
@@ -1854,6 +1913,7 @@ class Handler:
                                     "siteArchived": bool(row["site_locked"]),
                                     "type": row["kind"],
                                     "ruleset": ruleset,
+                                    "ruleProfile": row["profile"] or rule_profiles.DEFAULT[ruleset],
                                     "rule": row["rule"]
                                     or rooms.RULESET_LABELS[ruleset],
                                     "isOwner": user["id"] == row["owner"],
@@ -2087,8 +2147,10 @@ class Handler:
             return self.send(401, {"error": "登录或席位租约已失效"})
         except PairingChanged:
             return self.send(409, {"error": "席位状态已变化，请重新检查配对信息"})
-        except (agent_accounts.TargetChanged, admin.ImpactChanged, campaign_library.Changed) as exc:
+        except (agent_accounts.TargetChanged, admin.ImpactChanged, campaign_library.Changed, social.Conflict) as exc:
             return self.send(409, {"error": str(exc)})
+        except rule_profiles.RuleError as exc:
+            return self.send(400, {"error": str(exc)[:240], "errorCode": "rule_mismatch", "code": "rule_mismatch"})
         except character_library.CardConflict as exc:
             payload = {"error": str(exc)}
             if exc.code:

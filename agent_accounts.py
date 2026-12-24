@@ -2,6 +2,7 @@
 
 import base64
 import hmac
+import json
 import re
 import secrets
 import time
@@ -93,6 +94,7 @@ def _can_enter(con, state, owner):
 def _valid_assignment(con, account, state, seat):
     return (
         state["id"] == account["active_room"]
+        and not (state["id"] == rooms.LOUNGE and account["lounge_hidden"])
         and seat.get("agentId") == account["id"]
         and seat.get("kind") == "ai"
         and seat["owner"] == seat["admin"] == account["owner"]
@@ -139,6 +141,10 @@ def public_agent(con, account):
         "persona": account["persona"],
         "avatar": f"/api/avatars/{aid}" if aid else None,
         "avatarId": aid,
+        "loungeVisible": not account["lounge_hidden"],
+        "allowFriendDM": bool(account["friends_dm"]),
+        "directReady": bool(account["token_hash"] and account["dm_seen"] > time.time() - 90),
+        "privacyRevision": account["privacy_revision"],
         "activeRoom": state["id"] if state else None,
         "activeSeat": seat["id"] if seat else None,
         "role": seat["role"] if seat else None,
@@ -204,6 +210,8 @@ def _destination(con, account, user, rid, role):
     if _site_archived(con, rid):
         raise UnavailableRoom("站点已封存该房间")
     if rid == rooms.LOUNGE:
+        if account["lounge_hidden"]:
+            raise UnavailableRoom("请先在「我的 AI」中开启「在团友闲聊中显示」")
         row = con.execute("SELECT 1 FROM rooms WHERE id=?", (rid,)).fetchone()
         if row:
             state = load_room(con, rid)
@@ -230,6 +238,12 @@ def _destination(con, account, user, rid, role):
         )
         if rid == rooms.LOUNGE:
             seat["wake"] = "free"
+            if account["lounge_preferences"]:
+                seat.update(json.loads(account["lounge_preferences"]))
+                seat["_loungeAfter"] = con.execute(
+                    "SELECT COALESCE(MAX(id),0) FROM events WHERE room=?", (rid,)
+                ).fetchone()[0]
+                con.execute("UPDATE agent_accounts SET lounge_preferences=NULL WHERE id=?", (account["id"],))
         state["seats"][seat["id"]] = seat
         _bind(con, account, state, seat)
     return state, seat
@@ -278,7 +292,7 @@ def _assign(con, account, destination, origin=None, *, track_move=False):
 
 def _default_lounge(con, account, user, origin=None):
     destination = None
-    if account["active_room"] != rooms.LOUNGE and user:
+    if account["active_room"] != rooms.LOUNGE and user and not account["lounge_hidden"]:
         try:
             destination = _destination(con, account, user, rooms.LOUNGE, "pl")
         except UnavailableRoom:
@@ -373,6 +387,77 @@ def move(con, account, user, data):
     return public_agent(con, owned(con, account["id"], user["id"])), changed
 
 
+def _hide_lounge(con, account):
+    # Normal departure invalidates leases, drafts and pending mentions. Keep
+    # only preferences, never the former seat ID, thread membership or work.
+    if not con.execute(
+        "SELECT 1 FROM agent_seats WHERE agent=? AND room=?", (account["id"], rooms.LOUNGE)
+    ).fetchone():
+        # An AI created while the lounge was archived may have no seat yet.
+        con.execute(
+            "UPDATE agent_accounts SET lounge_preferences=COALESCE(lounge_preferences,'{}') WHERE id=?",
+            (account["id"],),
+        )
+        return set()
+    state = load_room(con, rooms.LOUNGE)
+    seat = _bound_seat(con, state, account)
+    if not seat or seat.get("agentId") != account["id"]:
+        raise TargetChanged("团友闲聊席位已变化，请刷新后重试")
+    preferences = {k: seat[k] for k in ("name", "wake", "_wakeExplicit", "draft") if k in seat}
+    con.execute(
+        "UPDATE agent_accounts SET lounge_preferences=? WHERE id=?", (encode(preferences), account["id"])
+    )
+    rooms.Commands(con, state, seat)._remove_seat(seat)
+    save(con, state)
+    return {rooms.LOUNGE}
+
+
+def set_privacy(con, account, user, data):
+    account = owned(con, account["id"], user["id"])
+    lounge = "loungeVisible" in data
+    field = "loungeVisible" if lounge else "allowFriendDM"
+    _fields(data, {"revision", field})
+    revision, enabled = data["revision"], data[field]
+    if type(revision) is not int or revision < 0 or type(enabled) is not bool:
+        raise ValueError("设置版本或开关值无效")
+    current = not account["lounge_hidden"] if lounge else bool(account["friends_dm"])
+    if revision > account["privacy_revision"] or (
+        enabled != current and revision != account["privacy_revision"]
+    ):
+        raise TargetChanged("设置已在其他页面更改，请核对后重试")
+    if enabled == current:
+        return public_agent(con, account), set()
+    aid = account["id"]
+    con.execute(
+        """UPDATE agent_accounts SET lounge_hidden=?,friends_dm=?,privacy_revision=privacy_revision+1
+           WHERE id=?""",
+        (not enabled if lounge else account["lounge_hidden"],
+         account["friends_dm"] if lounge else enabled, aid),
+    )
+    account = owned(con, aid, user["id"])
+    changed = set()
+    if lounge and not enabled:
+        changed = _hide_lounge(con, account)
+    elif lounge:
+        try:
+            destination = _destination(con, account, user, rooms.LOUNGE, "pl")
+        except UnavailableRoom:
+            pass  # A closed lounge will restore preferences at the next valid entry.
+        else:
+            if account["active_room"]:
+                state, seat = destination
+                _pause_seat(con, state, seat)
+                save(con, state)
+                changed.add(rooms.LOUNGE)
+            else:
+                changed = _assign(con, account, destination)
+    elif not enabled:
+        import social
+
+        social.revoke_agent(con, aid, friends_only=True)
+    return public_agent(con, owned(con, aid, user["id"])), changed
+
+
 def room_changed(con, state, *, archived=False):
     """Detach active AI when the room closes or the owner's human seat becomes unusable."""
     changed = set()
@@ -440,6 +525,9 @@ def _revoke_lease(con, account):
 
 
 def _disconnect(con, account):
+    import social
+
+    social.revoke_agent(con, account["id"])
     con.execute(
         "UPDATE agent_pairs SET code_hash=NULL WHERE agent=? AND code_hash IS NOT NULL",
         (account["id"],),
@@ -586,6 +674,10 @@ def redeem(con, data):
         ):
             raise TargetChanged("AI 活动席位已变化，请重新检查配对信息")
     con.execute("UPDATE agent_pairs SET code_hash=NULL WHERE code_hash=?", (key,))
+    if account["token_hash"]:
+        import social
+
+        social.revoke_agent(con, account["id"])
     token = "at1_" + secrets.token_urlsafe(32)
     con.execute(
         "UPDATE agent_accounts SET token_hash=? WHERE id=?",

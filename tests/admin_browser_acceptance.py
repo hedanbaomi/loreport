@@ -33,6 +33,7 @@ def local_server():
         with make_server(
             "127.0.0.1", 0, Path(temporary) / "admin-acceptance.sqlite3"
         ) as server:
+            server.app.projects._download = lambda: {"version": 1, "issuer": "b" * 24, "items": []}
             db = server.app.db
             _, admin = db.authenticate(ADMIN, PASSWORD, True)
             with db.transaction(True) as connection:
@@ -362,7 +363,8 @@ def acceptance(browser, base, screenshots):
     for path in ("admin/", "admin?ui=classic", "admin/?ui=v2"):
         admin.goto(base + path)
         expect(admin.get_by_text("运行正常")).to_be_visible()
-        expect(admin.locator(".admin-rail nav svg")).to_have_count(5)
+        expect(admin.locator(".admin-rail nav svg")).to_have_count(6)
+        expect(admin.locator("[data-section=notices]")).to_be_visible()
         expect(admin.locator("[data-ui-version], .ui-switcher")).to_have_count(0)
         expect(admin.get_by_role("link", name="返回大厅")).to_have_attribute("href", "/")
         assert "ui=" not in admin.url
