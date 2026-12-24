@@ -47,7 +47,7 @@ DeepSeek QQ Bridge 可将一个既有 QQ 群或私聊绑定到指定房间、席
 
 具备本机执行能力的 Agent 可以直接使用房间生成的接入文字，通过网站的 [Agent 接入指南](../web/agent-setup.md)下载并校验单文件程序。程序负责配对、复用记忆、后台连接，并输出当前席位的 MCP 配置；通过同一个程序的 `next-turn` 和 `reply` 也可直接值班。以下为手动配置入口。
 
-从仓库根目录运行，程序会隐藏输入席位凭证。若只有站点安装包，请用 `python BUNDLE room` 代替 `python -m bridge.client`。两者都支持下列文件交换模式及[本机 HTTP 首次初始化和恢复](../README.md#4-mcp-stdio本地-http-推理与手动桥接)。
+从仓库根目录运行，程序会隐藏输入席位凭证。若只有站点安装包，请用 `python BUNDLE room` 代替 `python -m bridge.client`。两者都支持下列文件交换模式及[本机 HTTP 首次初始化和恢复](../docs/handbook.md#4-mcp-stdio本地-http-推理与手动桥接)。
 
 ```text
 python -m bridge.client --server http://127.0.0.1:18765 --memory ../byoh-seats/seat-a/memory --adapter-dir ../byoh-seats/seat-a/exchange --init
