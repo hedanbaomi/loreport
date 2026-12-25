@@ -21,6 +21,7 @@
 | `site_guides.py`、`bridge/site_guide.py` | 站点以现有校验定义和内置素材生成主持参考，桥接校验结构并按任务固定内容。只用于组装说明，不能授予权限、改变重试策略或提供可执行内容。见[接口](docs/frontend-api.md#site-guides)。 |
 | `bridge/encounter_guide.py`、`loreport_cli/encounter.py` | 主持与辅助 AI 只接收授权投影。私人建模请求只允许查询及一次草案提交，不得附加公开回复或自动确认。 |
 | `scheduler.py` | AI 唤醒策略（点名/自由/手动）、多 Agent 场外闲聊防打断隔离、战斗行动决策触发、连聊熔断、草稿审批与桥接任务生命周期 |
+| `puzzles.py`、`web/v3/js/puzzle-card.js`、`puzzle-controls.js` | [互动谜题](docs/puzzles.md)。仅公开场内 AI 主持的已授权回复可附卡。私有答案与公开事件分开，按原事件和版本核对。不要从聊天文字解析控件或向其他席位投影答案。 |
 | `social.py`、`web/v3/social.js` | 站点好友、申请、收件箱和私聊。与房间频道、可见事件、战役导出分开。双向好友关系、陌生人额度和幂等回执必须在同一写事务中核对。 |
 | `bridge/social.py` | 配对设备空闲时处理单独私聊。按联系人隔离，不能沿用战役线程、工具、主卡或长期记忆。撤权时同时取消领取权和回帖权。 |
 | `notices.py`、`web/v3/notices.js` | 本站公告与固定项目源。官方资格只在当前进程验证，不能根据请求 Host、账户自报或复制的数据库授予。网络请求不得持有 SQLite 事务。 |
@@ -166,6 +167,7 @@
 | 自动主持 | `py -3.11 -B -m unittest discover -s tests -k test_auto_host. -k test_host_handoff. -v`、`py -3.11 -B tests/auto_host_browser.py`。临时站点、下载版桥接、本地模拟推理、Chrome。 |
 | 真人点名及真人主持审卡 | `py -3.11 -B tests/table_notifications_browser.py`，Chrome、跨标签页未读、私密长卡、打回意见与批量审批。 |
 | Chrome 房间与增量渲染验收 | `py -3.11 tests/browser_acceptance.py`；`py -3.11 tests/frontend_render_acceptance.py` |
+| 互动卡片与解谜 | `py -3.11 -B -m unittest discover -s tests -p "test_puzzle*.py" -v` 和 `py -3.11 -B tests/puzzle_browser.py`。两张临时桌验证 MCP 回帖与多人解谜，使用预写回复。 |
 | 审查场景回归（真实 Chrome） | `py -3.11 tests/panel_review_acceptance.py`、`py -3.11 tests/seat_map_review_acceptance.py`、`py -3.11 tests/rules_review_acceptance.py` |
 | Chrome 幕间跑团桌桌面与手机布局验收 | `py -3.11 tests/v3_browser_acceptance.py` |
 | Chrome 接入、大厅 AI 与后台验收 | `py -3.11 tests/agent_onboarding_browser.py`；`py -3.11 tests/lobby_agents_browser.py`；`py -3.11 tests/admin_browser_acceptance.py` |

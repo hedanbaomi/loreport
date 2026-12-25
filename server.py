@@ -28,6 +28,7 @@ import character_library
 import helpers
 import media
 import notices
+import puzzles
 import room as rooms
 import rule_profiles
 import scenes
@@ -296,6 +297,7 @@ def agent_download():
 def _bridge_event(event, media_capable):
     """Adapt a detached public event, never the stored message or receipt."""
     event.pop("avatar", None)
+    event.pop("puzzle", None)
     attachments = event.get("attachments")
     if attachments and not media_capable:
         notice = f"【含 {len(attachments)} 张图片，旧版未接收图像。请升级桥接及配套客户端后重试，勿猜测图中内容。】"
@@ -585,6 +587,10 @@ class App:
                     if len(prior) != len(job["hostBatch"]):
                         continue
                     job["hostBatch"] = prior
+            # The projection can turn a public system roll into IC for the
+            # narrator. Capabilities must match the original, server-owned job.
+            if puzzles.can_attach(state, seat, state["scheduler"]["jobs"][job["id"]]):
+                job["puzzleVersion"] = 1
             result.append(job)
         return result
 
@@ -890,6 +896,15 @@ class App:
                 elif op == "bridge.reply":
                     rooms.allow(data.get("channel", active["channel"]) == active["channel"],
                                 "回复频道与任务不一致")
+                    puzzle = None
+                    if "puzzle" in data:
+                        rooms.allow(active.get("puzzleVersion") == 1, "本次回复不支持互动卡片")
+                        try:
+                            puzzle = puzzles.validate(data["puzzle"])
+                        except ValueError:
+                            # Invalid optional presentation must not consume three
+                            # reply retries or substitute model JSON for the prose.
+                            pass
                     resolution = scheduler.reply(
                         state,
                         seat,
@@ -899,8 +914,11 @@ class App:
                         lambda actor, action, payload: rooms.Commands(
                             con, state, actor
                         ).run(action, payload),
+                        puzzle=puzzle,
                     )
                     result = {"draftPending": True} if resolution is None else {}
+                    if "puzzle" in data and puzzle is None:
+                        result["puzzleOmitted"] = True
                     if active.get("approval"):
                         if resolution and (resolution.get("needsHuman") or resolution.get("discarded")):
                             cmd.emit("AI 主持未作决定，申请仍待人工审核。", [active["event"]["seat"], seat["id"]])
@@ -924,7 +942,7 @@ class App:
                         isinstance(resolution, dict)
                         and type(resolution.get("id")) is int
                     ):
-                        result = {"eventId": resolution["id"]}
+                        result["eventId"] = resolution["id"]
                     runtime = getattr(con, "runtime", None)
                     if runtime and ("eventId" in result or "draftPending" in result):
                         runtime.save_seat_health(state["id"], seat["id"], "ok")
@@ -1029,6 +1047,9 @@ class App:
                 "INSERT INTO receipts VALUES(?,?,?,?,?)",
                 (state["id"], seat["id"], cid, sig, encode(receipt)),
             )
+            if op == "puzzle.try" and result.get("solved") is False:
+                # Preserve retry identity, but a miss changed no shared data.
+                return result
         if op in ("seat.update", "seat.remove", "room.leave") or (
             not was_archived and state.get("archived")
         ):

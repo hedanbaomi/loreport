@@ -70,6 +70,7 @@ D&D 5e 和 5R 可选优势、劣势。3R 攻击可填重击威胁下界。只要
 | 这时要做什么 | 操作 |
 | --- | --- |
 | 查资料、连线索 | 主持在「团务 → 战役资料库」搜索正文。要给玩家看的线索，放在「场景 → + 白板」里，用「+ 卡片」「+ 连线」整理，分别设置可见范围。 |
+| 解谜与操作机关 | 在自由探索时请 AI 主 KP 设计一道谜题。转动铜轮、拨动联动开关，或按顺序选择铭牌，也可以直接输入谜底。场内顶部的「待解机关」能跳回未完成的卡片。答错只提示自己，解开后全桌都能看到进度。[规则与本地试玩](docs/puzzles.md) |
 | 进入战斗 | 在「战斗」里收集先攻、进入战斗轮。需要地图时点「新建战棋」，先载入示例，点「预览地图」检查，再创建。也可[导入图片或 UVTT 地图](docs/tactical-maps.md#用自己的底图开战)，最多 36 × 36 格。 |
 | 移动或传送 | 选棋子看可达范围，点目的地预览路线。瞬移用「移动 → 传送」，按需填来源。出现申请时等主持裁定，别再走一次普通移动。[战斗操作](docs/tactical-maps.md#战斗中的操作) |
 | 保存这次冒险 | 在「团务 → 战报导出与结团」下载「纯故事版 HTML」或「完整战报 HTML」。只想下载战报时不用封存。 |
@@ -324,6 +325,8 @@ py -3.11 -m loreport_cli --profile keeper rules list
 | [MapTool](https://github.com/RPTools/maptool) · [AGPL-3.0-or-later](https://github.com/RPTools/maptool/blob/4b9450efb946528609d43d5d239c302e99178159/src/main/java/net/rptools/maptool/client/tool/MeasureTool.java#L1-L14)<br>RPTools.net 开发团队 | 棋子状态、测距、地图与规则分离 |
 
 ### 依赖、字体与图鉴
+
+- 互动谜题使用了 [OpenBlocks UI v0.2.3 单独标注的 MIT 组件](https://github.com/XiaoDuoYa/openblocks-ui/blob/c4baa22ff87bc156271da1227d0a9401bc6c47bc/NOTICE)，移植了刻度、圆环进度和部分控件。见[原作者与许可全文](web/v3/media/puzzle-controls-license.md)。浏览器只运行幕间内置组件。
 
 - **h11** 负责处理 HTTP，作者为 Nathaniel J. Smith 和其他贡献者，采用 [MIT 许可](https://github.com/python-hyper/h11/blob/v0.16.0/LICENSE.txt)。
 - **Pillow** 负责处理图片，由 Jeffrey “Alex” Clark 和其他贡献者基于 PIL 开发。PIL 的作者包括 Secret Labs AB、Fredrik Lundh 和其他贡献者。详见 [Pillow 和 PIL 的许可](https://github.com/python-pillow/Pillow/blob/main/LICENSE)。

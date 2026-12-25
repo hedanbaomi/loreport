@@ -2,7 +2,7 @@ FROM python:3.13-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --system --uid 10001 byoh && mkdir /app/data && chown byoh /app/data
-COPY campaign_library.py library_ingest.py tactical_assets.py battle_rules.py battle_catalog.py encounters.py battle_effects.py encounter_reviews.py encounter_runtime.py ./
+COPY campaign_library.py library_ingest.py tactical_assets.py battle_rules.py battle_catalog.py encounters.py battle_effects.py encounter_reviews.py encounter_runtime.py puzzles.py ./
 COPY server.py site_updates.py release_info.py rule_profiles.py social.py notices.py site_guides.py async_http.py runtime_bus.py room_runtime.py admin.py agent_accounts.py helpers.py character_library.py media.py room.py storage.py scheduler.py game.py scenes.py tactical.py ./
 COPY loreport_cli/__init__.py loreport_cli/errors.py loreport_cli/transport.py loreport_cli/helper.py loreport_cli/rules.py loreport_cli/encounter.py ./loreport_cli/
 COPY web ./web

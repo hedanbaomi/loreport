@@ -4,6 +4,16 @@ from . import client, diagnostics, media, rule_guide, story
 from . import wake_transports as wake
 
 DEFAULT_HISTORY = 12
+PUZZLE_GUIDE = (
+    "仅剧情需要互动解谜时，在最终回复的 text 同级加 puzzle 对象。查阅、续步、转入战斗或封存战役时不要附卡。"
+    "必填 kind、title(1–40字，不含 @ 或 ＠)、prompt(1–300字)、answer，可选 hint(1–160字)。"
+    "答案只写入 answer，不要在正文、旁白、题面、提示或其他公开字段泄露。不要代码或其他字段。"
+    "riddle 的 answer 为1–6个可接受字符串(各1–48字)。其余类型 items 是互异标签数组，索引从0起。"
+    "sequence 用3–7项(各1–12字)，answer 是全排列索引。"
+    "dials 用3–8项(各1–6字)，start 和 answer 是等长的2–5个索引。"
+    "switches 用3–7项(各1–12字)，start 和 answer 是与项数等长的布尔数组，"
+    "可选 linked=true 表示同时翻转左右邻项，首尾不相连。start 必须与 answer 不同，请确保有解。"
+)
 MAX_HISTORY = 64
 NOTEBOOKS = (
     ("persona", "growth"),
@@ -617,6 +627,9 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
         external_card(compact)
     result = wake._fields(turn, ("key", "target"))
     result.update(job=job, context=compact)
+    if client.puzzle_enabled(turn["job"], snapshot):
+        job["puzzleVersion"] = 1
+        compact["puzzleGuide"] = PUZZLE_GUIDE
     if "hostBatch" in job:
         compact["hostGuide"] = wake.HOST_GUIDE
     battlefield = wake.battlefield_context(snapshot, job)

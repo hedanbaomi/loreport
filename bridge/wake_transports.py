@@ -79,7 +79,7 @@ def _codex_instructions(turn, *, has_images=False, media_failure_warning=None):
             base += ("For a matching confirmed ability use game.encounter_act once, not game.roll or game.change. "
                      "Choose area by to only, omit target. Await its receipt before describing the outcome. "
                      "Never combine the action with end_turn, advancement, or a second resolution.\n")
-    base += host_instructions(turn) + review_instructions(turn, codex=True)
+    base += host_instructions(turn, codex=True) + review_instructions(turn, codex=True)
     if "playerGuide" in turn["context"]:
         base += ("Follow context.playerGuide for abilities and checks. Encode any card.query reply "
                  "as a JSON string in the outer text field.\n")
@@ -1477,12 +1477,18 @@ def combat_instructions(turn, *, reference=None, battlefield=None):
     return ""
 
 
-def host_instructions(turn):
+def host_instructions(turn, *, codex=False):
     job = turn["job"]
-    me = turn.get("context", {}).get("snapshot", {}).get("me") or {}
-    if job.get("channel") == "ic" and "hostBatch" in job and me.get("role") == "kp":
-        return HOST_GUIDE + "\n"
-    return ""
+    context = turn.get("context", {})
+    me = context.get("snapshot", {}).get("me") or {}
+    if job.get("channel") != "ic" or me.get("role") != "kp":
+        return ""
+    hint = HOST_GUIDE + "\n" if "hostBatch" in job else ""
+    if context.get("puzzleGuide"):
+        hint += "For an optional puzzle on your final reply, follow context.puzzleGuide. "
+        hint += ("Include puzzle inside the JSON string in outer text.\n" if codex else
+                 "Include puzzle alongside text in the JSON object.\n")
+    return hint
 
 
 def project_host_batch(source, snapshot, job):
@@ -1581,7 +1587,7 @@ def _approval_prompt(job, clean_job, snapshot, view):
 
 
 def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
-    from . import encounter_guide, media, player_cards, story, turn_context
+    from . import client, encounter_guide, media, player_cards, story, turn_context
 
     job, context = turn.get("job"), turn.get("context", {})
     if not isinstance(job, dict) or not isinstance(context, dict):
@@ -1660,6 +1666,9 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
         clean_job.setdefault("action_receipts", []).extend(player_cards.receipts(snapshot, job))
     project_host_batch(job, snapshot, clean_job)
     prompt = {"job": _game_material(clean_job), "context": {"snapshot": view}}
+    if not public_only and client.puzzle_enabled(job, snapshot):
+        prompt["job"]["puzzleVersion"] = 1
+        prompt["context"]["puzzleGuide"] = turn_context.PUZZLE_GUIDE
     rule_guide.attach(snapshot, job, prompt["context"], public_only=public_only)
     if job.get("encounterRequest"):
         # Nothing from the ordinary chat, memory, unrelated cards or other
@@ -2524,7 +2533,7 @@ def _read_reply(stdout, result_path):
         response = None
     if not isinstance(response, dict):
         try:
-            client._reject_unparsed_lookup(candidate)
+            client._reject_unparsed_response(candidate)
         except client.BridgeError as exc:
             raise WakeTransportError(str(exc)) from exc
         response = {"text": candidate}
@@ -2535,7 +2544,7 @@ def _read_reply(stdout, result_path):
     return {
         k: v
         for k, v in _fields(
-            response, ("text", "intents", "aside", "continue", "memory")
+            response, client.MODEL_RESPONSE_KEYS
         ).items()
         if v is not None
     }
@@ -2572,6 +2581,7 @@ def _scope_reply(response, prompt):
         response = _fields(response, ("text", "intents", "continue"))
     try:
         lookup = client._lookup_reply(response)
+        client.scope_puzzle(response, job, prompt["context"].get("snapshot", {}))
     except client.BridgeError as exc:
         raise WakeTransportError(str(exc)) from exc
     if lookup:

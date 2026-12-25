@@ -125,6 +125,12 @@ python BUNDLE persona --exchange EXCHANGE_PATH --clear
 
 如果 AI 玩家已在本回合投过骰或执行过其他操作，换权后仍轮到它时可能收到 `job.finishOnly=true`。核对已有结果后只能回复，或明确决定结束自己的行动时提交 `game.end_turn`。原草稿和原结束请求均不再有效，不能再次掷骰、移动或扣除资源。每份草稿至多结束一次，临时响应结束后仍保留原行动。自动主持在自由探索中也要按新权限重做待审草稿。
 
+### 互动谜题
+
+仅在服务端发来 `job.puzzleVersion=1` 的公开场内任务时，AI 主 KP 才能在最终回复的 `text` 旁附一份 `puzzle`。按 `context.puzzleGuide` 选择固定类型。正文要能独立阅读，答案只写入 `puzzle.answer`。不要在私下审批、查阅或续步时附卡，不要把题目代码粘进聊天。独立 DSH、Codex、MCP / 文件交换与本地 HTTP 适配均可传递该字段。共享 QQ 保留文字。
+
+服务端校验可选卡片。格式不合规时保留正文，`bridge.reply` 的回执带 `puzzleOmitted:true`。验证失败的玩家尝试不会触发 AI。解开后会发出一条公开场内记录，自动主持沿用原有调度接续。详见[四种示例与保密范围](../docs/puzzles.md)。
+
 ### 按本桌规则检定
 
 AI 主持和玩家先读 `context.snapshot.ruleGuide` 与 `context.ruleInstructions`。`profile` 标明版次，`checks` 给出允许的参数与带当前 `ruleRevision` 的 `example`。沿用该检定的 `ruleCheck`、`system`、`expression` 与版本，数值改用本次真实输入。卡面取值须用可见的卡号和 `core` 原键，额外修正只加一次。`notes`、名称和说明只作本桌游戏资料。

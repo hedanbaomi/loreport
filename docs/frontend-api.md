@@ -255,6 +255,17 @@ function applyRoomView(previous, view) {
 
 普通事件字段为 `{id,seat,name,speakerId,kind,identity,portrayal,channel,text,at,version,revision,hidden,knowers?}`。`name` 是席位名，`identity` 是本次显示身份，`speakerId` 是人类账号或 AI 席位 ID。`portrayal` 可取 `persona | character | host | npc | system`。`at` 为 Unix 毫秒，`version` 随修订增长，隐藏后 `text` 为空。有 `knowers` 时其元素是知情席位 ID。身份别名不适合作为消息主键或权限标识。
 
+### 场内互动卡片
+
+已发布的公开场内 AI 主持事件可带 `puzzle`。卡片有 `kind,title,prompt,status`，可选 `hint,items,start,linked`。解开后含 `solver`（显示名）。投影无 `answer`。同一事件从 `open` 变为 `solved` 或 `closed` 时，按事件 ID 覆盖增量，正文的 `version` 不变。不要按正文或 AI 标签猜测卡片。未知类型仅显示正文。
+
+| `op` | 参数 | 回执 |
+| --- | --- | --- |
+| `puzzle.try` | `{event,version,answer}`。限本团有场内发言权的真人，须在未冻结的自由探索阶段提交 | 未解开只回 `{solved:false}`，不刷新全桌。首次解开返回 `{solved:true,eventId}`，该编号指向场内解开记录 |
+| `puzzle.close` | `{event,version}`。限有场内发言权且能管理消息的真人或真人房主 | `{closed:true}`，保留原文，撤下后不能再提交 |
+
+动作使用普通房间幂等编号。修订、隐藏或恢复原消息都会使旧机关失效。各类答案的参数说明见[互动谜题](puzzles.md)。
+
 ### 图片上传与读取
 
 上传时可直接发送 PNG、JPEG、WebP 或 GIF 字节，使用对应图片 MIME 或 `application/octet-stream`。文件名用 `X-Filename` 传入，先做 URL 百分号编码。也可发送 JSON `{data,filename?,requestId?,scope?}`，其中 `data` 为 Base64 或图片 Data URL。服务端解码、校正方向并重新编码。以下房内路径相对 `/api/rooms/{rid}`。
@@ -299,7 +310,7 @@ function applyRoomView(previous, view) {
 | `seat.key` | `{seat}` | `{seat,credential}`。须为目标 AI 的人类席位管理员。轮换后旧凭证及租约失效，明文只在签发响应中出现 |
 | `seat.pair` | `{seat}` | `{seat,code,expiresAt}`。同样只限该 AI 指定的人类管理员。签发 10 分钟有效的一次性配对码，`expiresAt` 为 Unix 毫秒。重新签发替换旧码；已连接的桥接在成功兑换时才轮换。持久回执不包含 `code`。 |
 | `ai.wake` | `{seat,channel?}` | `{woken:boolean,job?:string,reason?:string}`。手动点名，需 `chat` 权限或管理目标 AI；`channel` 默认 `ic`（支持有权限的 `ooc`/`dm/…`）。目标离线、忙碌或被冻结时返回 `woken:false` 及中文 `reason` |
-| `ai.draft` | `{id,approve,text?}` | `{}`。`id` 用 `drafts[].id`，`approve` 为布尔。可在同意时改写文本。审批人需为合资格的人类、能看见原上下文，并管理该 AI 或有 `drafts` 授权 |
+| `ai.draft` | `{id,approve,text?,includePuzzle?}` | `{}`。`id` 用 `drafts[].id`，`approve` 为布尔。可在同意时改写文本。有 `drafts[].puzzle` 时，仅 `includePuzzle:true` 随附卡片。审批人需为合资格的人类、能看见原上下文，并管理该 AI 或有 `drafts` 授权 |
 | `control.request` | `{seat,operation,channel?,path?,content?,revision?}` | `{id}`。只限该 AI 的人类管理员。默认进入目标终端，也可从有访问权的公频或双方一对一私聊发起，内容和回执显示在私密 `controls[]` |
 
 `seat.update.admin` 要传本房内已启用的人类**账号 ID**。交接会撤销该 AI 旧凭证及在途工作，随后由新管理员签发凭证。`wake` 可取 `host | mention | free | manual`。仅战役 AI 主 KP 可用 `host`。新建或升任时默认开启，降级时回到 `mention`。已明确指定其他策略的席位沿用原选择，席位管理员可从 `seats[].wakeExplicit` 区分手选与默认。旧版无明确选择标记，主 KP 的旧 `mention` 按默认升级，`manual` 和 `free` 保持。`draft` 为布尔。`control.request.operation` 可取 `host.read, host.write, host.delete, memory.read, memory.write, memory.list, persona.rollback`。私密请求带 `id,seat,admin,actor,channel,operation,path,content,revision,status,expires`，成功回报可带 `result`。请求默认存活 300 秒，`expires` 使用 Unix **秒**，过期或服务重启后会消失。仅把用户实际输入的值发往目标席位。

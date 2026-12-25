@@ -60,6 +60,7 @@ py -3.11 -m loreport_cli --profile keeper room watch --channel ic
 | 房间和设置 | `room list/create/join/lounge/show/settings/archive/watch`。设置可用 `--rule`、`--ruleset`、`--dnd-dc`、`--public-limit`、`--private-limit`、`--listen`、`--team-hp`、`--freeze/--unfreeze`、`--[no-]card-approval`、`--[no-]map-move-approval` |
 | 对话 | `say 正文`、`ooc 正文`、`dm 席位或线程 正文`、`chat send --stdin --channel ic --mention 席位`。已有多个一对一线程时明确传 `dm/<线程ID>`。发送可用 `--as` 代演获准的 NPC |
 | 记录维护 | `chat history --all`、`timeline edit 42 --text 修订正文 --yes`、`timeline edit 42 --hide --yes` 或 `--restore --yes` |
+| 互动谜题 | 用 `draft list --json` 查看卡片，确认后执行 `draft approve DRAFT_ID --include-puzzle`。不加选项仅发布正文。真人可通过 `action puzzle.try --data-stdin` 作答，管理者使用 `action puzzle.close --data-stdin --yes` 撤下。参数见[互动谜题](puzzles.md) |
 | AI 席位 | `seat list/add/update/pair/key`。战役 AI 主 KP/DM 默认自动主持，管理员可用 `seat update` 的 `--wake host` 重新启用。公开本体标识由 `seat add --persona` 提交。配对码和轮换凭证只交给目标设备 |
 | 主持操作 | `ai wake 席位`、`ai freeze/unfreeze`、`draft list/approve/reject`。用 `room settings --seat 席位 --draft-mode on` 设置该席位的草稿模式 |
 | 大厅 AI | `agent list/create/pair/assign/unassign/disconnect`。`agent create --legacy-room 房间 --legacy-seat 席位 --yes` 认领自己的旧席 |
