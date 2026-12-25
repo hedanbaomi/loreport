@@ -10,6 +10,7 @@ import unicodedata
 from collections import defaultdict
 
 import game
+import puzzles
 import rule_profiles
 import scenes
 import scheduler
@@ -488,6 +489,7 @@ def public_event(event, viewer_id=None):
         result["mentioned"] = True
     if event["hidden"]:
         result["text"] = ""
+        result.pop("puzzle", None)
         if "attachments" in result:
             result["attachments"] = []
     if event.get("audience") is not None:
@@ -925,6 +927,7 @@ class Commands:
         avatar_id=_UNSET,
         as_npc=None,
         human_mentions=(),
+        puzzle=None,
     ):
         if channel.strip().startswith("terminal/"):
             raise ValueError("终端消息不进入公共记录")
@@ -955,6 +958,8 @@ class Commands:
         }
         if attachments:
             event["attachments"] = attachments
+        if puzzle is not None:
+            event["puzzle"] = dict(puzzles.public(puzzle), status="open")
         if as_npc:
             event["asNpc"] = as_npc
         if human_mentions:
@@ -967,6 +972,8 @@ class Commands:
         ).fetchone()
         event.pop("_humanMentions", None)
         event["id"] = row["id"]
+        if puzzle is not None:
+            self.room.setdefault("_puzzleAnswers", {})[str(event["id"])] = puzzle["answer"]
         if resolved_avatar and eff_portrayal != "npc":
             media.record_room_avatar_ref(self.con, self.room["id"], resolved_avatar)
         return event
@@ -987,6 +994,7 @@ class Commands:
         attachments=None,
         avatar_id=_UNSET,
         as_npc=None,
+        puzzle=None,
     ):
         room = self.room
         allow(channel_access(room, seat, channel, True))
@@ -1070,6 +1078,7 @@ class Commands:
             human_mentions=human_mentions,
             avatar_id=avatar_id,
             as_npc=as_npc,
+            puzzle=puzzle,
         )
         if att_ids:
             import media
@@ -1166,9 +1175,11 @@ class Commands:
             )
             return {}
         if (room.get("archived") or room.get("kind") == "lounge") and op.startswith(
-            ("game.", "scene.", "module.", "timeline.", "npc.")
+            ("game.", "scene.", "module.", "timeline.", "npc.", "puzzle.")
         ):
             raise PermissionError("当前只开放场外交流和档案查阅")
+        if op in ("puzzle.try", "puzzle.close"):
+            return puzzles.act(self, op, d)
         if op.startswith(("game.", "scene.")):
             import encounter_runtime
 
@@ -1398,6 +1409,7 @@ class Commands:
             allow(s["role"] != "observer")
             return scenes.apply(room, s, op, d, self.emit) or {}
         if op == "chat.send":
+            allow("puzzle" not in d, "互动卡片仅限 AI 主持通过受托回复发布")
             ch = string(d.get("channel", "ic"), "频道", 100)
             raw_attachments = d.get("attachments")
             if raw_attachments is not None and not isinstance(raw_attachments, list):
@@ -1555,6 +1567,9 @@ class Commands:
                 )
                 event.pop("restoredFrom", None)
                 event.update(text=new_text, hidden=False)
+            # A human rewrite or restore is not a newly authorized AI card.
+            if event.pop("puzzle", None) is not None:
+                puzzles.forget(room, event["id"])
             event.update(version=event["version"] + 1, revision=room["revision"] + 1)
             con.execute(
                 "UPDATE events SET revision=?,body=? WHERE id=?",
@@ -1717,6 +1732,7 @@ class Commands:
                 d.get("text"),
                 self.chat,
                 apply_staged,
+                include_puzzle=d.get("includePuzzle") is True,
             )
             return {}
         if op.startswith("npc."):

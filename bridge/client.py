@@ -74,8 +74,8 @@ _STALE_ERRORS = (
 IDENTITY_KEYS = ("room", "seat", "persona", "owner")
 BUSINESS_REFUSALS = (400, 403, 404, 409)
 ACTION_REFUSALS = BUSINESS_REFUSALS + (405, 410, 413, 415, 422)
-MODEL_RESPONSE_KEYS = frozenset({"text", "aside", "intents", "memory", "continue"})
-STRUCTURED_RESPONSE_KEYS = frozenset({"aside", "intents", "memory", "continue"})
+STRUCTURED_RESPONSE_KEYS = frozenset({"aside", "intents", "memory", "continue", "puzzle"})
+MODEL_RESPONSE_KEYS = STRUCTURED_RESPONSE_KEYS | {"text"}
 _LEADING_THINK_RE = re.compile(
     r"^(?:\s*<think>.*?</think>\s*)+", re.IGNORECASE | re.DOTALL
 )
@@ -2694,6 +2694,7 @@ def job_scope(view, job):
             job.get("text"),
             event_fingerprint(event) if isinstance(event, dict) else None,
         ] + ([job["hostBatch"]] if "hostBatch" in job else [])
+        + (["puzzle-v1"] if puzzle_enabled(job, view) else [])
         + ([[view["id"], library["version"]]] if library else [])
         + ([view["historyVersion"]] if "historyVersion" in view and job.get("channel") == "ic" else [])
         + ([["rules", rules]] if rules else [])
@@ -3093,7 +3094,61 @@ def _lookup_reply(response):
     return {"text": response["text"], "intents": intents, "continue": True}
 
 
-def _reject_unparsed_lookup(text):
+def puzzle_enabled(job, snapshot):
+    if type(job.get("puzzleVersion")) is not int or job["puzzleVersion"] != 1:
+        return False
+    me = snapshot.get("me") or {}
+    event = job.get("event") or {}
+    return (
+        job.get("channel") == "ic" and snapshot.get("kind") == "campaign"
+        and not snapshot.get("archived") and me.get("kind") == "ai" and me.get("role") == "kp"
+        and bool(me.get("id")) and me["id"] == job.get("seat")
+        and not any(job.get(k) for k in ("approval", "encounterRequest", "rulingRequests", "finishOnly", "combatHost"))
+        and (snapshot.get("game") or {}).get("mode") != "combat"
+        and job.get("decision") != "combat" and isinstance(event, dict)
+        and event.get("channel", "ic") == "ic" and event.get("knowers") in (None, "public")
+        and not event.get("hidden")
+    )
+
+
+def _ends_exploration(intents):
+    # The job snapshot predates the actions sent with this reply. An archive
+    # or a switch to combat retires the card capability before publication.
+    for intent in intents:
+        if not isinstance(intent, dict):
+            continue
+        op, data = intent.get("op"), intent.get("data")
+        if op == "room.archive" or (op == "game.mode" and isinstance(data, dict) and data.get("mode") == "combat"):
+            return True
+    return False
+
+
+def scope_puzzle(response, job, snapshot):
+    # Never turn the answer-bearing envelope into speech, even on malformed JSON.
+    for key in ("text", "aside"):
+        value = response.get(key)
+        if isinstance(value, str) and looks_like_puzzle(value):
+            raise BridgeError("invalid puzzle response")
+    if "puzzle" in response and (
+        not puzzle_enabled(job, snapshot) or not isinstance(response["puzzle"], dict)
+        or response.get("continue") is True or _has_lookup(response.get("intents"))
+    ):
+        response.pop("puzzle")
+
+
+def looks_like_puzzle(text):
+    # Treat malformed objects (including JS keys and double-encoded JSON)
+    # as structured output. A quoted word like "answer": in prose is fine.
+    fields = {name.lower() for name in re.findall(
+        r"""(?:^|[{,])\s*\\*["']?(puzzle|answer|kind|prompt|title|items|start|hint)\\*["']?\s*:""",
+        text, re.I | re.M,
+    )}
+    return ("puzzle" in fields and "{" in text) or ("answer" in fields and len(fields) > 1)
+
+
+def _reject_unparsed_response(text):
+    if looks_like_puzzle(text):
+        raise BridgeError("invalid puzzle response")
     if re.search(r'"intents"\s*:', text) and re.search(r'"op"\s*:\s*"(?:library|story|card)\.query"', text):
         raise BridgeError("invalid library query response")
 
@@ -3187,7 +3242,7 @@ def parse_model_response(text):
         extracted = _extract_fenced_structured_json(candidate)
         if extracted is not None:
             return extracted
-        _reject_unparsed_lookup(candidate)
+        _reject_unparsed_response(candidate)
     return {"text": text}
 
 
@@ -4269,6 +4324,8 @@ def process_once(
                     else:
                         result = adapter.respond(job, ctx)
                 result = _lookup_reply(result) or result
+                if result is not None:
+                    scope_puzzle(result, job, view)
                 if result is not None and "aside" in result:
                     result = dict(
                         result, text=render_speech(result.get("text"), result["aside"])
@@ -4340,7 +4397,7 @@ def process_once(
             if result is not None:
                 result = {
                     k: result[k]
-                    for k in ("text", "intents", "memory", "continue")
+                    for k in ("text", "intents", "memory", "continue", "puzzle")
                     if k in result
                 }
                 if job.get("channel") == "ic" and me.get("role") == "pl":
@@ -4382,6 +4439,7 @@ def process_once(
             cursor = latest.get("cursor")
             memory.sync(latest_view, cursor)
             synced_access = latest_view.get("accessRevision")
+        original_text = result.get("text")
         intents = result.get("intents", [])
         if job.get("approval"):
             result.pop("memory", None)
@@ -4518,6 +4576,13 @@ def process_once(
         if not valid_reply(reply):
             reply = "本次回应无法使用，请重新唤醒我。"
         data = {"job": identifier, "text": reply}
+        if (isinstance(result.get("puzzle"), dict) and reply == original_text
+                and not querying and not result.get("continue") and puzzle_enabled(job, view)
+                and not _ends_exploration(intents)):
+            data["puzzle"] = result["puzzle"]
+        else:
+            # A retry of a substituted receipt message must remain text-only.
+            result.pop("puzzle", None)
         if job.get("channel") is not None:
             data["channel"] = job["channel"]
         try:

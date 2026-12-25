@@ -270,7 +270,7 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   .table-quick button[aria-label="搜索消息"] { background: transparent; flex: none; width: 34px; padding: 0; }
   .journal-pane .stage-channel-info { display: none; }
   .journal-pane .stage-header { min-height: 0; padding: 4px 12px; }
-  .journal-pane .stage-header:not(:has(.stage-thinking-strip:not([hidden]),button:not([hidden]),input:not([hidden]))) { display: none; }
+  .journal-pane .stage-header:not(:has(.stage-thinking-strip:not([hidden]),button:not([hidden]),input:not([hidden]),.puz-index:not([hidden]))) { display: none; }
   .journal-pane .stage-header > div:last-child { width: 100%; }
   .journal-pane .stage-header input[type=search] { max-width: 100%; flex: 1 1 125px; min-width: 0; font-size: 16px; }
   .journal-pane .stage-thinking-strip { font-size: 12px; }

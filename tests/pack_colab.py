@@ -32,6 +32,7 @@ FILES = (
     "release_info.py",
     "social.py",
     "room.py",
+    "puzzles.py",
     "storage.py",
     "game.py",
     "scenes.py",

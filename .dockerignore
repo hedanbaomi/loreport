@@ -26,6 +26,7 @@
 !character_library.py
 !media.py
 !room.py
+!puzzles.py
 !storage.py
 !scheduler.py
 !game.py

@@ -1354,6 +1354,7 @@ def _answer(
         # an intent/tool attempt, or a raw API error string.
         looks_structured = (
             fenced is not None
+            or client.looks_like_puzzle(candidate)
             or candidate.startswith(("{", "[", "```", "~~~"))
             or any(
                 tok in candidate
@@ -1396,7 +1397,7 @@ def _answer(
     fields = {
         k: v
         for k, v in transport._fields(
-            result, ("text", "intents", "aside", "continue", "memory")
+            result, client.MODEL_RESPONSE_KEYS
         ).items()
         if v is not None
     }

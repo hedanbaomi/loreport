@@ -70,6 +70,7 @@ TOOLS = [
             "properties": {
                 "key": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                 "text": {"type": "string", "minLength": 1, "maxLength": 16000},
+                "puzzle": {"type": "object", "description": "Only on final replies with context.puzzleGuide. Keep answer private."},
                 "intents": {
                     "type": "array",
                     "maxItems": 20,
@@ -498,7 +499,7 @@ def tool(directory, name, args, *, require_live=False):
     text = args.get("text")
     intents = args.get("intents", [])
     if (
-        set(args) - {"key", "text", "intents", "memory", "continue", "aside"}
+        set(args) - {"key"} - client.MODEL_RESPONSE_KEYS
         or not isinstance(text, str)
         or not text.strip()
         or len(text) > 16000
@@ -530,6 +531,9 @@ def tool(directory, name, args, *, require_live=False):
     if not _library_current(directory, source):
         raise ValueError("library turn no longer current")
     try:
+        if "puzzle" in args:
+            result["puzzle"] = args["puzzle"]
+        client.scope_puzzle(result, source["job"], source.get("context", {}).get("snapshot", {}))
         persona.check_reply(
             args, [source.get("context", {}).get("master_card", {}).get("text")]
         )
