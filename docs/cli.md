@@ -138,7 +138,7 @@ py -3.11 -m loreport_cli scene map-download 雾岬岛 --out 当前地图.png
 
 ### 用 JSON 布置战棋
 
-在已选择的战役中，场景管理员可导入地图。`scene tactical` 接受 `--data-file`、`--data-stdin` 或 `--data`，只传 [地图对象](tactical-maps.md)。`scene move` 接受场景、棋子和目标格号。前两项可用 ID 或唯一名称。
+在已选择的战役中，场景管理员可导入地图。`scene tactical` 接受 `--data-file`、`--data-stdin` 或 `--data`，只传 [地图对象](tactical-maps.md)。JSON 文件和标准输入均支持带或不带 BOM 的 UTF-8。`scene move` 接受场景、棋子和目标格号。前两项可用 ID 或唯一名称。
 
 ```console
 python -m loreport_cli scene tactical --data-file web/v3/media/tactical/harbor.json --json
