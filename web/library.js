@@ -108,6 +108,14 @@ function openLibrary(roomId, roomName) {
   search.setAttribute("aria-label", "全文搜索");
   let inventory, selected, busy = false;
 
+  let hasChanges;
+  function canDiscard() {
+    return !hasChanges?.() || confirm("当前文件有未保存的设置，确定放弃修改吗？");
+  }
+  dialog.addEventListener("cancel", event => {
+    if (!canDiscard()) event.preventDefault();
+  });
+
   async function request(path = "", data) {
     controller.signal.throwIfAborted();
     const res = await fetch(url + path, {
@@ -172,6 +180,7 @@ function openLibrary(roomId, roomName) {
     count.textContent = data.files.length + " 份 · " + (data.bytes / MiB).toFixed(2) + " MiB";
     if (!keepReader) {
       selected = null;
+      hasChanges = null;
       reader.replaceChildren(node("p", "选择文件查看正文、编辑摘要或设置当前章节。"));
     }
     showTree();
@@ -195,6 +204,7 @@ function openLibrary(roomId, roomName) {
   async function read(id, offset = 0, history = []) {
     const file = inventory.files.find(item => item.id === id);
     if (!file) throw new Error("文件列表已变化，请刷新。");
+    if (selected !== id && !canDiscard()) return;
     const page = await request("/query", { op: "read", id, offset, limit: pageSize });
     const text = node("pre", page.text, "text");
     text.tabIndex = 0;
@@ -240,6 +250,9 @@ function openLibrary(roomId, roomName) {
     }
     const pin = toggle("pinned", "置顶（最多 4 份）");
     const chapter = toggle("current", "设为当前章节（替换原章节）");
+    const originalSummary = summary.value;
+    hasChanges = () => kind.value !== file.kind || summary.value !== originalSummary ||
+      pin.firstChild.checked !== file.pinned || chapter.firstChild.checked !== file.current;
     const save = action("保存设置", "save", () => run(async () => {
       if (Array.from(summary.value).length > 300) throw new Error("摘要不能超过 300 字。");
       const pinned = pin.firstChild.checked;
@@ -277,7 +290,7 @@ function openLibrary(roomId, roomName) {
     input.addEventListener("change", () => {
       const files = Array.from(input.files);
       input.value = "";
-      if (!files.length) return;
+      if (!files.length || !canDiscard()) return;
       run(async () => {
         const payload = await prepareUpload(files, zip);
         display(await request("/import", { version: inventory.version, ...payload }));
@@ -288,11 +301,14 @@ function openLibrary(roomId, roomName) {
   }
 
   const reload = () => run(async () => {
+    if (!canDiscard()) return;
     display(await request());
     if (!content.isConnected) dialog.append(content);
   });
   const bar = row(node("strong", "战役资料库 · " + roomName), count, action("刷新", "refresh", reload),
-    action("关闭", "close", () => dialog.close()));
+    action("关闭", "close", () => {
+      if (canDiscard()) dialog.close();
+    }));
   const help = node("details");
   help.append(node("summary", "仅导入可信文本，请勿上传密钥或私人凭据。查看限制"),
     node("p", "支持 UTF-8 的 MD、TXT、JSON、YAML、YML、CSV。每批限 6 MiB，每份限 1 MiB，每场战役最多 256 份、解压后合计 12 MiB。路径最长 240 字、最多 16 层。请移除隐藏项和链接，同路径文件需先删除再导入。"),
