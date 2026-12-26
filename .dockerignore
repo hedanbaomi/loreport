@@ -47,6 +47,8 @@
 !bridge/site_guide.py
 !bridge/media.py
 !bridge/agent_setup.py
+!bridge/cloud_stdio.py
+!bridge/cloud_probe.py
 !bridge/portable.py
 !bridge/social.py
 !bridge/rule_guide.py

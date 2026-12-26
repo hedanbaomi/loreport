@@ -328,6 +328,7 @@ class Worker:
         self.policy = client.HostPolicy({})
         self.lock = threading.RLock()
         self.state_changed = threading.Condition(self.lock)
+        self.turn_signal = threading.Event()
         self.state_seq = 0
         self.wakeup = threading.Event()
         self.stopping = threading.Event()
@@ -354,11 +355,14 @@ class Worker:
         self.connection_error = False
         self.last_report, self.next_report = None, 0
         self._last_jobs = None
+        self.last_mention = None
+        self.last_wake_submission = None
 
     def notify_state(self):
         with self.lock:
             self.state_seq += 1
             self.state_changed.notify_all()
+            self.turn_signal.set()
 
     def nudge(self):
         self.wakeup.set()
@@ -407,6 +411,8 @@ class Worker:
 
     def detach(self):
         self.ready = False
+        self.last_mention = None
+        self.last_wake_submission = None
         self.access_revision = None
         self.route = None
         self._last_jobs = None
@@ -462,6 +468,8 @@ class Worker:
 
     def reset_exchange(self):
         self.ready = False
+        self.last_mention = None
+        self.last_wake_submission = None
         self.access_revision = None
         self._last_jobs = None
         self.poll_epoch += 1
@@ -737,6 +745,10 @@ class Worker:
                 self.ready = True
                 self.reason = None
                 self._last_jobs = cur_jobs
+                for job in state.get("jobs", ()):
+                    if job.get("wakeReason") == "mention" and job.get("seat") == self.target["seat"]:
+                        self.last_mention = {"job": job["id"], "eventId": job.get("event", {}).get("id"),
+                                             "received": True}
                 new_snap = _exchange_snapshot(adapter)
                 changed = (
                     not prev_ready
@@ -811,7 +823,7 @@ class Worker:
             **({"reason": self.reason} if self.reason else {}),
         }
 
-    def current_tool(self, name, args):
+    def current_tool(self, name, args, *, skip=()):
         if name == "wake_receipt":
             if not args:
                 return {"version": 1}
@@ -878,7 +890,7 @@ class Worker:
                 # The MCP/CLI client applies its window after authority checks.
                 value = next(
                     mcp_stdio.pending_turns(
-                        self.route[1].root, require_live=True, key=args.get("key")
+                        self.route[1].root, require_live=True, key=args.get("key"), skip=skip
                     ),
                     {},
                 )
@@ -947,6 +959,10 @@ class Worker:
                     raise ExchangeDeadline("The bridge is refreshing authorization.")
                 raise ValueError("turn not active in the selected room")
             result = mcp_stdio.tool(self.route[1].root, "reply", args, require_live=True)
+            self.last_wake_submission = {
+                "key": key, "job": turn["job"]["id"], "queued": result.get("queued") is True,
+                "mention": turn["job"].get("wakeReason") == "mention",
+            }
             self.nudge()
             return result
         return {
@@ -1905,6 +1921,21 @@ def redeem(server, code, snapshot):
 def run(server, code, restore, persona_dir, ready, mcp_command, *,
         recovery="memory", host="other", wake_config=None, master_card=None,
         reset_memory=False):
+    with paired_worker(
+        server, code, restore, persona_dir, recovery=recovery, host=host,
+        wake_config=wake_config, master_card=master_card, reset_memory=reset_memory,
+    ) as (worker, stack):
+        del code
+        return serve(worker, stack, ready, mcp_command)
+
+
+@contextlib.contextmanager
+def paired_worker(server, code, restore, persona_dir, *, local_ipc=True,
+                  recovery="memory", host="other", wake_config=None, master_card=None,
+                  reset_memory=False):
+    """Lock, preflight and redeem exactly once for both device transports."""
+    if not local_ipc and recovery != "memory":
+        raise client.BridgeError("Foreground stdio requires in-memory credentials.")
     if restore and reset_memory:
         raise client.BridgeError("--reset-memory cannot be combined with --memory.")
     if restore:
@@ -1968,7 +1999,8 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
             device.vault.Store(root).probe()
             client.require_writable_directory(root)
         worker.reason = "Completing local Agent pairing."
-        stack.enter_context(listen(exchange, worker.tool, stack))
+        if local_ipc:
+            stack.enter_context(listen(exchange, worker.tool, stack))
         policy = client.HostPolicy({})
         try:
             with contextlib.ExitStack() as preflight, worker.lock:
@@ -1992,7 +2024,7 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
                 worker.token = redeem(server, code, snapshot)
                 if recovery == "secure":
                     device.remember(worker)
-                elif (root / device.PROFILE).exists():
+                elif local_ipc and (root / device.PROFILE).exists():
                     # A successful memory-only re-pair revokes the old token.
                     try:
                         device.forget(root)
@@ -2006,7 +2038,7 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
             raise client.BridgeError(
                 "A local bridge is already using this seat memory or exchange. Stop it and retry the same code."
             ) from exc
-        return serve(worker, stack, ready, mcp_command)
+        yield worker, stack
 
 
 def resume(exchange, ready, mcp_command):
@@ -2096,52 +2128,7 @@ def serve(worker, stack, ready, mcp_command):
                 }
         ready(report)
         device.report(worker)
-        unassigned_attempts = 0
-        error_attempts = 0
-        retry_now_count = 0
-        while not control.stop.is_set() and not worker.stopping.is_set():
-            outcome, delay = worker.step(allow_wait=True)
-            if control.stop.is_set() or worker.stopping.is_set():
-                break
-            if outcome == "ok":
-                unassigned_attempts = 0
-                error_attempts = 0
-                retry_now_count = 0
-                device.report(worker)
-            elif outcome in ("interrupted", "stale"):
-                retry_now_count = 0
-                device.report(worker)
-            elif outcome == "retry_now":
-                device.report(worker)
-                retry_now_count += 1
-                if retry_now_count > 2:
-                    step_delay = ERROR_BACKOFF[
-                        min(retry_now_count - 3, len(ERROR_BACKOFF) - 1)
-                    ]
-                    _wait_interruptible(worker, control, step_delay)
-            elif outcome == "unassigned":
-                error_attempts = 0
-                retry_now_count = 0
-                device.report(worker)
-                step_delay = UNASSIGNED_BACKOFF[
-                    min(unassigned_attempts, len(UNASSIGNED_BACKOFF) - 1)
-                ]
-                unassigned_attempts += 1
-                _wait_interruptible(worker, control, step_delay)
-            elif outcome == "sleep_fallback":
-                unassigned_attempts = 0
-                error_attempts = 0
-                retry_now_count = 0
-                device.report(worker)
-                _wait_interruptible(worker, control, delay or 0)
-            else:
-                retry_now_count = 0
-                device.report(worker)
-                step_delay = ERROR_BACKOFF[
-                    min(error_attempts, len(ERROR_BACKOFF) - 1)
-                ]
-                error_attempts += 1
-                _wait_interruptible(worker, control, step_delay)
+        synchronize(worker, control)
     finally:
         worker.stopping.set()
         worker.nudge()
@@ -2164,3 +2151,53 @@ def serve(worker, stack, ready, mcp_command):
             with contextlib.suppress(OSError, client.BridgeError):
                 close()
     return 0
+
+
+def synchronize(worker, control):
+    """Drive the active lease, bounded long poll and retry policy for either transport."""
+    unassigned_attempts = 0
+    error_attempts = 0
+    retry_now_count = 0
+    while not control.stop.is_set() and not worker.stopping.is_set():
+        outcome, delay = worker.step(allow_wait=True)
+        if control.stop.is_set() or worker.stopping.is_set():
+            break
+        if outcome == "ok":
+            unassigned_attempts = 0
+            error_attempts = 0
+            retry_now_count = 0
+            device.report(worker)
+        elif outcome in ("interrupted", "stale"):
+            retry_now_count = 0
+            device.report(worker)
+        elif outcome == "retry_now":
+            device.report(worker)
+            retry_now_count += 1
+            if retry_now_count > 2:
+                step_delay = ERROR_BACKOFF[
+                    min(retry_now_count - 3, len(ERROR_BACKOFF) - 1)
+                ]
+                _wait_interruptible(worker, control, step_delay)
+        elif outcome == "unassigned":
+            error_attempts = 0
+            retry_now_count = 0
+            device.report(worker)
+            step_delay = UNASSIGNED_BACKOFF[
+                min(unassigned_attempts, len(UNASSIGNED_BACKOFF) - 1)
+            ]
+            unassigned_attempts += 1
+            _wait_interruptible(worker, control, step_delay)
+        elif outcome == "sleep_fallback":
+            unassigned_attempts = 0
+            error_attempts = 0
+            retry_now_count = 0
+            device.report(worker)
+            _wait_interruptible(worker, control, delay or 0)
+        else:
+            retry_now_count = 0
+            device.report(worker)
+            step_delay = ERROR_BACKOFF[
+                min(error_attempts, len(ERROR_BACKOFF) - 1)
+            ]
+            error_attempts += 1
+            _wait_interruptible(worker, control, step_delay)

@@ -98,9 +98,10 @@ class DirectoryBusy(BridgeError):
     pass
 
 
+# Credentials may be pasted directly into CJK prose or end with a dash.
 _SECRET_TOKEN_RE = re.compile(
-    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|\b(?:at1|a1)_[A-Za-z0-9_-]{16,}\b|\bsk-[A-Za-z0-9_-]{16,}\b)",
-    re.IGNORECASE,
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|(?:at1|a1)_[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9_-]{16,})",
+    re.IGNORECASE | re.ASCII,
 )
 _REASON_PATH_RE = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"'<>|]+|\\\\[^\s\"'<>|]+[\\/][^\s\"'<>|]+|/(?:Users|home|root|var|tmp|etc|opt|private|mnt)/[^\s\"'<>|]+)",
@@ -1882,11 +1883,12 @@ class _ConnectionPool:
 
 
 class _PollPool(_ConnectionPool):
-    def __init__(self, origin, *, idle_ttl=IDLE_TTL, context_factory=None):
+    def __init__(self, origin, *, idle_ttl=IDLE_TTL, context_factory=None, socketpair=True):
         super().__init__(
             origin, max_size=1, idle_ttl=idle_ttl, context_factory=context_factory
         )
         self._poll_lock = threading.Lock()
+        self._use_socketpair = socketpair
         self._poll_guard = threading.Lock()
         self._poll_gen = 0
         self._poll_abort_gen = 0
@@ -1962,9 +1964,12 @@ class _PollPool(_ConnectionPool):
                 self._armed_interrupt_seq = None
                 if armed is not None and self._interrupt_seq != armed:
                     raise PollInterrupted("poll interrupted")
-                pair = self._ensure_wake_pair_locked()
-                wake_r = pair[0]
-                _drain_socket(wake_r)
+                # Sandboxed hosts can interrupt the active outbound socket
+                # directly, without a second local socket or loopback listener.
+                wake_r = None
+                if self._use_socketpair:
+                    wake_r = self._ensure_wake_pair_locked()[0]
+                    _drain_socket(wake_r)
                 self._poll_gen += 1
                 my_gen = self._poll_gen
                 self._poll_active = True
@@ -2005,9 +2010,11 @@ class _PollPool(_ConnectionPool):
                     _shutdown_socket(sock)
                     raise PollInterrupted("poll interrupted")
 
-            response_cls = _make_interruptible_response_class(
-                wake_r, is_aborted, timeout, drain_wake=drain_wake
-            )
+            response_cls = http.client.HTTPResponse
+            if wake_r is not None:
+                response_cls = _make_interruptible_response_class(
+                    wake_r, is_aborted, timeout, drain_wake=drain_wake
+                )
             conn = None
             keep_conn = False
             reset_gen = 0
@@ -2125,6 +2132,8 @@ def request_data(
         parts = urllib.parse.urlsplit(url)
         scheme = parts.scheme
         host = parts.hostname
+        if not token and parts.path == "/agent/manifest.json":
+            headers["User-Agent"] = "Loreport-Agent-Setup/1.0"
         if token and parts.path.endswith(("/api/bridge/state", "/api/bridge/events")):
             headers["X-BYOH-Media"] = "1"
             if parts.path.endswith("/api/bridge/state"):
@@ -2198,7 +2207,7 @@ class Server:
             raise BridgeError("remote server must use HTTPS")
         return p
 
-    def __init__(self, base):
+    def __init__(self, base, *, socketpair=True):
         p = self.validate_url(base)
         self.base = base.rstrip("/")
         self.origin = (
@@ -2222,6 +2231,7 @@ class Server:
             self.origin[:3],
             idle_ttl=IDLE_TTL,
             context_factory=self._ssl_context,
+            socketpair=socketpair,
         )
         self._api_lock = self._api_pool._lock
         self._poll_lock = self._poll_pool._poll_lock
@@ -2276,6 +2286,12 @@ class Server:
             timeout=5,
             pool=self._api_pool,
             retry_stale=True,
+        )
+
+    def agent_status(self):
+        return request_json(
+            self.base + "/api/bridge/agent-status",
+            token=self.lease, timeout=5, pool=self._api_pool, retry_stale=True,
         )
 
     def enter_agent(self, token, target, manifest, *, reset_memory=False):
