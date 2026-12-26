@@ -86,6 +86,24 @@ def exercise(base, browser, width, folder, archive, screenshots):
     assert not page.evaluate(
         "Boolean(document.querySelector('#untrusted-note') || window.noteRan)"
     )
+    control("summary").fill(SUMMARY)
+    supplement = dialog.locator(f'[data-testid="library-file"][title="{SUPPLEMENT}"]')
+    prompts = []
+
+    def decline(prompt):
+        prompts.append(prompt.message)
+        prompt.dismiss()
+
+    page.on("dialog", decline)
+    supplement.click()
+    expect(control("summary")).to_have_value(SUMMARY)
+    control("zip").set_input_files(archive)
+    control("refresh").click()
+    control("close").click()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_visible()
+    expect(control("summary")).to_have_value(SUMMARY)
+    assert len(prompts) == 5 and all("未保存" in message for message in prompts)
     control("next").click()
     expect(text).to_contain_text(LITERAL)
     control("prev").click()
@@ -95,8 +113,10 @@ def exercise(base, browser, width, folder, archive, screenshots):
     expect(control("hit")).to_have_count(1)
     control("hit").click()
     expect(text).to_contain_text(LITERAL)
+    expect(control("summary")).to_have_value(SUMMARY)
+    assert len(prompts) == 5
+    page.remove_listener("dialog", decline)
     control("kind").select_option("chapter")
-    control("summary").fill(SUMMARY)
     control("pinned").check()
     control("current").check()
     with page.expect_response(
@@ -127,6 +147,12 @@ def exercise(base, browser, width, folder, archive, screenshots):
     }""")
     if screenshots:
         page.screenshot(path=screenshots / f"{label}-{width}.png")
+    page.once("dialog", lambda prompt: prompt.accept())
+    control("current").uncheck()
+    supplement.click()
+    expect(text).to_contain_text("航标7")
+    chapter.click()
+    expect(control("current")).to_be_checked()
     page.once("dialog", lambda prompt: prompt.accept())
     control("delete").click()
     expect(control("file")).to_have_count(1)
