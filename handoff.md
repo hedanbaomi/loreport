@@ -12,6 +12,11 @@
 - [PR #48](https://github.com/hedanbaomi/loreport/pull/48) 审查时统一了持续等待需获授权的提示，补测两个已批准申请同时替换一台在线设备，只有一项领取成功。运行 `py -3.11 -B -m unittest -v test_web_pairing test_web_pairing_live test_web_pairing_transport test_cloud_stdio_https test_agent_download test_agent_download_retry test_docker_context`（`PYTHONPATH=tests`），37 通过、0 跳过。重跑 `py -3.11 -B tests/web_pairing_browser.py` 通过。未使用真实玩家凭据或模型。
 - 正式站从经审查的固定提交发布。按候选镜像实际包字节生成 SHA-256 和对象存储分发清单。切换与回滚记录以站点运维日志为准。确认清单同时声明两项能力后，再按实机清单验证 ChatGPT 云端多轮进程保留和网络行为。
 
+### 2026-12-26 · 保存骰式宏前校验上限
+
+- `game.py` 的 `game.macro` 在保存前调用 `_dice_terms`，沿用投掷时的数量、面数、项数和修正值限制。校验不掷骰。失败时保留原宏，不写事件。已有的无效宏不会自动迁移，重新编辑保存时会校验。
+- `tests/test_game.py` 新增覆盖测试。原实现允许用 `99d6+2d4` 等超限表达式覆盖合法宏。Windows、Python 3.11 执行 `py -3.11 -B -m unittest discover -s tests -p test_game.py -v` 通过 28 项，同命令切换到 `test_compound_dice.py` 通过 6 项、`test_roll_modes.py` 通过 11 项。共 45 项通过，0 跳过。未跑浏览器或线上验收。手工复核时可尝试用超限骰式覆盖已存宏，确认原宏仍能投掷。
+
 ## 上一交接点 · 2026-12-26（大厅 AI 云端前台接入）
 
 - 在 `origin/main` 的 `6dde731` 上独立开发 `codex/cloud-stdio`。原来的 `bridge/portable.py` 在兑换前创建本机监听，长轮询还可能经 `socketpair` 依赖本地套接字。新入口显式选择 `--transport cloud-stdio`，复用配对、房间同步、文件适配器和 MCP 任务投影。默认入口和原有本机宿主保留。
