@@ -111,12 +111,20 @@ export const api = {
     requestJson(`/api/agents/${encodeURIComponent(agentId)}/disconnect`, { method: "POST", body: {} }),
 
   // Room sync & actions
-  getRoomSnapshot: (rid, { after = null, wait = 0, signal = undefined } = {}) => {
+  getRoomSnapshot: async (rid, { after = null, wait = 0, signal } = {}) => {
     const qs = new URLSearchParams();
     if (after !== null && after !== undefined) qs.set("after", String(after));
     if (wait > 0) qs.set("wait", String(Math.min(20, wait)));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return requestJson(`/api/rooms/${encodeURIComponent(rid)}${suffix}`, { signal });
+    const view = await requestJson(`/api/rooms/${encodeURIComponent(rid)}${suffix}`, {
+      signal: signal ?? AbortSignal.timeout(15000),
+    });
+    if (after !== null && view.unchanged === true) return view;
+    if (view.id !== rid || !view.me?.id || !Number.isSafeInteger(view.revision) ||
+        !Array.isArray(view.events) || view.unchanged || (after === null && view.eventsDelta)) {
+      throw new ApiError("未收到有效的房间数据", 0);
+    }
+    return view;
   },
 
   sendRoomAction: async (rid, op, data = {}, actionId = uid("act")) => {
@@ -184,42 +192,29 @@ export class RoomPoller {
     this.onConnectionChange = onConnectionChange;
     this.view = null;
     this.stopped = false;
-    this.running = false;
     this.abortController = null;
     this.inFlightLongPoll = false;
     this.poked = false;
     this.needFullSnapshot = true;
-    this.timer = null;
-    this.sleepResolve = null;
+    this.wakeRetry = null;
     this._runToken = 0;
   }
 
   start() {
+    this.stop();
     this.stopped = false;
     this.needFullSnapshot = true;
-    const token = ++this._runToken;
-    this.running = true;
-    this._loop(token).finally(() => {
-      if (this._runToken === token) this.running = false;
-    });
+    this._loop(this._runToken);
   }
 
   /**
    * Trigger an immediate refresh (e.g. after sending an action) without stacking polls or leaking promises.
    */
-  poke() {
+  poke(full = false) {
     if (this.stopped) return;
-    if (this.timer || this.sleepResolve) {
-      if (this.timer) {
-        clearTimeout(this.timer);
-        this.timer = null;
-      }
-      const resolve = this.sleepResolve;
-      this.sleepResolve = null;
-      if (resolve) resolve();
-      return;
-    }
-    if (this.inFlightLongPoll && this.abortController) {
+    if (full) this.needFullSnapshot = true;
+    if (this.wakeRetry) return this.wakeRetry();
+    if ((full || this.inFlightLongPoll) && this.abortController) {
       this.poked = true;
       this.abortController.abort();
     }
@@ -229,13 +224,8 @@ export class RoomPoller {
     this.stopped = true;
     this._runToken++;
     this.poked = false;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    const resolve = this.sleepResolve;
-    this.sleepResolve = null;
-    if (resolve) resolve();
+    this.inFlightLongPoll = false;
+    this.wakeRetry?.();
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
@@ -251,6 +241,8 @@ export class RoomPoller {
       this.poked = false;
       const waitSec = useDelta && !immediate ? 15 : 0;
       this.inFlightLongPoll = waitSec > 0;
+      // Allow for the server's wait plus transport, including a stalled response body.
+      const deadline = setTimeout(() => controller.abort(), (waitSec + 15) * 1000);
       try {
         const payload = await api.getRoomSnapshot(this.roomId, {
           after: useDelta ? this.view.revision : null,
@@ -258,34 +250,33 @@ export class RoomPoller {
           signal: controller.signal,
         });
         if (this.stopped || this._runToken !== token) return;
+        if (this.poked) continue;
         this.needFullSnapshot = false;
-        if (this.onConnectionChange) this.onConnectionChange(true);
-        if (!payload.unchanged && payload.id && payload.me) {
+        if (!payload.unchanged) {
           this.view = applyRoomView(this.view, payload);
           if (this.onView) this.onView(this.view);
         }
+        this.onConnectionChange?.(true);
       } catch (err) {
         if (this.stopped || this._runToken !== token) return;
-        if (err && err.name === "AbortError") {
-          if (this.poked) continue;
-          return;
-        }
         if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
           this.stop();
           if (this.onFatal) this.onFatal(err);
           return;
         }
+        if (this.poked) continue;
         this.needFullSnapshot = true;
-        if (this.onConnectionChange) this.onConnectionChange(false);
+        this.onConnectionChange?.(false);
         await new Promise((resolve) => {
-          this.sleepResolve = resolve;
-          this.timer = setTimeout(() => {
-            this.timer = null;
-            this.sleepResolve = null;
+          this.wakeRetry = () => {
+            clearTimeout(timer);
+            this.wakeRetry = null;
             resolve();
-          }, 1800);
+          };
+          const timer = setTimeout(this.wakeRetry, 1800);
         });
       } finally {
+        clearTimeout(deadline);
         if (this._runToken === token) {
           this.inFlightLongPoll = false;
           if (this.abortController === controller) {
