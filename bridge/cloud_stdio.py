@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from . import client, cloud_probe, device, diagnostics, portable, turn_context
+from . import client, cloud_probe, device, diagnostics, network, portable, turn_context
 from integrations import mcp_stdio
 
 TRANSPORT = "cloud-stdio"
@@ -58,7 +58,10 @@ class CloudBridge:
     def _run(self):
         worker = self.worker
         try:
-            portable.synchronize(worker, device.Control(worker))
+            # A foreground Agent may spend longer than the presence TTL on
+            # an attachment or delayed response. Renew without the worker lock.
+            with client.heartbeat_keepalive(self.server, on_expired=worker.nudge):
+                portable.synchronize(worker, device.Control(worker))
         except portable.PairingRevoked:
             pass
         except Exception:
@@ -102,6 +105,8 @@ class CloudBridge:
                 "mode": "automatic" if self.config else "direct", "wakeFailed": self.wake_failed}
 
     def close(self):
+        if self.server.network:
+            self.server.network.stop()
         if self.web:
             self.web.close()
         worker = self.worker
@@ -181,7 +186,7 @@ class CloudBridge:
             result["eventId"] = local["eventId"]
         return result
 
-    def status(self):
+    def status(self, *, verify=True):
         worker = self.worker
         info = {
             "transport": TRANSPORT, "process": True, "state": "awaiting_pair", "paired": False,
@@ -197,9 +202,12 @@ class CloudBridge:
                 info.update(self.web.status())
         if not worker:
             return info
-        with worker.lock:
+        if not verify or not worker.lock.acquire(timeout=0.25):
+            info.update(state="synchronizing", paired=bool(worker.token and not worker.revoked))
+            return info
+        try:
             target = _target(worker)
-            report = None if worker.revoked else self._report(worker, target)
+            report = None if worker.revoked or self.failed else self._report(worker, target)
             target = _target(worker)
             if worker.revoked or not worker.token:
                 info["state"] = "revoked"
@@ -217,7 +225,7 @@ class CloudBridge:
                 state = "reconnecting"
             elif not target:
                 state = "unassigned"
-            elif worker.reason and "Memory restore required" in worker.reason:
+            elif worker.reason and ("Memory restore required" in worker.reason or "Memory reset not confirmed" in worker.reason):
                 state = "memory_required"
             else:
                 state = "connecting"
@@ -238,7 +246,13 @@ class CloudBridge:
                         and receipt["job"] == submission["job"] and receipt["result"] == "published"):
                     info["wake"]["verified"] = info["coldVerified"] = True
                     info["capabilities"] = dict(self.capabilities, coldVerified=True)
+            if self.server.network and target and any(
+                key[:2] == (target["room"], target["seat"]) for key in self.server._uncertain_actions
+            ):
+                info["unconfirmedActions"] = True
             return info
+        finally:
+            worker.lock.release()
 
     def direct_worker(self):
         if not self.worker:
@@ -492,6 +506,8 @@ class Protocol:
         self.connected = connected
         self.lock = threading.Condition()
         self.recent = OrderedDict()
+        self.command = None
+        self.command_id = None
         self.pending = None
         self.timer = None
         self.waiter = None
@@ -562,7 +578,8 @@ class Protocol:
 
     def _wait(self, identifier, cancelled, params, deadline, unseen):
         try:
-            value = self.bridge.next_turn(params, deadline, cancelled, unseen=unseen)
+            with network.scope(deadline, cancelled):
+                value = self.bridge.next_turn(params, deadline, cancelled, unseen=unseen)
             answer = {"id": identifier, "ok": True, "result": value}
         except Exception as exc:
             answer = _error(identifier, exc)
@@ -611,12 +628,57 @@ class Protocol:
                 self.timer = threading.Timer(wait, self._timeout, args=request[:2])
                 self.timer.daemon = True
                 self.timer.start()
+            if wait or (self.connected and self.bridge.args is not None):
                 if self.waiter is None:
                     self.waiter = threading.Thread(target=self._wait_loop, name="cloud-wait", daemon=True)
                     self.waiter.start()
                 self.lock.notify()
             else:
                 self._wait(*request)
+
+    def _remember(self, identifier, digest, queued):
+        self.recent[identifier] = (digest, queued)
+        if len(self.recent) > RECENT_IDS:
+            self.recent.popitem(last=False)
+
+    def _command(self, identifier, method, params, digest):
+        try:
+            if method in ("status", "wake-status"):
+                result = self.bridge.status()
+            elif method == "pair":
+                result = self.bridge.pair(params)
+            else:
+                result = self.bridge.tool(method, params)
+            answer = {"id": identifier, "ok": True, "result": result}
+        except Exception as exc:
+            answer = _error(identifier, exc)
+        with self.lock:
+            if method == "reply" and answer.get("result", {}).get("queued"):
+                self._remember(identifier, digest, True)
+            if method in ("status", "wake-status") and answer["ok"]:
+                answer["result"]["waiting"] = self.pending is not None
+            self.command_id = None
+            if not self.stopped:
+                self.send(answer)
+
+    def _dispatch(self, identifier, method, params, digest):
+        # Only one potentially blocking command. stdin keeps serving cancel,
+        # shutdown and conservative status while its network call runs.
+        with self.lock:
+            waiting = self.pending is not None
+            if self.command_id is not None:
+                if method not in ("status", "wake-status"):
+                    raise _busy()
+                result = dict(self.bridge.status(verify=False), waiting=waiting, commandPending=True)
+                self.send({"id": identifier, "ok": True, "result": result})
+                return
+            args = (identifier, method, params, digest)
+            if self.connected and self.bridge.args is not None and (self.bridge.worker or method == "pair"):
+                self.command_id = identifier
+                self.command = threading.Thread(target=self._command, args=args, name="cloud-command", daemon=True)
+                self.command.start()
+                return
+        self._command(*args)
 
     def handle(self, line):
         identifier = None
@@ -641,28 +703,26 @@ class Protocol:
                 raise ProtocolError("invalid_params", "Do not send credentials as game data.")
             digest = hashlib.sha256((method + "\n" + raw).encode()).digest()
             del raw
-            if self.pending and identifier == self.pending[0]:
-                raise ProtocolError("duplicate_id", "A wait with that ID is still pending.")
-            if identifier in self.recent:
-                prior, queued = self.recent[identifier]
-                if digest != prior:
-                    raise ProtocolError("id_conflict", "This ID was used for a different request.")
-                if queued:
-                    self.send({"id": identifier, "ok": True, "result": {"queued": True}})
-                    return
-                raise ProtocolError("duplicate_id", "Use a fresh ID; the original request was not repeated.")
-            self.recent[identifier] = (digest, False)
-            if len(self.recent) > RECENT_IDS:
-                self.recent.popitem(last=False)
+            with self.lock:
+                if self.command_id == identifier or (self.pending and identifier == self.pending[0]):
+                    raise ProtocolError("duplicate_id", "A request with that ID is still pending.")
+                if identifier in self.recent:
+                    prior, queued = self.recent[identifier]
+                    if digest != prior:
+                        raise ProtocolError("id_conflict", "This ID was used for a different request.")
+                    if queued:
+                        self.send({"id": identifier, "ok": True, "result": {"queued": True}})
+                        return
+                    raise ProtocolError("duplicate_id", "Use a fresh ID; the original request was not repeated.")
+                self._remember(identifier, digest, False)
             if method in ("wait", "next_turn"):
                 self._start_wait(identifier, method, params)
                 return
             if method in ("status", "wake-status", "shutdown") and params:
                 raise ProtocolError("invalid_params", "This method takes no parameters.")
-            if method in ("status", "wake-status"):
-                result = dict(self.bridge.status(), waiting=self.pending is not None)
-            elif method == "pair":
-                result = self.bridge.pair(params)
+            if method in ("status", "wake-status", "pair", "reply", "read_image", "campaign_library"):
+                self._dispatch(identifier, method, params, digest)
+                return
             elif method == "cancel":
                 if not params and self.bridge.web:
                     result = {"cancelled": self.bridge.web.cancel()}
@@ -673,10 +733,6 @@ class Protocol:
             elif method == "shutdown":
                 self.stop()
                 result = {"stopping": True}
-            elif method in ("reply", "read_image", "campaign_library"):
-                result = self.bridge.tool(method, params)
-                if method == "reply" and result.get("queued"):
-                    self.recent[identifier] = (digest, True)
             else:
                 raise ProtocolError("unknown_method", "Unknown method.")
             answer = {"id": identifier, "ok": True, "result": result}
@@ -685,6 +741,8 @@ class Protocol:
         self.send(answer)
 
     def stop(self):
+        if self.bridge.args is not None and self.bridge.server.network:
+            self.bridge.server.network.stop()
         if self.bridge.web:
             self.bridge.web.stop()
         with self.lock:
@@ -693,19 +751,47 @@ class Protocol:
                 self.cancel(self.pending[0])
             self.lock.notify_all()
 
-    def run(self, source):
+    def run(self, source, *, start=None):
+        # A slow authorization request must not block stdio shutdown. Keep
+        # startup errors on the main thread for the existing CLI error format.
+        startup_error = []
+        starter = None
+        if start:
+            def begin():
+                try:
+                    start()
+                except Exception as exc:
+                    if not self.stopped:
+                        startup_error.append(exc)
+
+            starter = threading.Thread(target=begin, name="web-request", daemon=True)
+            starter.start()
         try:
-            connected = (lambda: not self.stopped and self.connected()) if self.connected else None
+            connected = (lambda: not self.stopped and not startup_error and self.connected()) if self.connected else None
             for line in _incoming(source, connected):
                 if self.stopped:
                     break
                 self.handle(line)
                 if self.stopped:
                     break
+        except BrokenPipeError:
+            if not startup_error:
+                raise
         finally:
+            # Let a final piped request or startup error drain before EOF cleanup.
+            if not self.stopped:
+                for thread in (starter, self.command):
+                    if thread:
+                        thread.join(timeout=0.25)
             self.stop()
+            if starter:
+                starter.join(timeout=2)
+            if self.command:
+                self.command.join(timeout=2)
             if self.waiter:
                 self.waiter.join(timeout=2)
+        if startup_error:
+            raise startup_error[0]
 
 
 
@@ -771,8 +857,10 @@ class _SafeLog:
         self.stderr.flush()
 
 
-def fail(code, message, capabilities=None):
-    report = _error(None, ProtocolError(code, message))
+def fail(code, message, capabilities=None, *, retryable=False, details=None):
+    report = _error(None, ProtocolError(code, message, retryable=retryable))
+    if details is not None:
+        report["networkDiagnostics"] = details
     report.update(transport=TRANSPORT, coldVerified=False)
     if capabilities is not None:
         capabilities["cloudStdio"] = False
@@ -798,10 +886,15 @@ def run(args, doctor, resolve_wake):
         return fail("invalid_options", "Use memory-only foreground mode. Automatic Codex requires explicit model and provider.")
     if not caps["cloudStdio"]:
         return fail("stdio_unavailable", "A readable stdin and writable stdout are required.", caps)
+    try:
+        profile = network.Profile.from_args(args)
+    except ValueError:
+        return fail("invalid_options", "Use finite network limits within the documented range.")
+    detailed = getattr(args, "network_diagnostics", False)
     step = "invalid_server"
     try:
         with contextlib.ExitStack() as setup:
-            server = client.Server(args.server, socketpair=False)
+            server = client.Server(args.server, socketpair=False, network_profile=profile)
             setup.callback(server.close)
             if server.origin[3]:
                 raise ValueError("Use a site origin.")
@@ -818,16 +911,19 @@ def run(args, doctor, resolve_wake):
             config = None if web else resolve_wake(args, activating=not doctor)
             caps["independentWake"] = "detected" if config else "not_requested"
             step = "site_unreachable"
+            caps["requiresListener"] = False
             caps.update(cloud_probe.check_site(server))
             caps["siteReachable"] = True
             if server.origin[0] == "https":
                 caps["httpsOutbound"] = True
-            caps["requiresListener"] = False
             if web and not (caps["webPairing"] and caps["serverStatus"]):
-                return fail("web_pairing_unavailable", "Site does not advertise web pairing v1. Check the release.", caps)
+                return fail("web_pairing_unavailable", "Site does not advertise web pairing v1. Check the release.", caps,
+                            details=server.network.diagnostics() if detailed else None)
             if doctor:
                 report = dict(ok=True, transport=TRANSPORT, capabilities=caps, coldVerified=False,
                               mode="automatic" if config else "direct")
+                if detailed:
+                    report["networkDiagnostics"] = server.network.diagnostics()
                 if args.self_test:
                     step = "self_test_failed"
                     report["checks"] = self_test(server)
@@ -845,32 +941,53 @@ def run(args, doctor, resolve_wake):
                 from .web_approval import Approval
                 step = "web_pairing_failed"
                 bridge.web = Approval(server, args.agent_id, protocol.send)
-                bridge.web.start(bridge.connect)
-                step = "transport_failed"
+                protocol.run(sys.stdin.buffer, start=lambda: bridge.web.start(bridge.connect))
             else:
                 output.write(_encode({"event": "awaiting_pair", "data": {
                     "transport": TRANSPORT, "version": 1, "tokenStore": "memory",
                     "capabilities": caps, "mode": "automatic" if config else "direct",
                 }}) + b"\n")
                 output.flush()
-            protocol.run(sys.stdin.buffer)
+                protocol.run(sys.stdin.buffer)
         return 0
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
     except Exception as exc:
         if step == "site_unreachable":
+            summary = server.network.diagnostics()
             caps["siteReachable"] = False
             if args.server.lower().startswith("https://"):
-                # An HTTP rejection is a response, not a TLS connection failure.
-                caps["httpsOutbound"] = isinstance(exc, client.HTTPFailure)
-        if step in ("site_unreachable", "web_pairing_failed"):
+                caps["httpsOutbound"] = any(
+                    row["httpStatus"] is not None and row["failureStage"] != "proxyTunnel"
+                    for row in summary["attemptDetails"]
+                )
+            status, category = summary.get("httpStatus"), summary.get("errorType")
+            if status is not None:
+                caps["httpStatus"] = status
+            caps["networkError"] = category or "network"
+            messages = {
+                "proxy_configuration": "代理地址或协议不受支持。请检查宿主配置，未尝试直连。",
+                "proxy_denied": "代理拒绝建立隧道。请核对宿主的代理权限。",
+                "network_policy": "宿主拒绝网络操作。请核对网络权限。",
+                "invalid_response": "站点响应格式错误或实时探测与安装清单不符。",
+                "rate_limited": "请求过于频繁。请遵守服务端建议的等待间隔。",
+                "access_denied": "站点拒绝访问。请核对站点和宿主权限。",
+                "unavailable": "服务暂时不可用，请稍后再试。",
+            }
+            fallback = diagnostics.network(exc.__cause__)["error"] if isinstance(exc, client.TransportError) else (
+                "站点网络预检失败。请使用 --network-diagnostics 检查故障阶段。"
+            )
+            return fail(step, messages.get(category, fallback), caps, retryable=summary.get("retryable", False),
+                        details=summary if detailed else None)
+        if step == "web_pairing_failed":
             if isinstance(exc, client.HTTPFailure):
                 caps["httpStatus"] = exc.status
                 if exc.status == 429:
-                    return fail(step, "Too many requests. Wait at least 60 seconds before trying again.", caps)
+                    delay = max(60, exc.retry_after or 0)
+                    return fail(step, f"Too many requests. Wait at least {delay} seconds before trying again.", caps)
                 return fail(step, f"HTTP {exc.status}. Check the site and the host's network permissions.", caps)
             if isinstance(exc, client.TransportError):
                 detail = diagnostics.network(exc.__cause__)
                 caps["networkError"] = detail["errorCode"]
-                return fail(step, detail["error"], caps)
+                return fail(step, detail["error"] + "申请结果未知，请先在网页核对。", caps)
         return fail(step, "Check the selected transport, server, workspace and explicit wake options.", caps)

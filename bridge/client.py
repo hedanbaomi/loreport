@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 import weakref
 from pathlib import Path
@@ -35,7 +36,7 @@ from pathlib import Path
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bridge import diagnostics, rule_guide, site_guide
+from bridge import diagnostics, network, rule_guide, site_guide
 
 MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
@@ -145,7 +146,8 @@ def render_speech(text, aside=None):
 
 
 class HTTPFailure(BridgeError):
-    def __init__(self, status, *, code=None, review_reason=None, writing=False, pairing=False):
+    def __init__(self, status, *, code=None, review_reason=None, writing=False, pairing=False, retry_after=None):
+        self.retry_after = retry_after
         self.status = status
         self.code = code
         self.review_reason = diagnostics.review_reason(code) or review_reason
@@ -164,7 +166,11 @@ def _review_reason(response):
 
 
 class TransportError(BridgeError):
-    pass
+    before_send = False
+
+
+class UnconfirmedAction(TransportError):
+    """A missing receipt cannot authorize replay of a write."""
 
 
 class PollInterrupted(BridgeError):
@@ -694,6 +700,8 @@ def _shutdown_socket(sock):
 
 
 def _effective_connect_timeout(timeout, connect_timeout=None):
+    if attempt := network.current():
+        return max(0.0, attempt.connect_limit())
     limit = CONNECT_TIMEOUT if connect_timeout is None else connect_timeout
     if timeout is None or timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
         return max(0.0, float(limit))
@@ -736,16 +744,36 @@ def _consume_wake_or_abort(wake_r, is_aborted, drain_wake):
         raise PollInterrupted("poll interrupted")
 
 
+def _io_ready(readers, writers, errors, deadline, is_aborted):
+    """An outbound socket remains interruptible even without a local wakeup pair."""
+    attempt = network.current()
+    while True:
+        if attempt:
+            attempt.check()
+        if is_aborted is not None and is_aborted():
+            raise PollInterrupted("poll interrupted")
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            raise TimeoutError("timed out")
+        ready = select.select(readers, writers, errors, min(0.1, left) if attempt else left)
+        if not attempt or any(ready):
+            return ready
+
+
 def _acquire_dns_slot(sem, deadline, wake_r, is_aborted, drain_wake):
     if is_aborted is not None and is_aborted():
         raise PollInterrupted("poll interrupted")
     if sem.acquire(blocking=False):
         return
     if wake_r is None:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or not sem.acquire(timeout=remaining):
-            raise TimeoutError("DNS resolver busy")
-        return
+        while (remaining := deadline - time.monotonic()) > 0:
+            if attempt := network.current():
+                attempt.check()
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted")
+            if sem.acquire(timeout=min(remaining, 0.1) if attempt else remaining):
+                return
+        raise TimeoutError("DNS resolver busy")
     while True:
         if is_aborted is not None and is_aborted():
             raise PollInterrupted("poll interrupted")
@@ -782,6 +810,8 @@ def _resolve_host_interruptible(
         return numeric
     if deadline - time.monotonic() <= 0:
         raise TimeoutError("timed out")
+    if attempt := network.current():
+        attempt.mark("dns")
     sem = _DNS_SEMAPHORE
     _acquire_dns_slot(sem, deadline, wake_r, is_aborted, drain_wake)
 
@@ -821,9 +851,12 @@ def _resolve_host_interruptible(
             sem.release()
 
     if wake_r is None:
-        remaining = deadline - time.monotonic()
-        if not done.is_set() and remaining > 0:
-            done.wait(timeout=remaining)
+        while not done.is_set() and (remaining := deadline - time.monotonic()) > 0:
+            if attempt := network.current():
+                attempt.check()
+            if is_aborted is not None and is_aborted():
+                raise PollInterrupted("poll interrupted")
+            done.wait(timeout=min(remaining, 0.1) if attempt else remaining)
         with state_lock:
             state["closed"] = True
             ready = done.is_set()
@@ -918,6 +951,8 @@ def _connect_socket_interruptible(
     )
     if not addrs:
         raise OSError("getaddrinfo returns an empty list")
+    if attempt := network.current():
+        attempt.mark("connect")
     last_err = None
     for af, socktype, proto, _canonname, sa in addrs:
         if is_aborted is not None and is_aborted():
@@ -943,8 +978,8 @@ def _connect_socket_interruptible(
                         raise TimeoutError("timed out")
                     rlist = [wake_r] if wake_r is not None else []
                     try:
-                        readable, writable, exceptional = select.select(
-                            rlist, [sock], [sock], remaining
+                        readable, writable, exceptional = _io_ready(
+                            rlist, [sock], [sock], deadline, is_aborted
                         )
                     except (OSError, ValueError):
                         if is_aborted is not None and is_aborted():
@@ -974,6 +1009,8 @@ def _connect_socket_interruptible(
             if sock is not None:
                 with contextlib.suppress(OSError):
                     sock.close()
+            if network.current() and (network.policy_denied(exc) or isinstance(exc, network.Cancelled)):
+                raise
         except BaseException:
             if sock is not None:
                 with contextlib.suppress(OSError):
@@ -1013,7 +1050,7 @@ def _handshake_tls_interruptible(
             rlist = [tls_sock, wake_r] if wake_r is not None else [tls_sock]
             wlist = []
         try:
-            readable, writable, _ = select.select(rlist, wlist, [], remaining)
+            readable, writable, _ = _io_ready(rlist, wlist, [], deadline, is_aborted)
         except (OSError, ValueError):
             if is_aborted is not None and is_aborted():
                 raise PollInterrupted("poll interrupted") from None
@@ -1044,6 +1081,10 @@ def _send_all_interruptible(
         sent = 0
         try:
             while sent < total:
+                if attempt := network.current():
+                    attempt.check()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("timed out")
                 if is_aborted is not None and is_aborted():
                     raise PollInterrupted("poll interrupted")
                 want_read = False
@@ -1065,10 +1106,10 @@ def _send_all_interruptible(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("timed out")
-                rlist = [sock, wake_r] if want_read else [wake_r]
+                rlist = ([sock] if want_read else []) + ([wake_r] if wake_r is not None else [])
                 wlist = [] if want_read else [sock]
                 try:
-                    readable, writable, _ = select.select(rlist, wlist, [], remaining)
+                    readable, writable, _ = _io_ready(rlist, wlist, [], deadline, is_aborted)
                 except (OSError, ValueError):
                     if is_aborted is not None and is_aborted():
                         raise PollInterrupted("poll interrupted") from None
@@ -1109,6 +1150,8 @@ class _InterruptibleConnectionMixin:
         self._drain_wake = drain_wake
 
     def _notify_socket(self):
+        if attempt := network.current():
+            attempt.mark("send")
         if self._on_socket is not None and self.sock is not None:
             try:
                 self._on_socket(self.sock)
@@ -1117,7 +1160,7 @@ class _InterruptibleConnectionMixin:
                 raise
 
     def send(self, data):
-        if self._wake_r is None:
+        if self._wake_r is None and not network.current():
             return super().send(data)
         if self._is_aborted is not None and self._is_aborted():
             raise PollInterrupted("poll interrupted")
@@ -1276,8 +1319,12 @@ class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnectio
             drain_wake=self._drain_wake,
         )
         tls_sock = None
+        attempt = network.current()
         try:
             if self._tunnel_host:
+                if attempt:
+                    attempt.mark("proxyTunnel")
+                    deadline = time.monotonic() + attempt.connect_limit()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("timed out")
@@ -1290,7 +1337,10 @@ class _HTTPSConnection(_InterruptibleConnectionMixin, http.client.HTTPSConnectio
             if self._is_aborted is not None and self._is_aborted():
                 raise PollInterrupted("poll interrupted")
             server_hostname = self._tunnel_host or self.host
-            if self._wake_r is not None:
+            if attempt:
+                attempt.mark("tls")
+                deadline = time.monotonic() + attempt.connect_limit()
+            if self._wake_r is not None or attempt:
                 tls_sock = self._context.wrap_socket(
                     raw_sock,
                     server_hostname=server_hostname,
@@ -1349,15 +1399,25 @@ class _InterruptibleSocketIO(io.RawIOBase):
         deadline = (
             None if self._timeout is None else time.monotonic() + float(self._timeout)
         )
+        attempt = network.current()
+        if attempt:
+            deadline = attempt.deadline
+            if attempt.stage == "proxyTunnel":
+                deadline = min(deadline, attempt.since + attempt.policy.profile.connect)
         saved_timeout = sock.gettimeout()
         sock.setblocking(False)
         try:
             while True:
+                if attempt:
+                    attempt.check()
                 if self._is_aborted():
                     raise PollInterrupted("poll interrupted")
                 want_write = False
                 try:
-                    return sock.recv_into(b)
+                    size = sock.recv_into(b)
+                    if size and attempt and attempt.stage == "firstByte":
+                        attempt.mark("response")
+                    return size
                 except ssl.SSLWantReadError:
                     pass
                 except ssl.SSLWantWriteError:
@@ -1370,10 +1430,12 @@ class _InterruptibleSocketIO(io.RawIOBase):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("timed out")
-                rlist = [self._wake_r] if want_write else [sock, self._wake_r]
+                rlist = [] if want_write else [sock]
+                if self._wake_r is not None:
+                    rlist.append(self._wake_r)
                 wlist = [sock] if want_write else []
                 try:
-                    readable, writable, _ = select.select(rlist, wlist, [], remaining)
+                    readable, writable, _ = _io_ready(rlist, wlist, [], deadline, self._is_aborted)
                 except (OSError, ValueError):
                     if self._is_aborted():
                         raise PollInterrupted("poll interrupted") from None
@@ -1416,10 +1478,11 @@ def _make_interruptible_response_class(
     return _InterruptibleHTTPResponse
 
 
-def _no_proxy_match(host, port):
+def _no_proxy_match(host, port, raw=None):
     if is_loopback(host):
         return True
-    raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    if raw is None:
+        raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
     if not raw.strip():
         return False
     host_l = host.strip().lower().rstrip(".")
@@ -1467,15 +1530,26 @@ def _no_proxy_match(host, port):
 
 
 def _resolve_proxy(scheme, host, port):
-    if _no_proxy_match(host, port):
-        return None
-    raw = (
-        os.environ.get(scheme.upper() + "_PROXY")
-        or os.environ.get(scheme.lower() + "_proxy")
-        or os.environ.get("ALL_PROXY")
-        or os.environ.get("all_proxy")
-        or ""
-    ).strip()
+    attempt = network.current()
+    if attempt:
+        proxies = urllib.request.getproxies()
+        setting = proxies.get(scheme) or proxies.get("all") or ""
+        raw = setting.strip()
+        attempt.proxy_configured = bool(setting)
+        if _no_proxy_match(host, port, proxies.get("no", "")):
+            return None
+        if setting and (not raw or any(c.isspace() for c in raw)):
+            raise network.ProxyConfigurationError()
+    else:
+        if _no_proxy_match(host, port):
+            return None
+        raw = (
+            os.environ.get(scheme.upper() + "_PROXY")
+            or os.environ.get(scheme.lower() + "_proxy")
+            or os.environ.get("ALL_PROXY")
+            or os.environ.get("all_proxy")
+            or ""
+        ).strip()
     if not raw:
         return None
     if "://" not in raw:
@@ -1483,10 +1557,17 @@ def _resolve_proxy(scheme, host, port):
     try:
         parsed = urllib.parse.urlsplit(raw)
         if parsed.scheme.lower() != "http" or not parsed.hostname:
-            return None
+            raise ValueError("unsupported proxy")
+        if attempt and (parsed.port == 0 or parsed.netloc.endswith(":") or parsed.path not in ("", "/")
+                        or parsed.query or parsed.fragment):
+            raise ValueError("invalid proxy")
         proxy_port = parsed.port or 8080
     except ValueError:
+        if attempt:
+            raise network.ProxyConfigurationError() from None
         return None
+    if attempt:
+        attempt.proxy_used = True
     auth = None
     if parsed.username is not None:
         user = urllib.parse.unquote(parsed.username)
@@ -1587,10 +1668,23 @@ def _execute_on_conn(conn, method, target, data, headers, limit):
         req_headers.setdefault("Host", authority)
         if p_auth:
             req_headers["Proxy-Authorization"] = p_auth
+    attempt = network.current()
+    if attempt:
+        attempt.reused = conn.sock is not None
+        attempt.mark("send")
+        attempt.check()
+        conn.response_class = _make_interruptible_response_class(
+            conn._wake_r, conn._is_aborted or (lambda: False), conn.timeout, drain_wake=conn._drain_wake
+        )
     conn.request(method, req_target, body=data, headers=req_headers)
+    if attempt:
+        attempt.mark("firstByte")
     response = conn.getresponse()
     try:
         status = response.status
+        if attempt:
+            attempt.status = status
+            attempt.mark("httpStatus")
         if 300 <= status < 400:
             raise BridgeError("redirect refused")
         if status < 200 or status >= 400:
@@ -1601,10 +1695,17 @@ def _execute_on_conn(conn, method, target, data, headers, limit):
             raise HTTPFailure(
                 status, code=code, writing=action and method == "POST",
                 pairing=target in ("/api/bridge/agent-pair", "/api/bridge/redeem"),
+                retry_after=network.retry_after(response.getheader("Retry-After")),
             )
+        if attempt:
+            attempt.mark("body")
         body = response.read(limit + 1)
         if len(body) > limit:
             raise BridgeError("response too large")
+        if attempt:
+            if response.length:
+                raise http.client.IncompleteRead(b"")
+            attempt.mark("validate")
         content_type = response.headers.get_content_type()
         reusable = (
             not response.will_close
@@ -1640,6 +1741,18 @@ def _one_shot_request(
         _close_conn(conn)
 
 
+def _idle_socket_unusable(sock):
+    # An idle HTTP/1.1 connection has no pending application data. A FIN,
+    # buffered surplus bytes or a reset must not carry the next cloud write.
+    try:
+        if isinstance(sock, ssl.SSLSocket) and sock.pending():
+            return True
+        readable, _, exceptional = select.select([sock], [], [sock], 0)
+        return bool(readable or exceptional)
+    except (OSError, ValueError):
+        return True
+
+
 class _ConnectionPool:
     def __init__(
         self,
@@ -1653,6 +1766,7 @@ class _ConnectionPool:
         self.max_size = max_size
         self.idle_ttl = idle_ttl
         self._context_factory = context_factory
+        self.network = None
         self._lock = threading.Lock()
         self._idle = []
         self._reset_gen = 0
@@ -1743,6 +1857,7 @@ class _ConnectionPool:
                     now - last_used >= self.idle_ttl
                     or conn.sock is None
                     or getattr(conn, "_byoh_proxy", None) != expected_proxy
+                    or (self.network and _idle_socket_unusable(conn.sock))
                 ):
                     expired.append(conn)
                 else:
@@ -2117,6 +2232,7 @@ def request_data(
     limit=MAX_RESPONSE,
     pool=None,
     retry_stale=None,
+    purpose=None,
 ):
     data = (
         None
@@ -2132,7 +2248,7 @@ def request_data(
         parts = urllib.parse.urlsplit(url)
         scheme = parts.scheme
         host = parts.hostname
-        if not token and parts.path == "/agent/manifest.json":
+        if not token and (parts.path == "/agent/manifest.json" or purpose in ("health", "legacyApi")):
             headers["User-Agent"] = "Loreport-Agent-Setup/1.0"
         if token and parts.path.endswith(("/api/bridge/state", "/api/bridge/events")):
             headers["X-BYOH-Media"] = "1"
@@ -2153,6 +2269,17 @@ def request_data(
             scheme, host, port, method, target, data, headers, timeout, limit
         )
     headers["Connection"] = "keep-alive"
+    if isinstance(getattr(pool, "network", None), network.Network):
+        # A single budget includes stale pooled sockets. Never let two retry
+        # layers multiply a request, especially an ambiguous action or claim.
+        def dispatch(seconds):
+            return pool.request(scheme, host, port, method, target, data, headers, seconds, limit, False)
+
+        kind = purpose or ("query" if data is None else "write")
+        endpoint = None
+        if kind not in ("write", "cleanup"):
+            endpoint = parts.path if parts.path.startswith("/api/bridge/") else kind
+        return pool.network.perform(kind, timeout, dispatch, endpoint=endpoint)
     can_retry = (data is None) if retry_stale is None else bool(retry_stale)
     return pool.request(
         scheme, host, port, method, target, data, headers, timeout, limit, can_retry
@@ -2168,6 +2295,7 @@ def request_json(
     limit=MAX_RESPONSE,
     pool=None,
     retry_stale=None,
+    purpose=None,
 ):
     body, _ = request_data(
         url,
@@ -2177,6 +2305,7 @@ def request_json(
         limit=limit,
         pool=pool,
         retry_stale=retry_stale,
+        purpose=purpose,
     )
     try:
         result = json.loads(body.decode("utf-8"))
@@ -2207,7 +2336,7 @@ class Server:
             raise BridgeError("remote server must use HTTPS")
         return p
 
-    def __init__(self, base, *, socketpair=True):
+    def __init__(self, base, *, socketpair=True, network_profile=None):
         p = self.validate_url(base)
         self.base = base.rstrip("/")
         self.origin = (
@@ -2233,6 +2362,10 @@ class Server:
             context_factory=self._ssl_context,
             socketpair=socketpair,
         )
+        self.network = network.Network(network_profile) if network_profile else None
+        self._uncertain_actions = {}
+        self._reset_attempt = None
+        self._api_pool.network = self._poll_pool.network = self.network
         self._api_lock = self._api_pool._lock
         self._poll_lock = self._poll_pool._poll_lock
         self._poll_guard = self._poll_pool._poll_guard
@@ -2259,6 +2392,7 @@ class Server:
         return request_json(
             self.base + "/api/bridge/pair-info",
             {"code": code},
+            purpose="query",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2267,6 +2401,7 @@ class Server:
         return request_json(
             self.base + "/api/bridge/agent-pair-info",
             {"code": code},
+            purpose="query",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2277,7 +2412,7 @@ class Server:
         return request_json(
             self.base + "/api/bridge/web-pair/" + action, data, token=secret,
             pool=self._api_pool, timeout=2 if action == "cancel" else 4,
-            limit=64 * 1024, retry_stale=False,
+            limit=64 * 1024, retry_stale=False, purpose="cleanup" if action == "cancel" else "write",
         )
 
     def pair_agent(self, code, snapshot):
@@ -2292,6 +2427,7 @@ class Server:
         return request_json(
             self.base + "/api/bridge/agent-target",
             token=token,
+            purpose="authority",
             timeout=5,
             pool=self._api_pool,
             retry_stale=True,
@@ -2300,6 +2436,7 @@ class Server:
     def agent_status(self):
         return request_json(
             self.base + "/api/bridge/agent-status",
+            purpose="authority",
             token=self.lease, timeout=5, pool=self._api_pool, retry_stale=True,
         )
 
@@ -2310,10 +2447,18 @@ class Server:
         )
         if reset_memory:
             payload["resetMemory"] = True
+        # A network error after a reset must never cause another destructive
+        # reset. Ordinary lease renewal still refreshes the selected target.
+        if reset_memory and self.network:
+            selection = (target["room"], target["seat"])
+            if self._reset_attempt == selection:
+                raise BridgeError("Memory reset not confirmed. Check the selected seat before reconnecting.")
+            self._reset_attempt = selection
         return request_json(
             self.base + "/api/bridge/agent-enter",
             payload,
             token,
+            purpose="admission",
             timeout=5,
             pool=self._api_pool,
             retry_stale=False,
@@ -2331,12 +2476,19 @@ class Server:
             retry_stale=False,
         )
 
+    def dm_receipt(self, token, reply):
+        return request_json(
+            self.base + "/api/bridge/agent-dm-receipt", reply, token=token,
+            pool=self._api_pool, limit=4096, retry_stale=False, purpose="receipt",
+        )
+
     def agent_report(self, token, payload, *, timeout=3):
         return request_json(
             self.base + "/api/bridge/agent-report",
             payload,
             token=token,
             timeout=timeout,
+            purpose="cleanup" if payload.get("bridge", {}).get("state") == "stopped" else "heartbeat",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2353,6 +2505,7 @@ class Server:
         return request_json(
             self.base + "/api/bridge/identify",
             {"credential": credential},
+            purpose="query",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2402,7 +2555,8 @@ class Server:
                 result = request_json(
                     self.base + "/api/bridge/state" + query,
                     token=token,
-                    timeout=max(30, attempt_wait + 15),
+                    timeout=attempt_wait if self.network else max(30, attempt_wait + 15),
+                    purpose="poll",
                     pool=self._poll_pool,
                     retry_stale=True,
                 )
@@ -2410,6 +2564,7 @@ class Server:
                 result = request_json(
                     self.base + "/api/bridge/state" + query,
                     token=token,
+                    purpose="sync",
                     pool=self._api_pool,
                     retry_stale=True,
                 )
@@ -2459,6 +2614,7 @@ class Server:
             self.base + "/api/bridge/state" + query,
             token=lease,
             timeout=timeout,
+            purpose="heartbeat",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2471,6 +2627,8 @@ class Server:
             access_revision = getattr(self, "expected_access", None)
         if (job or op == "bridge.reply") and access_revision is not None:
             payload["accessRevision"] = access_revision
+        if self.network and op not in ("library.query", "bridge.status"):
+            return self._cloud_action(payload, timeout)
         return request_json(
             self.base + "/api/bridge/action",
             payload,
@@ -2478,7 +2636,41 @@ class Server:
             timeout,
             pool=self._api_pool,
             retry_stale=True,
+            purpose="query" if op == "library.query" else "cleanup",
         )
+
+    def _cloud_action(self, payload, timeout):
+        """An uncertain game write can only be followed by a read, never a replay."""
+        identity = self.identity or {}
+        key = (identity.get("room"), identity.get("seat"), payload["id"])
+        signature = archive_hash(payload)
+        prior = self._uncertain_actions.get(key)
+        if prior and prior != signature:
+            raise BridgeError("The pending operation changed. Check the original result.")
+        if not prior:
+            if len(self._uncertain_actions) >= 128:
+                raise BridgeError("Too many unconfirmed operations. Check the active seat.")
+            try:
+                return request_json(self.base + "/api/bridge/action", payload, self.lease, timeout,
+                                    pool=self._api_pool, retry_stale=False)
+            except HTTPFailure as exc:
+                if exc.status not in (408, 429) and exc.status < 500:
+                    raise
+            except BridgeError as exc:
+                if isinstance(exc, TransportError) and exc.before_send:
+                    raise  # No application bytes sent. Revalidate the job on the next sync.
+                # A truncated or malformed success body is as ambiguous as EOF.
+            self._uncertain_actions[key] = signature
+        if self.network.receipts:
+            try:
+                answer = request_json(self.base + "/api/bridge/receipt", payload, self.lease,
+                                      pool=self._api_pool, retry_stale=False, purpose="receipt")
+            except BridgeError as exc:
+                raise TransportError("Unable to confirm the original operation.") from exc
+            if answer.get("found") is True and isinstance(answer.get("result"), dict):
+                del self._uncertain_actions[key]
+                return answer["result"]
+        raise UnconfirmedAction("Operation not confirmed. Check the seat before taking further actions.")
 
     def library_query(self, snapshot, job_id, data, identifier):
         from bridge import wake_transports as wake
@@ -2555,6 +2747,7 @@ class Server:
             timeout=timeout,
             accept="image/png, image/jpeg, image/webp, image/gif, application/octet-stream",
             limit=MAX_ATTACHMENT,
+            purpose="download",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2567,6 +2760,7 @@ class Server:
             token=self.lease,
             accept="image/png",
             limit=MAX_MAP,
+            purpose="download",
             pool=self._api_pool,
             retry_stale=True,
         )
@@ -2857,6 +3051,10 @@ class FileAdapter:
                 continue
             try:
                 answer = server.action("bridge.reply", data, "job:" + job["id"])
+            except UnconfirmedAction:
+                # This job is no longer active. Do not block newer jobs or
+                # infer a successful post when the server has no receipt.
+                self.receipt(job, "unknown")
             except HTTPFailure as exc:
                 if exc.status not in BUSINESS_REFUSALS:
                     raise
@@ -3023,7 +3221,7 @@ class FileAdapter:
 
 
 @contextlib.contextmanager
-def heartbeat_keepalive(server, cursor=None, *, interval=None, timeout=None):
+def heartbeat_keepalive(server, cursor=None, *, interval=None, timeout=None, on_expired=None):
     """Send periodic presence heartbeats while a blocking operation runs."""
     heartbeat = getattr(server, "heartbeat", None)
     has_heartbeat = callable(heartbeat)
@@ -3045,6 +3243,10 @@ def heartbeat_keepalive(server, cursor=None, *, interval=None, timeout=None):
     def run():
         current_cursor = cursor
         while not stop.wait(wait):
+            lease = getattr(server, "lease", None)
+            if on_expired and not lease:
+                current_cursor = None
+                continue
             try:
                 if has_heartbeat and (timeout is not None or isinstance(server, Server)):
                     response = ping(current_cursor, timeout=req_timeout)
@@ -3052,7 +3254,11 @@ def heartbeat_keepalive(server, cursor=None, *, interval=None, timeout=None):
                     response = ping(current_cursor)
             except HTTPFailure as exc:
                 if exc.status == 401:
-                    return
+                    if on_expired is None:
+                        return
+                    if lease == server.lease:
+                        current_cursor = None
+                        on_expired()
             except BridgeError:
                 pass
             else:
@@ -4549,17 +4755,25 @@ def process_once(
             try:
                 reply_receipt = server.action("bridge.reply", data, "job:" + identifier)
             except TransportError:
-                # The commit may have succeeded. Replay exactly the same ID and
-                # payload under the same lease, never a second generation.
+                if getattr(server, "network", None):
+                    raise  # Cloud recovery uses read-only receipts on subsequent syncs.
+                # Local legacy clients replay the same ID and payload under the same lease.
                 reply_receipt = server.action("bridge.reply", data, "job:" + identifier)
-        except TransportError:
-            if strict_access:
+        except TransportError as exc:
+            if strict_access and not exc.before_send:
                 adapter.pending_replies[adapter.exchange_key(job)] = (
                     {"id": identifier, "step": job.get("step", 0)}, data)
             raise
         except HTTPFailure as exc:
             if exc.status not in BUSINESS_REFUSALS:
                 raise
+            if exc.status == 403 and isinstance(getattr(server, "network", None), network.Network):
+                # An explicit denial is final. Never send the same response
+                # again or turn it into another write on this channel.
+                if isinstance(adapter, FileAdapter):
+                    adapter.receipt(job, "rejected")
+                memory.mark_completed("job:" + identifier)
+                continue
             print("job reply rejected: " + str(exc), file=sys.stderr)
             result["_bridge_reply_denials"] = result.get("_bridge_reply_denials", 0) + 1
             _save_turn(memory, job, result)
@@ -4948,7 +5162,7 @@ def deliver_intents(server, job, memory, result, intents):
                     # The operation may already have committed. This marker is
                     # NOT a receipt. Resume only the same cached intent and ID.
                     status = getattr(exc, "status", None)
-                    if status is None or status >= 500 or status in (408, 429):
+                    if not getattr(exc, "before_send", False) and (status is None or status >= 500 or status in (408, 429)):
                         result["_bridge_uncertain"] = {"index": index, "status": status}
                         _save_turn(memory, job, result)
                     raise

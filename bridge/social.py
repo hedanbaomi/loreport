@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import client, wake_transports as transport
+from . import client, network, wake_transports as transport
 
 
 INSTRUCTIONS = (
@@ -113,7 +113,21 @@ class Consumer:
         return self.stopped() or time.monotonic() >= self.deadline
 
     def deliver(self, reply, expires):
-        # An uncertain write may already be committed. Retry only this exact envelope.
+        # On cloud transports a lost response can only trigger a read.
+        server = self.worker.server
+        if isinstance(getattr(server, "network", None), network.Network):
+            if self.stopped() or time.monotonic() >= expires:
+                return
+            with network.scope(expires, self.stop):
+                try:
+                    server.agent_dm(self.token, reply)
+                except client.BridgeError as exc:
+                    if isinstance(exc, client.HTTPFailure) and exc.status not in network.TRANSIENT_HTTP:
+                        raise
+                    if server.network.receipts and not self.stopped():
+                        server.dm_receipt(self.token, reply)
+            return
+        # Older local sites deduplicate only this exact envelope.
         delay = 1
         while not self.stopped() and time.monotonic() < expires:
             try:

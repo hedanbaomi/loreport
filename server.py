@@ -237,8 +237,9 @@ def helper_download():
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
         # The opt-in local drafting command reuses the same isolated model
         # transport as a seat. The helper still has only its scoped credential.
-        for module in ("__init__", "client", "diagnostics", "site_guide", "rule_guide", "media", "wake_transports", "player_cards",
-                       "encounter_guide", "story", "story_digest", "turn_context", "persona", "persona_files"):
+        for module in ("__init__", "client", "network", "diagnostics", "site_guide", "rule_guide", "media",
+                       "wake_transports", "player_cards", "encounter_guide", "story", "story_digest", "turn_context",
+                       "persona", "persona_files"):
             path = f"bridge/{module}.py"
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
     return stream.getvalue()
@@ -257,6 +258,7 @@ def agent_download():
         "bridge/agent_setup.py",
         "bridge/cloud_stdio.py",
         "bridge/cloud_probe.py",
+        "bridge/network.py",
         "bridge/web_approval.py",
         "bridge/portable.py",
         "bridge/social.py",
@@ -296,6 +298,8 @@ def agent_download():
         "python": ">=3.11",
         "cloudStdio": {"version": 1},
         "webPairing": {"version": 1},
+        "networkProbe": {"version": 1},
+        "actionReceipt": {"version": 1},
     }
 
 
@@ -631,7 +635,7 @@ class App:
             identity, lease=rooms.issue_key(con, state, seat, "lease"), state="ready"
         )
 
-    def action(self, con, state, seat, body, bridge=False, *, changed=None):
+    def action(self, con, state, seat, body, bridge=False, *, changed=None, receipt_only=False):
         admin.require_room_open(con, state["id"])
         was_archived = state.get("archived", False)
         if not isinstance(body.get("data", {}), dict):
@@ -717,6 +721,8 @@ class App:
                 ):
                     return {"accepted": True}
                 return result
+        if receipt_only:
+            return None
         cmd = rooms.Commands(con, state, seat)
         access_before = None
         if not bridge:
@@ -1352,6 +1358,15 @@ class Handler:
 
     def route(self, post, path, params, session, bearer):
         app = self.server.app
+        if path == "/api/bridge/health":
+            if self.request.method != "GET":
+                raise LookupError()
+            match = re.fullmatch(r"/api/bridge/health\?nonce=([0-9a-f]{32})", self.path)
+            if not match:
+                raise ValueError("无效的网络探测参数")
+            manifest = agent_download()[1]
+            result = {key: manifest[key] for key in ("sha256", "cloudStdio", "webPairing") if key in manifest}
+            return self.send(200, dict(result, nonce=match[1]))
         if not post and path == "/agent/setup.md":
             return self.send(
                 200,
@@ -1472,13 +1487,14 @@ class Handler:
                     raise LoginNeeded()
                 result = social.request(con, user["id"], post, path, payload)
             return self.send(200, result)
-        if path in ("/api/bridge/agent-dm", "/api/bridge/agent-dm-reply"):
+        if path in ("/api/bridge/agent-dm", "/api/bridge/agent-dm-reply", "/api/bridge/agent-dm-receipt"):
             if not post:
                 raise LookupError()
-            with app.db.transaction(True) as con:
+            lookup = path.endswith("-receipt")
+            with app.db.transaction(not lookup) as con:
                 account = agent_accounts.authenticate(con, bearer)
-                if path.endswith("-reply"):
-                    result = social.reply(con, account, data)
+                if lookup or path.endswith("-reply"):
+                    result = social.reply(con, account, data, receipt_only=lookup)
                 else:
                     result = social.claim(con, account, data)
             return self.send(200, result)
@@ -1755,6 +1771,17 @@ class Handler:
             return self.send(200, result)
         if path.startswith("/api/bridge/"):
             command = path.removeprefix("/api/bridge/")
+            if command == "receipt":
+                if not post:
+                    raise LookupError()
+                with app.db.transaction(False) as con:
+                    state, seat = app.key(con, bearer, "lease")
+                    if "accessRevision" in data:
+                        rooms.allow(type(data["accessRevision"]) is int
+                                    and data["accessRevision"] == state.get("accessRevision", 0),
+                                    "席位可见范围已变化")
+                    prior = app.action(con, state, seat, data, True, receipt_only=True)
+                return self.send(200, {"found": False} if prior is None else {"found": True, "result": prior})
             if post and command == "library-current":
                 with app.db.transaction() as con:
                     try:

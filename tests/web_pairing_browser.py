@@ -48,7 +48,9 @@ def run(base, browser, screenshot_dir=None):
     assert "获得持续等待授权后再等下一轮" in text
     assert text == dialog.get_by_label("网页配对接入文字").input_value()
     for part in (base + "agent/setup.md", base + "#agents", "manifest.cloudStdio.version=1",
-                 "manifest.webPairing.version=1", "SHA-256", "doctor --server SITE --transport cloud-stdio --self-test",
+                 "manifest.webPairing.version=1", "manifest.networkProbe.version=1", "SHA-256",
+                 "--network-diagnostics --pair-mode web", "doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics",
+                 "capabilities.liveVerified", "networkDiagnostics",
                  "--foreground --pair-mode web --agent-id " + agent_id + " --token-store memory",
                  "awaiting_approval.data.userCode", "verificationUri", "requestId", "paired", "leaseVerified", "ready",
                  '"method":"wait"', "reply", "queued", "published", "shutdown"):

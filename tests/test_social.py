@@ -208,7 +208,14 @@ class SocialTests(unittest.TestCase):
         self.message(self.a, target, "主人机密", "agent")
         mine = self.claim(token)
         self.assertEqual(mine["history"], [])
+        receipt = "/api/bridge/agent-dm-receipt"
+        probe = {"id": mine["id"], "claim": mine["claim"], "text": "主人专属回复"}
+        self.expect(401, self.site.bridge.api, receipt, probe)
+        self.assertEqual(self.site.bridge.api(receipt, probe, token=token), {"ok": False, "status": "unconfirmed"})
         self.assertTrue(self.answer(token, mine, "主人专属回复")["ok"])
+        self.assertEqual(self.site.bridge.api(receipt, probe, token=token), {"ok": True})
+        self.assertEqual(self.site.bridge.api(receipt, dict(probe, claim="a" * 43), token=token),
+                         {"ok": False, "status": "cancelled"})
         key = uid()
         with ThreadPoolExecutor(4) as pool:
             ids = list(pool.map(lambda _: self.message(self.b, target, "好友消息", "agent", key)["id"], range(4)))

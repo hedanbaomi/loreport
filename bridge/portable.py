@@ -2177,6 +2177,9 @@ def synchronize(worker, control):
     retry_now_count = 0
     while not control.stop.is_set() and not worker.stopping.is_set():
         outcome, delay = worker.step(allow_wait=True)
+        policy = getattr(worker.server, "network", None)
+        if policy and policy.fatal:
+            raise client.BridgeError("Cloud network access refused.")
         if control.stop.is_set() or worker.stopping.is_set():
             break
         if outcome == "ok":

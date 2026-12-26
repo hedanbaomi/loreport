@@ -2,16 +2,15 @@
 
 import contextlib
 import errno
-from http.client import IncompleteRead, RemoteDisconnected
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import sys
 import tempfile
-import time
 
-from . import client
+from . import client, network
 
 
 def capabilities(*, probe_local=False):
@@ -93,30 +92,44 @@ def check_workspace():
                 raise OSError("exchange unavailable")
 
 
+def _v1(source, name):
+    value = source.get(name)
+    return isinstance(value, dict) and type(value.get("version")) is int and value["version"] == 1
+
+
 def check_site(server):
-    # Exercise the same TLS, environment proxy and socket-free interrupt path
-    # used by the bridge's long poll. No identity is sent to the public route.
-    for attempt in range(2):
-        try:
-            manifest = client.request_json(
-                server.base + "/agent/manifest.json", pool=server._poll_pool,
-                timeout=8, limit=64 * 1024, retry_stale=True,
-            )
-            break
-        except client.HTTPFailure as exc:
-            if attempt or exc.status not in (408, 502, 503, 504):
-                raise
-        except client.TransportError as exc:
-            if attempt or not isinstance(exc.__cause__, (TimeoutError, ConnectionResetError, IncompleteRead, RemoteDisconnected)):
-                raise
-        time.sleep(1)
-    if (manifest.get("package") != "/agent/byoh-agent.pyz"
-            or not isinstance(manifest.get("sha256"), str)
-            or not re.fullmatch("[0-9a-f]{64}", manifest["sha256"])):
-        raise client.BridgeError("Invalid public Agent manifest.")
-
-    def supports(name):
-        info = manifest.get(name)
-        return isinstance(info, dict) and type(info.get("version")) is int and info["version"] == 1
-
-    return {"serverStatus": supports("cloudStdio"), "webPairing": supports("webPairing")}
+    """Exercise poll and API connections before spending any pairing authority."""
+    policy = server.network
+    policy.start_probe()
+    valid = False
+    try:
+        with network.scope(policy.started + policy.profile.deadline):
+            manifest = client.request_json(server.base + "/agent/manifest.json", pool=server._poll_pool,
+                                           limit=64 * 1024, purpose="manifest")
+            if (manifest.get("package") != "/agent/byoh-agent.pyz"
+                    or not isinstance(manifest.get("sha256"), str)
+                    or not re.fullmatch("[0-9a-f]{64}", manifest["sha256"])):
+                raise client.BridgeError("Invalid public Agent manifest.")
+            live = "networkProbe" in manifest
+            if live:
+                if not _v1(manifest, "networkProbe"):
+                    raise client.BridgeError("Unsupported network probe.")
+                nonce = secrets.token_hex(16)
+                response = client.request_json(server.base + "/api/bridge/health?nonce=" + nonce,
+                                               pool=server._api_pool, limit=4096, purpose="health")
+                if (response.get("nonce") != nonce or response.get("sha256") != manifest["sha256"]
+                        or any(_v1(response, key) != _v1(manifest, key) for key in ("cloudStdio", "webPairing"))):
+                    raise client.BridgeError("Live service did not match its manifest.")
+            else:
+                # Previous releases have no nonce endpoint. Exercise their
+                # anonymous API and report the weaker check explicitly.
+                guest = client.request_json(server.base + "/api/me", pool=server._api_pool,
+                                            limit=64 * 1024, purpose="legacyApi")
+                if "user" not in guest or guest["user"] is not None or guest.get("rooms") != []:
+                    raise client.BridgeError("Invalid anonymous API response.")
+            policy.receipts = live and _v1(manifest, "actionReceipt")
+            valid = True
+            return {"serverStatus": _v1(manifest, "cloudStdio"), "webPairing": _v1(manifest, "webPairing"),
+                    "apiReachable": True, "liveVerified": live, "actionReceipt": policy.receipts}
+    finally:
+        policy.finish_probe(invalid=not valid)

@@ -123,6 +123,17 @@ print(json.dumps({'type':'turn.completed'}))
         for call in post.call_args_list[1:]:
             self.assertEqual(call.args, ("at1_test", {"id":"a"*24, "claim":"opaque-secret", "text":"done"}))
 
+    def test_cloud_uncertain_response_only_queries_existing_dm(self):
+        from bridge import network
+
+        self.server.network = network.Network(network.Profile())
+        self.server.network.receipts = True
+        self.server.agent_dm.side_effect = client.TransportError("lost")
+        reply = {"id": "a" * 24, "claim": "opaque", "text": "answer"}
+        self.consumer.deliver(reply, float("inf"))
+        self.server.agent_dm.assert_called_once_with("at1_test", reply)
+        self.server.dm_receipt.assert_called_once_with("at1_test", reply)
+
     def test_stop_or_revoke_discards_inflight_result(self):
         for reason in ("stop", "revoke", "replace", "shutdown"):
             self.server.reset_mock()

@@ -197,7 +197,7 @@ class CloudStdioLiveTests(unittest.TestCase):
         self.assertFalse(status["wake"]["enabled"] or status["coldVerified"])
         self.assertEqual(status["lastMention"]["eventId"], first["job"]["event"]["id"])
         self.assertTrue(self.call("wait", timeout=0)["waiting"])
-        self.assertEqual(self.call("next_turn", key=first["key"], history=0)["key"], first["key"])
+        self.assertEqual(self.call("next_turn", key=first["key"], history=0, wait=2)["key"], first["key"])
         reply = dict(request_id="roll-1", key=first["key"], text="I search the door.",
                      intents=[{"op": "game.roll", "data": {"expression": "1d20"}}])
         self.assertTrue(self.call("reply", **reply)["queued"])

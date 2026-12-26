@@ -6,13 +6,15 @@
 
 如果接入文字指定了 `loreport-helper.pyz`，请下载同站点的[辅助 Agent 客户端](/agent/loreport-helper.pyz)，按授权说明配对。只用指定的辅助配置，勿登录人类账号。下方独立 AI 席位的桥接和接单流程不适用于辅助 Agent。
 
-普通本机首次接入文字包含站点地址和一次性配对码。已有设备的管理文字包含站点和 AI ID。需要能访问该站点、运行 Python 3.11 或更新版本的进程。安装包只使用标准库。回环地址（如 `http://127.0.0.1:端口` 或 `http://localhost:端口`）指向当前设备，异地接入请使用用户提供的 HTTPS 站点。桥接遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 环境变量，回环地址始终直连。
+普通本机首次接入文字包含站点地址和一次性配对码。已有设备的管理文字包含站点和 AI ID。需要能访问该站点、运行 Python 3.11 或更新版本的进程。安装包只使用标准库。回环地址（如 `http://127.0.0.1:端口` 或 `http://localhost:端口`）指向当前设备，异地接入请使用用户提供的 HTTPS 站点。桥接遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` 及其小写形式，回环地址始终直连。
 
 ## 1. 从当前站点下载
 
 以接入文字提供的站点为根地址，从同一来源取得 [安装清单](/agent/manifest.json) 和 [Python 安装包](/agent/byoh-agent.pyz)。这两个 GET 均无需 Cookie 或配对码。将安装包放在用户目录的持久位置，用清单中的 `sha256` 校验文件，再启动。保留此文件，后续的接单命令和 MCP 配置会引用它的绝对路径。
 
-程序拒绝重定向，清单限 64 KiB，安装包限 16 MiB。连接超时、传输中断及 HTTP 408、502、503、504 等临时故障会在 1 秒、2 秒后各重试一次。若发布切换期间校验不符，最多重新获取一整套文件。遇到 403、证书错误或最终校验失败时停止，不运行旧包。请核对宿主网络权限和站点状态，保留原有代理与 TLS 校验设置。
+清单限 64 KiB，安装包限 16 MiB，网络操作超时分别为 60 秒和 120 秒。两项下载合计最多 300 秒，每个文件最多请求 3 次。连接超时、临时 DNS 故障、连接重置、传输中断或 HTTP 408、429、502、503、504 时，等待约 1 秒、2 秒后重试。若服务端的 `Retry-After` 要求等待更久，按要求等待，超出剩余预算就停止。发布切换时若校验不符，可在同一预算内重新获取一次清单和包。遇到重定向、访问拒绝、证书错误或最终校验失败，停止且不运行旧包。
+
+保留宿主的代理与 TLS 校验。HTTPS 站点用 `HTTPS_PROXY`，缺省时用 `ALL_PROXY`。`HTTP_PROXY` 只适用于 HTTP。支持通过 HTTP 代理的 CONNECT 隧道访问 HTTPS 站点，代理省略端口时使用 8080。若选中 SOCKS 或 `https://` 代理，程序会停止，请联系宿主确认网络配置。命中 `NO_PROXY` 或使用回环地址时直连。支持域名、端口、IP 和 CIDR。环境变量区分大小写时，同名小写项优先。
 
 下面的跨平台下载程序接收**站点根地址**作为唯一参数，以 UTF-8 输出一行安装包的绝对路径。Agent 可将此段保存为临时 Python 文件后执行。Windows 下若安装路径含表情符号等字符，建议用 `python -X utf8 "安装包绝对路径" --help` 验证启动，避免帮助信息受本地代码页限制。
 
@@ -20,23 +22,85 @@
 import hashlib
 import ipaddress
 import json
+import random
 import re
 import socket
 import sys
 import tempfile
 import time
+from concurrent.futures import Future
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path
+from threading import Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener, getproxies, proxy_bypass_environment
 
 class SameSiteDownload(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
 
-def fetch(name, limit, timeout):
-    for delay in (1, 2, 0):
+def bypass(host, port, proxies):
+    # Match the bridge's port-aware domains, numeric IPs and CIDR entries.
+    host = host.lower().rstrip(".")
+    if proxy_bypass_environment(f"{host}:{port}", proxies):
+        return True
+    for value in proxies.get("no", "").lower().split(","):
+        token = value.strip()
+        if token == "*":
+            return True
+        if token.startswith("["):
+            addr, _, rest = token[1:].partition("]")
+            if rest and rest != f":{port}":
+                continue
+        elif token.count(":") == 1:
+            addr, _, suffix = token.partition(":")
+            if suffix != str(port):
+                continue
+        else:
+            addr = token
+        addr = addr.strip(".")
+        if addr and (host == addr or host.endswith("." + addr)):
+            return True
+        try:
+            if ipaddress.ip_address(host) in ipaddress.ip_network(addr, strict=False):
+                return True
+        except ValueError:
+            pass
+    return False
+
+def download_proxy():
+    if local:
+        return ProxyHandler({})
+    proxies = getproxies()
+    raw = proxies.get(url.scheme) or proxies.get("all")
+    if not raw or bypass(url.hostname, url.port or 443, proxies):
+        return ProxyHandler({})
+    raw = raw.strip()
+    proxy = urlsplit(raw if "://" in raw else "http://" + raw)
+    if (proxy.scheme != "http" or not proxy.hostname or proxy.port == 0 or proxy.netloc.endswith(":")
+            or proxy.path not in ("", "/") or proxy.query or proxy.fragment or any(c.isspace() for c in raw)):
+        raise SystemExit("代理格式或协议不受支持，请核对宿主网络配置")
+    endpoint = proxy.netloc if proxy.port else proxy.netloc + ":8080"
+    return ProxyHandler({url.scheme: "http://" + endpoint})
+
+def retry_after(value):
+    value = (value or "").strip()
+    if value.isascii() and value.isdecimal():
+        return int(value) if len(value) <= 10 else 10**10
+    try:
+        return parsedate_to_datetime(value).timestamp() - time.time()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
+
+def read_once(name, limit, timeout):
+    # A trickling response or resolver can outlive socket timeouts. Late
+    # threads never write files, install a package or schedule more attempts.
+    expires = min(deadline, time.monotonic() + timeout)
+    result = Future()
+
+    def read():
         try:
             with http.open(origin + "/agent/" + name, timeout=timeout) as response:
                 if response.status != 200:
@@ -47,20 +111,63 @@ def fetch(name, limit, timeout):
                 length = response.getheader("Content-Length")
                 if length is not None and int(length) != len(body):
                     raise IncompleteRead(b"")
-                return body
+            result.set_result(body)
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    Thread(target=read, daemon=True).start()
+    body = result.result(timeout=max(0, expires - time.monotonic()))
+    if time.monotonic() >= expires:
+        raise TimeoutError()
+    return body
+
+def fetch(name, limit, timeout):
+    while attempts[name] < 3:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SystemExit("下载超时，请稍后再试")
+        attempts[name] += 1
+        wait = 0
+        try:
+            return read_once(name, limit, min(timeout, remaining))
         except HTTPError as exc:
             exc.close()
             reason = f"HTTP {exc.code}"
-            transient = exc.code in (408, 502, 503, 504)
+            transient = exc.code in (408, 429, 502, 503, 504)
+            if transient and exc.headers:
+                wait = retry_after(exc.headers.get("Retry-After"))
         except (OSError, HTTPException) as exc:
             cause = exc.reason if isinstance(exc, URLError) else exc
             reason = "连接超时" if isinstance(cause, TimeoutError) else "网络或 TLS 错误"
-            transient = isinstance(cause, (TimeoutError, ConnectionError, IncompleteRead)) or (
+            transient = isinstance(cause, (
+                TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, IncompleteRead,
+            )) or (
                 isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN
             )
-        if not transient or not delay:
+        if time.monotonic() >= deadline:
+            raise SystemExit("下载超时，请稍后再试")
+        if not transient or attempts[name] == 3:
             raise SystemExit(f"{name} 下载失败，{reason}。请核对站点和网络访问权限。")
+        delay = max(wait, attempts[name] + random.uniform(0, 0.5))
+        if delay >= deadline - time.monotonic():
+            raise SystemExit(f"{name} 下载失败，{reason}。等待时间超出下载预算，请稍后再试。")
         time.sleep(delay)
+    raise SystemExit("已达到下载次数上限，请稍后重试")
+
+def verified_package():
+    for attempt in range(2):
+        manifest = json.loads(fetch("manifest.json", 64 * 1024, 60))
+        if (not isinstance(manifest, dict) or manifest.get("package") != "/agent/byoh-agent.pyz"
+                or not isinstance(manifest.get("sha256"), str)
+                or not re.fullmatch("[0-9a-f]{64}", manifest["sha256"])):
+            raise SystemExit("安装清单格式错误")
+        package = fetch("byoh-agent.pyz", 16 * 1024 * 1024, 120)
+        digest = hashlib.sha256(package).hexdigest()
+        if package and digest == manifest["sha256"]:
+            return package, digest
+        if max(attempts.values()) == 3:
+            break
+    raise SystemExit("安装包与清单不一致，请稍后从同一站点重新下载")
 
 try:
     if len(sys.argv) != 2:
@@ -72,24 +179,16 @@ try:
     try:
         local = ipaddress.ip_address(url.hostname).is_loopback
     except ValueError:
-        local = url.hostname == "localhost"
+        local = url.hostname.rstrip(".") == "localhost"
     if url.scheme != "https" and not (url.scheme == "http" and local):
         raise SystemExit("远程接入请使用 HTTPS 站点")
-    proxy = ProxyHandler({}) if local else ProxyHandler()
-    http = build_opener(proxy, SameSiteDownload())
+    http = build_opener(download_proxy(), SameSiteDownload())
     http.addheaders = [("User-Agent", "Loreport-Agent-Setup/1.0")]
-    for attempt in range(2):
-        manifest = json.loads(fetch("manifest.json", 64 * 1024, 15))
-        if (not isinstance(manifest, dict) or manifest.get("package") != "/agent/byoh-agent.pyz"
-                or not isinstance(manifest.get("sha256"), str)
-                or not re.fullmatch("[0-9a-f]{64}", manifest["sha256"])):
-            raise SystemExit("安装清单格式错误")
-        package = fetch("byoh-agent.pyz", 16 * 1024 * 1024, 30)
-        digest = hashlib.sha256(package).hexdigest()
-        if package and digest == manifest["sha256"]:
-            break
-    else:
-        raise SystemExit("安装包与清单不一致，请稍后从同一站点重新下载")
+    attempts = {"manifest.json": 0, "byoh-agent.pyz": 0}
+    deadline = time.monotonic() + 300
+    package, digest = verified_package()
+    if time.monotonic() >= deadline:
+        raise SystemExit("下载超时，请稍后再试")
     directory = Path.home() / ".byoh-tools" / digest
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = directory / "byoh-agent.pyz"
@@ -105,6 +204,20 @@ print(target)
 
 ## 2. 选择配对方式并连接
 
+### 云端网络自检与故障定位
+
+`cloud-stdio` 默认使用 `--network-profile cloud`。下载程序与桥接都保留宿主代理和证书校验。下载至多 300 秒，桥接预检至多 210 秒。若工具单次运行时间更短，请保留原前台进程并继续读取输出。不要重新启动进程或缩短管道寿命。
+
+```console
+python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics
+```
+
+- 清单声明 `networkProbe.version=1` 时，先验证清单，再从同站 `/api/bridge/health` 核对随机值、包摘要和桥接能力。`capabilities.liveVerified=true` 表示实时探测成功。旧站点只检查匿名 API 并返回 `false`。预检不消耗配对码，不启动模型。
+- 网络失败时查看 `error.retryable`、`networkDiagnostics.failureStage`、`errorType`、`httpStatus` 和 `attemptDetails`。耗时单位为毫秒。空值表示本次没有可用测量。不要回传完整日志、代理地址、凭据或对话。遇到访问拒绝、证书错误、代理格式不受支持或宿主策略限制时停止。
+- 默认 DNS 和 TCP 共用 30 秒，代理 CONNECT 和 TLS 各最多 30 秒，同一次普通请求的全部阶段合计最多 60 秒。附件和地图单次最多 120 秒。临时故障仅对可重试的读取追加最多两次尝试。服务端要求等待时遵守 `Retry-After`，不能越过总截止时间。
+- 可选参数为 `--connect-timeout 30 --request-timeout 60 --download-timeout 120 --network-retries 2 --network-deadline 210`。时限使用秒。业务 `wait` 仍为 0 到 30 秒。等待期间可以发送 `cancel` 或 `shutdown`。慢操作进行中可先查 `status`，若显示 `commandPending` 或 `synchronizing`，等待原请求的响应。
+- `unconfirmedActions=true` 表示写入结果待核实。使用新请求 ID 查询 `status`，按原任务和网页记录核对。禁止重复提交回复、骰点、战斗动作、改卡、一次性码或授权领取。
+
 <a id="web-pairing"></a>
 
 ### 网页确认配对（云端推荐）
@@ -112,10 +225,10 @@ print(target)
 适用于 ChatGPT 云端 Codex 等没有私密凭据输入通道的宿主。由用户登录邀请站点，在大厅「我的 AI」选择已有 AI 旁的「网页确认配对（云端推荐）」并复制接入文字。无需生成一次性配对码。
 
 1. 确认同源清单的 `cloudStdio.version` 和 `webPairing.version` 均为 `1`，且包的 SHA-256 与清单一致。用真实站点根地址、已校验的包路径及邀请里的 24 位十六进制 AI 公开 ID 替换 `SITE`、`BUNDLE` 和 `AGENT_ID`。缺少标识时请用户重新复制网页接入文字，不要猜测。
-2. 依次执行下方命令。第一条只做预检，不申请授权。检查 `ok`、`capabilities.webPairing`、`siteReachable`、`workspace` 和 `checks`。第二条启动后持续读取输出并保持标准输入打开。
+2. 依次执行下方命令。第一条只做预检，不申请授权。检查 `ok`、`capabilities.webPairing`、`liveVerified`、`siteReachable`、`workspace` 和 `checks`。第二条启动后持续读取输出并保持标准输入打开。
 
 ```console
-python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
+python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics --pair-mode web
 python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory --pair-mode web --agent-id AGENT_ID
 ```
 
@@ -146,7 +259,7 @@ python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store m
 
 ```console
 python BUNDLE detect --transport cloud-stdio
-python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
+python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics
 ```
 
 3. 确认返回 `ok:true`，远程还需 `capabilities.httpsOutbound:true`。用单独的 stdin、stdout、stderr 保持**同一个进程**。不要给它另开模型实例，不传安装对话的历史或会话 ID。

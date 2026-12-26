@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import client
+from . import client, network
 
 
 def _interval(value):
@@ -36,7 +36,14 @@ class Approval:
 
     def start(self, connect):
         platform = {"win32": "windows", "darwin": "macos", "linux": "linux"}.get(sys.platform, "other")
-        result = self.server.web_authorization("start", {"agentId": self.agent_id, "platform": platform})
+        with network.scope(cancelled=self.stopping):
+            try:
+                result = self.server.web_authorization("start", {"agentId": self.agent_id, "platform": platform})
+            except client.BridgeError:
+                if self.stopping.is_set():
+                    self._publish("cancelled")
+                    return
+                raise
         secret = result.pop("deviceCode", None)
         if not isinstance(secret, str) or not re.fullmatch(r"wp1_[A-Za-z0-9_-]{43}", secret):
             raise ValueError("Invalid device authorization.")
@@ -49,6 +56,11 @@ class Approval:
                 or type(ttl) is not int or not 1 <= ttl <= 600
                 or not isinstance(code, str) or not re.fullmatch("[A-Z0-9]{4}-[A-Z0-9]{4}", code)):
             raise ValueError("Invalid authorization details.")
+        if self.stopping.is_set():
+            self._retract()
+            self._secret = None
+            self._publish("cancelled")
+            return
         self.deadline = time.monotonic() + ttl
         self.delay = _interval(result.get("interval", 5))
         # Never accept a redirect or an approval URL supplied in a response.
@@ -75,7 +87,7 @@ class Approval:
 
     def cancel(self):
         with self.lock:
-            if self.state not in ("awaiting_approval", "approved") or self.stopping.is_set():
+            if self.state not in ("starting", "awaiting_approval", "approved") or self.stopping.is_set():
                 return False
             self.stopping.set()
             return True
@@ -108,15 +120,21 @@ class Approval:
             if self.deadline <= time.monotonic():
                 return "expired"
             try:
-                answer = self.server.web_authorization("poll", {}, self._secret)
+                with network.scope(self.deadline, self.stopping):
+                    answer = self.server.web_authorization("poll", {}, self._secret)
             except client.HTTPFailure as exc:
                 if exc.status in (401, 410):
                     return "revoked"
-                if exc.status != 429 and exc.status < 500:
+                if exc.status not in network.TRANSIENT_HTTP:
                     raise
-                self.delay = max(interval, 60 if exc.status == 429 else min(60, self.delay * 2))
+                self.delay = max(interval, exc.retry_after or 0,
+                                 60 if exc.status == 429 else min(60, self.delay * 2))
                 continue
-            except (client.TransportError, OSError):
+            except (client.TransportError, OSError) as exc:
+                if self.stopping.is_set():
+                    break
+                if not (type(exc) is client.TransportError and not exc.__cause__) and not network.classify(exc, "")[1]:
+                    raise
                 self.delay = max(interval, min(60, self.delay * 2))
                 continue
             if self.stopping.is_set():
@@ -147,7 +165,8 @@ class Approval:
         if self.stopping.is_set() or time.monotonic() >= self.deadline:
             raise client.BridgeError("Approval unavailable.")
         # Never replay this POST on a timeout or lost response.
-        answer = self.server.web_authorization("claim", {"expected": snapshot}, self._secret)
+        with network.scope(self.deadline, self.stopping):
+            answer = self.server.web_authorization("claim", {"expected": snapshot}, self._secret)
         token = answer.get("token")
         if (answer.get("status") != "claimed" or not isinstance(token, str)
                 or not re.fullmatch(r"at1_[A-Za-z0-9_-]{43}", token)):
