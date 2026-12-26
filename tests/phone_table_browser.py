@@ -237,6 +237,23 @@ def exercise(browser, base, out):
     )
 
 
+def empty_table(browser, base):
+    page = browser.new_page(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    api(page, base, "register", dict(name="船长", password=token_hex(16)))
+    rid = api(page, base, "rooms", dict(name="初次出港"))["id"]
+    page.goto(base + "#room/" + rid)
+    title = page.get_by_role("heading", name="初次出港")
+    expect(title).to_be_visible()
+    page.evaluate("document.fonts.ready")
+    assert title.evaluate("e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight + 1")
+    expect(page.get_by_role("link", name="GitHub 仓库")).to_be_in_viewport(ratio=1)
+    page.set_viewport_size(dict(width=667, height=320))
+    expect(page.locator(".first-line strong")).to_be_in_viewport(ratio=1)
+    expect(page.get_by_role("button", name="写入剧本", exact=True)).to_be_in_viewport(ratio=1)
+    page.close()
+    print("PASS small-screen room title and landscape welcome")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path)
@@ -247,5 +264,6 @@ if __name__ == "__main__":
         browser = launch_browser(pw)
         try:
             exercise(browser, site, args.out)
+            empty_table(browser, site)
         finally:
             browser.close()
