@@ -156,8 +156,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   };
   const refreshRoomView = () => {
     if (!current()) return;
-    poller.needFullSnapshot = true;
-    poller.poke();
+    poller.poke(true);
   };
   let activeBackdropDialog = null;
 
@@ -795,8 +794,8 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       alert.hidden = online;
     },
   });
-  const onAvatarUpdated = () => refreshRoomView();
-  window.addEventListener("loreport:avatar-updated", onAvatarUpdated);
+  window.addEventListener("online", refreshRoomView);
+  window.addEventListener("loreport:avatar-updated", refreshRoomView);
   compact.addEventListener("change", resizeChannels);
   function resizeChannels() {
     foldChannels(true);
@@ -807,7 +806,8 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   poller.start();
   return () => {
     poller.stop();
-    window.removeEventListener("loreport:avatar-updated", onAvatarUpdated);
+    window.removeEventListener("online", refreshRoomView);
+    window.removeEventListener("loreport:avatar-updated", refreshRoomView);
     if (activeBackdropDialog?.open) activeBackdropDialog.close();
     activeBackdropDialog = null;
     closeAllMediaDialogs();
