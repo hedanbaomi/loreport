@@ -63,6 +63,7 @@ export function createCombatPanel({ act, stage }) {
     );
 
     openModal({
+      initialFocus: nameInput,
       title: existing ? `编辑先攻单位 · ${existing.name}` : "添加先攻单位",
       buildBody: (body) => {
         body.append(
@@ -78,7 +79,6 @@ export function createCombatPanel({ act, stage }) {
           el("label", { class: "checkbox-row" }, hiddenCheck, "隐藏单位（仅主持可见）"),
           existing ? el("label", { class: "checkbox-row" }, activeCheck, "在场参战（取消勾选则退场）") : null
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -171,13 +171,13 @@ export function createCombatPanel({ act, stage }) {
       placeholder: "响应缘由（如 借机攻击 / 闪避 / 反击）",
     });
     openModal({
+      initialFocus: reasonInput,
       title: "点名临时响应",
       buildBody: (body) => {
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "响应席位"), seatSel),
           el("label", { class: "field" }, el("span", { class: "field-label" }, "响应说明"), reasonInput)
         );
-        setTimeout(() => reasonInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {

@@ -679,12 +679,12 @@ export function createStageTimeline({
   function openEditEventModal(ev) {
     const input = el("textarea", { rows: "5", value: ev.text || "" });
     openModal({
+      initialFocus: input,
       title: `修订消息 #${ev.id}`,
       buildBody: (body) => {
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "消息正文"), input)
         );
-        setTimeout(() => input.focus(), 20);
       },
       buildFooter: (footer, close) => {
         footer.append(

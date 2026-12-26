@@ -778,6 +778,7 @@ export function createDicePanel({ act }) {
       el("option", { value: "gm" }, "主持隐藏宏 (gm)")
     );
     openModal({
+      initialFocus: nameInput,
       title: "新建 / 更新骰点宏",
       buildBody: (body) => {
         body.append(
@@ -785,7 +786,6 @@ export function createDicePanel({ act }) {
           el("label", { class: "field" }, el("span", { class: "field-label" }, "骰式"), exprInputM),
           el("label", { class: "field" }, el("span", { class: "field-label" }, "可见性"), visSel)
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const saveBtn = el("button", {
