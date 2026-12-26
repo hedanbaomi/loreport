@@ -148,7 +148,7 @@ export function closeModal() {
   layer.hidden = true;
 }
 
-export function openModal({ title, wide = false, buildBody, buildFooter = null, onClose = null }) {
+export function openModal({ title, wide = false, buildBody, buildFooter = null, onClose = null, initialFocus }) {
   closeModal();
   const layer = document.getElementById("modal-layer");
   if (!layer) return;
@@ -201,6 +201,11 @@ export function openModal({ title, wide = false, buildBody, buildFooter = null, 
 
   layer.appendChild(card);
   layer.hidden = false;
+  // Let the table record the opener. Never pull focus back from a field the user already chose.
+  if (initialFocus) queueMicrotask(() => {
+    const active = document.activeElement;
+    if (card.isConnected && (active === closeBtn || !card.contains(active))) initialFocus.focus();
+  });
   return { card, body, close: closeModal };
 }
 
