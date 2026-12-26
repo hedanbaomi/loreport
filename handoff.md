@@ -9,7 +9,8 @@
 - `bridge/web_approval.py`、`bridge/cloud_stdio.py`、`bridge/portable.py` 与 `bridge/agent_setup.py` 支持 `--transport cloud-stdio --foreground --token-store memory --pair-mode web --agent-id AGENT_ID`。等待、批准、领取、租约与发布分别核对。不调用独立模型，领取结果不明时绝不自动重放。网页、安装指南、Docker 和 Colab 清单同步更新。参见[接入和实机清单](docs/web-pairing.md)、[接口](docs/frontend-api.md#web-pairing)与[下载诊断](docs/agent-download-diagnostics.md)。
 - Windows Python 3.11 执行 `py -3.11 -B -m unittest discover -s tests -v`，以 `21cc249` 为旧站点样本，按模块分四组匹配发现清单。115 个模块共 1,435 项，1,423 通过、12 跳过、0 失败。WSL 执行 `python3 -B -m unittest -v`，覆盖网页授权、cloud-stdio、终端、HTTPS、下载、上报、Docker 清单与平台差异用例，78 项通过，0 跳过，补齐 Windows 跳过的 9 项平台用例。另 3 项需要真实 QQ 环境，未执行。
 - `py -3.11 -B tests/web_pairing_browser.py` 及同目录的 `agent_onboarding_browser.py`、`hosts_browser.py`、`lobby_agents_browser.py`、`v3_browser_acceptance.py` 五组 Chrome 验收通过，包含手机端未登录打开链接、登录确认、打包进程上线及撤销。`node --test integrations/deepseek_qq/host.test.mjs tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 34 通过、0 跳过。Ruff、JS 语法和差异检查通过。发布文件集 239 项和三种 Colab 清单 73 / 74 / 75 项已核对，可在隔离目录生成相同的 32 成员 Agent 包。未构建实际 Docker 镜像。
-- 本轮只做本地实现与隔离验收。公网仅匿名读取三个下载路径，未部署、未使用真实玩家凭据或模型。后续从经审查的固定提交发布，按候选镜像实际包字节生成 SHA-256 和对象存储分发清单。确认清单同时声明两项能力后，再按实机清单验证 ChatGPT 云端多轮进程保留和网络行为。
+- [PR #48](https://github.com/hedanbaomi/loreport/pull/48) 审查时统一了持续等待需获授权的提示，补测两个已批准申请同时替换一台在线设备，只有一项领取成功。运行 `py -3.11 -B -m unittest -v test_web_pairing test_web_pairing_live test_web_pairing_transport test_cloud_stdio_https test_agent_download test_agent_download_retry test_docker_context`（`PYTHONPATH=tests`），37 通过、0 跳过。重跑 `py -3.11 -B tests/web_pairing_browser.py` 通过。未使用真实玩家凭据或模型。
+- 正式站从经审查的固定提交发布。按候选镜像实际包字节生成 SHA-256 和对象存储分发清单。切换与回滚记录以站点运维日志为准。确认清单同时声明两项能力后，再按实机清单验证 ChatGPT 云端多轮进程保留和网络行为。
 
 ## 上一交接点 · 2026-12-26（大厅 AI 云端前台接入）
 

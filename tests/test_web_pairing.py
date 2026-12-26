@@ -99,28 +99,46 @@ class WebGrantTests(unittest.TestCase):
         self.assertEqual(self.device(grant)["status"], "revoked")
         self.expect_http(401, self.target, device["token"])
 
+    def race_claims(self, grants, expected):
+        barrier = threading.Barrier(2)
+
+        def claim(grant):
+            guest = Player(self.origin)
+            barrier.wait(5)
+            try:
+                result = guest.api("/api/bridge/web-pair/claim", {"expected": expected}, grant["deviceCode"])
+                return 200 if result["token"].startswith("at1_") else 500
+            except HTTPError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(claim, grants)), [200, 409])
+
     def test_claim_race_rotates_once_and_clears_other_grants(self):
         first, other = self.start(), self.start()
         code = self.pair(self.agent)["code"]
         self.approve(first)
         self.approve(other)
         expected = self.snapshot(first)
-        barrier = threading.Barrier(2)
-
-        def claim():
-            guest = Player(self.origin)
-            barrier.wait(5)
-            try:
-                result = guest.api("/api/bridge/web-pair/claim", {"expected": expected}, first["deviceCode"])
-                return 200 if result["token"].startswith("at1_") else 500
-            except HTTPError as exc:
-                return exc.code
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertEqual(sorted(pool.map(lambda _: claim(), range(2))), [200, 409])
+        self.race_claims([first, first], expected)
         self.assertEqual(self.device(other)["status"], "revoked")
         self.expect_http(401, self.redeem, code)
         self.assertEqual(self.target_generation(), expected["generation"] + 1)
+
+    def test_two_approved_devices_cannot_both_replace_one_live_device(self):
+        token = self.redeem(self.pair(self.agent)["code"])["token"]
+        lease = self.enter(token, self.target(token))
+        first, second = self.start(), self.start()
+        self.approve(first, replace=True)
+        self.approve(second, replace=True)
+        expected = self.snapshot(first)
+        self.assertEqual(self.snapshot(second), expected)
+        self.state(lease)
+        self.race_claims([first, second], expected)
+        self.assertCountEqual([self.device(g)["status"] for g in (first, second)], ["claimed", "revoked"])
+        self.assertEqual(self.target_generation(), expected["generation"] + 1)
+        self.expect_http(401, self.state, lease)
+        self.expect_http(401, self.target, token)
 
     def target_generation(self):
         with self.db.transaction() as con:

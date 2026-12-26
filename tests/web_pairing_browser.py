@@ -45,6 +45,7 @@ def run(base, browser, screenshot_dir=None):
         assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
     dialog.get_by_role("button", name="复制给 Agent").click()
     text = page.evaluate("navigator.clipboard.readText()")
+    assert "获得持续等待授权后再等下一轮" in text
     assert text == dialog.get_by_label("网页配对接入文字").input_value()
     for part in (base + "agent/setup.md", base + "#agents", "manifest.cloudStdio.version=1",
                  "manifest.webPairing.version=1", "SHA-256", "doctor --server SITE --transport cloud-stdio --self-test",
