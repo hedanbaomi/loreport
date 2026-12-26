@@ -165,6 +165,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   let unreadSeeded = false;
   let unreadMentions = 0;
   const lastReadEventByChannel = new Map();
+  const pendingEvents = new Map();
   const lastReadCtrlByChannel = new Map();
 
   async function act(op, data = {}, id = uid("play")) {
@@ -491,10 +492,20 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   };
 
   // ---- Unread helpers ----
-  function getEventsForChannel(snap, ch) {
-    const events = snap?.events || [];
-    if (ch === "ic") return events.filter((ev) => ev.channel === "ic" || ev.channel === "system" || !ev.channel);
-    return events.filter((ev) => ev.channel === ch);
+  // One pass over the current projection for all channel and dock badges.
+  function countPendingEvents(snap) {
+    pendingEvents.clear();
+    for (const ev of snap.events || []) {
+      const ch = !ev.channel || ev.channel === "system" ? "ic" : ev.channel;
+      if (typeof ev.id !== "number" || ev.id <= (lastReadEventByChannel.get(ch) ?? 0)) continue;
+      let pending = pendingEvents.get(ch);
+      if (!pending) {
+        pending = { latest: ev.id, count: 0 };
+        pendingEvents.set(ch, pending);
+      }
+      pending.latest = Math.max(pending.latest, ev.id);
+      if (ev.seat !== snap.me.id) pending.count++;
+    }
   }
 
   function getControlsForTerminal(snap, ch) {
@@ -511,11 +522,11 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       }
       lastReadCtrlByChannel.set(ch, seenSet);
     } else {
-      let maxId = lastReadEventByChannel.get(ch) || 0;
-      for (const ev of getEventsForChannel(snap, ch)) {
-        if (typeof ev.id === "number" && ev.id > maxId) maxId = ev.id;
+      const pending = pendingEvents.get(ch);
+      if (pending) {
+        lastReadEventByChannel.set(ch, pending.latest);
+        pendingEvents.delete(ch);
       }
-      lastReadEventByChannel.set(ch, maxId);
     }
   }
 
@@ -530,8 +541,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       if (!seenSet) return items.filter((c) => c.speaker !== meId).length;
       return items.filter((c) => c.id && !seenSet.has(String(c.id)) && c.speaker !== meId).length;
     }
-    const lastId = lastReadEventByChannel.get(ch) ?? 0;
-    return getEventsForChannel(snap, ch).filter((ev) => typeof ev.id === "number" && ev.id > lastId && ev.seat !== meId).length;
+    return pendingEvents.get(ch)?.count ?? 0;
   }
 
   function readingMessages() {
@@ -765,6 +775,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       } catch {}
     }
     view = snapshot;
+    countPendingEvents(view);
     if (heading.textContent !== view.name) {
       heading.textContent = heading.title = view.name;
       document.title = view.name + " · 幕间";
