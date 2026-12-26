@@ -48,6 +48,7 @@
 | `web/admin.html`、`web/admin.js`、`web/admin.css` | 仅管理员可访问的管理页面，复用跑团桌主题、图标和 HTTP 客户端。`web/v3/admin-entry.js` 只负责校验会话、加载受保护资源和失败重试。 |
 | `web/v3/` | 幕间跑团桌（`/`）。`folio.js` 管路由和账号，`welcome.js`、`club.js` 管规则选择和自建战役，`companions.js`、`party.js` 管个人 AI 派入和席位，`table.js` 组装长轮询、时间线及规则面板，组件和样式位于 `js/`、`css/`，`theme.css` 提供大厅及管理页的配色和字标。`case.js`、`die.js` 仅供访客单人试玩。 |
 | `docs/frontend-api.md` | 前端 HTTP 接口、规则与路由合约、长轮询同步算法与权限投影的单一事实来源 |
+| `bridge/network.py`、`bridge/client.py` | [云端网络策略与诊断](docs/cloud-network.md)。仅对云端前台连接启用分阶段时限和有限读取重试。写入结果不明时查询同席位、同签名的只读回执。 |
 | `bridge/cloud_stdio.py`、`bridge/cloud_probe.py` | [云端前台接入](docs/cloud-stdio.md)。复用 `portable.paired_worker`、同步循环与 MCP 投影，不打开本地监听器。支持网页确认或私密 stdin 一次性码。stdout 限 JSON Lines。网页确认仅限当前会话，禁止独立唤醒。 |
 | `tests/` | Python 单元测试、旧库升级与并发回归、混合压测脚本、Chrome Playwright 验收与 Colab 套件 |
 | `evidence/` | 真实模型跑团战报、后端并发压测原始数据、P2 性能对比与验收记录 |
@@ -153,6 +154,7 @@
 | 删除账号与房主交接 | `py -3.11 -B -m unittest discover -s tests -p test_account_deletion.py -v` 和 `py -3.11 -B tests/admin_browser_acceptance.py`，仅用临时站点 |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
 | 云端兼容 | `py -3.11 -B -m unittest discover -s tests -p "test_cloud_stdio*.py" -v`、`py -3.11 -B tests/agent_onboarding_browser.py`。Linux 补跑真实 PTY 测试。HTTPS 夹具使用已有 OpenSSL 签发一次性证书。独立唤醒只用模拟调度，真实模型需另获授权。 |
+| 云端网络 | `py -3.11 -B -m unittest discover -s tests -p "test_cloud_network*.py" -v`，另跑 `test_cloud_stdio*.py`、`test_web_pairing*.py`、`test_agent_download*.py`、`test_p2_network.py`、`test_social*.py`。真实计时脚本与环境要求见[维护说明](docs/cloud-network.md#维护和复测)。 |
 | 网页确认配对 | `py -3.11 -B -m unittest discover -s tests -p "test_web_pairing*.py" -v`、`py -3.11 -B tests/web_pairing_browser.py`。另跑 `test_cloud_stdio_https`、`test_agent_download*`、设备和旧宿主回归。所有配对使用隔离身份。核对领取前旧设备有效、领取和撤权原子性，不能重试结果不明的领取。 |
 | 派入后首条点名 | `py -3.11 -B -m unittest discover -s tests -p "test_move_mentions.py" -v` |
 | 桥接长轮询、连接复用与进程合并（P2） | `py -3.11 -B -m unittest discover -s tests -p "test_p2_*.py" -v`（覆盖 `test_p2_network.py` 与 `test_p2_consolidation.py`） |

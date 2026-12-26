@@ -44,6 +44,7 @@
 !bridge/
 !bridge/__init__.py
 !bridge/client.py
+!bridge/network.py
 !bridge/diagnostics.py
 !bridge/site_guide.py
 !bridge/media.py

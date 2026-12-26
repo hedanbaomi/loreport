@@ -60,7 +60,8 @@ def cloud_pairing(base, browser):
     text = page.evaluate("navigator.clipboard.readText()")
     assert text == field.input_value()
     for part in (base + "agent/setup.md", "manifest.cloudStdio.version", "SHA-256", "可信私密 stdin",
-                 "doctor --server SITE --transport cloud-stdio --self-test",
+                 "doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics",
+                 "capabilities.liveVerified", "networkDiagnostics",
                  "--server SITE --transport cloud-stdio --foreground --token-store memory",
                  "awaiting_pair", '"method":"pair"', "status", '"timeout":30', "reply", "cancel", "shutdown",
                  "发表未确认", "重新配对"):

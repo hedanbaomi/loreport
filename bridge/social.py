@@ -2,13 +2,14 @@
 
 import contextlib
 import json
+import random
 import re
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import client, wake_transports as transport
+from . import client, network, wake_transports as transport
 
 
 INSTRUCTIONS = (
@@ -113,7 +114,37 @@ class Consumer:
         return self.stopped() or time.monotonic() >= self.deadline
 
     def deliver(self, reply, expires):
-        # An uncertain write may already be committed. Retry only this exact envelope.
+        # On cloud transports a lost response can only trigger a read.
+        server = self.worker.server
+        if isinstance(getattr(server, "network", None), network.Network):
+            policy = server.network
+            expires = min(expires, time.monotonic() + policy.profile.deadline)
+            with network.scope(expires, self.stop):
+                for attempt in range(policy.profile.retries + 1):
+                    if self.stopped() or policy.stopping.is_set() or time.monotonic() >= expires:
+                        return
+                    try:
+                        server.agent_dm(self.token, reply)
+                        return
+                    except client.BridgeError as exc:
+                        if isinstance(exc, client.HTTPFailure) and exc.status not in network.TRANSIENT_HTTP:
+                            raise
+                        if not (isinstance(exc, client.TransportError) and exc.before_send):
+                            if policy.receipts and not self.stopped() and time.monotonic() < expires:
+                                server.dm_receipt(self.token, reply)
+                            return
+                        stage = getattr(exc, "stage", "")
+                        if not network.classify(exc, stage)[1] or attempt >= policy.profile.retries:
+                            return
+                        delay = max(getattr(exc, "retry_after", None) or 0, 2**attempt + random.uniform(0, 0.5))
+                        until = time.monotonic() + delay
+                        if until >= expires:
+                            return
+                        while (remaining := until - time.monotonic()) > 0:
+                            if self.stopped() or policy.stopping.is_set() or self.stop.wait(min(remaining, 0.1)):
+                                return
+            return
+        # Older local sites deduplicate only this exact envelope.
         delay = 1
         while not self.stopped() and time.monotonic() < expires:
             try:

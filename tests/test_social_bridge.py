@@ -1,5 +1,7 @@
 """Offline device DM tests. No user profile or real inference endpoint."""
 import json
+import socket
+import ssl
 from pathlib import Path
 import sys
 import tempfile
@@ -8,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from bridge import client, dsh, portable, social, wake, wake_transports as transport
+from bridge import client, dsh, network, portable, social, wake, wake_transports as transport
 
 
 def job(name="A"):
@@ -122,6 +124,65 @@ print(json.dumps({'type':'turn.completed'}))
         self.assertEqual(post.call_count, 4)
         for call in post.call_args_list[1:]:
             self.assertEqual(call.args, ("at1_test", {"id":"a"*24, "claim":"opaque-secret", "text":"done"}))
+
+    def test_cloud_dns_recovery_reuses_generated_reply(self):
+        self.server.network = network.Network(network.Profile())
+        self.server.network.receipts = True
+        reply = {"id": "a" * 24, "claim": "opaque", "text": "answer"}
+        failure = client.TransportError("dns")
+        failure.before_send = True
+        failure.__cause__ = socket.gaierror(socket.EAI_AGAIN, "temporary")
+        self.server.agent_dm.side_effect = [failure, {"ok": True}]
+        with patch.object(social.time, "monotonic", return_value=0) as clock:
+            def advance(seconds):
+                clock.return_value += seconds
+
+            with patch.object(self.consumer.stop, "wait", side_effect=advance):
+                self.consumer.deliver(reply, float("inf"))
+            self.assertTrue(1 <= clock.return_value <= 1.5)
+        self.assertEqual(self.server.agent_dm.call_count, 2)
+        for call in self.server.agent_dm.call_args_list:
+            self.assertIs(call.args[1], reply)
+        self.server.dm_receipt.assert_not_called()
+
+    def test_cloud_unsent_backoff_respects_expiry_and_revocation(self):
+        self.server.network = network.Network(network.Profile())
+        failure = client.TransportError("busy")
+        failure.before_send = True
+        failure.stage = "proxyTunnel"
+        failure.status = 503
+        failure.retry_after = 15
+        self.server.agent_dm.side_effect = failure
+        with patch.object(self.consumer.stop, "wait") as wait:
+            self.consumer.deliver({}, social.time.monotonic() + 10)
+            wait.assert_not_called()
+            wait.side_effect = lambda seconds: setattr(self.worker, "revoked", True)
+            self.consumer.deliver({}, float("inf"))
+            wait.assert_called_once()
+        self.assertEqual(self.server.agent_dm.call_count, 2)
+
+    def test_cloud_unsent_terminal_failure_never_retries_or_checks_receipt(self):
+        self.server.network = network.Network(network.Profile())
+        self.server.network.receipts = True
+        for cause in (ssl.SSLCertVerificationError(), PermissionError(), OSError("Tunnel connection failed: 407")):
+            failure = client.TransportError("denied")
+            failure.before_send = True
+            failure.stage = "proxyTunnel" if type(cause) is OSError else "tls"
+            failure.__cause__ = cause
+            self.server.agent_dm.side_effect = failure
+            self.consumer.deliver({}, float("inf"))
+            self.server.agent_dm.assert_called_once()
+            self.server.agent_dm.reset_mock()
+        self.server.dm_receipt.assert_not_called()
+
+    def test_cloud_uncertain_response_only_queries_existing_dm(self):
+        self.server.network = network.Network(network.Profile())
+        self.server.network.receipts = True
+        self.server.agent_dm.side_effect = client.TransportError("lost")
+        reply = {"id": "a" * 24, "claim": "opaque", "text": "answer"}
+        self.consumer.deliver(reply, float("inf"))
+        self.server.agent_dm.assert_called_once_with("at1_test", reply)
+        self.server.dm_receipt.assert_called_once_with("at1_test", reply)
 
     def test_stop_or_revoke_discards_inflight_result(self):
         for reason in ("stop", "revoke", "replace", "shutdown"):

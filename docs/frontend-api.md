@@ -353,6 +353,19 @@ Codex 和独立 DSH 的复制文字要求首次配对、新增监听或主动配
 
 公开下载清单 `GET /agent/manifest.json` 保留 `package`、`sha256`、`python` 与 `"cloudStdio":{"version":1}`，另含 `"webPairing":{"version":1}`。网页模式须同时检查这两项版本并核对同源下载包的 SHA-256。旧版站点缺少网页能力时不要发起申请。
 
+<a id="bridge-network"></a>
+### 桥接网络预检和只读回执
+
+新版清单增加 `networkProbe.version=1`、`actionReceipt.version=1`，不改变 `cloudStdio`、`webPairing` 的版本。以下响应均禁止缓存。
+
+| 路由 | 身份与输入 | 返回与边界 |
+| --- | --- | --- |
+| `GET /api/bridge/health?nonce=…` | 匿名。仅接受一个由 32 位小写十六进制字符构成的随机值 | 返回 `{nonce,sha256,cloudStdio,webPairing}`。严格核对回显及本次清单。无会话、配对、数据库或席位变更。不能单独证明配对或在线 |
+| `POST /api/bridge/receipt` | 现行房间租约。请求体与原 `/api/bridge/action` 相同，含相同的 `id`、`op`、`data` 和原有 `job`、`accessRevision` | 仅读取本房间、本席位的原签名回执。返回 `{found:false}` 或 `{found:true,result}`。保留可见性过滤，权限变化时拒绝或仅返回已受理。缺失时不执行命令 |
+| `POST /api/bridge/agent-dm-receipt` | 有效设备凭证和原私聊回执信封。沿用原任务、领取标识、关系与内容摘要校验 | 已确认返回 `{ok:true}`。未确认或已取消时 `ok=false`，状态为 `unconfirmed` 或 `cancelled`。只读，不领取、不追加消息、不延长租约 |
+
+网络失败后不能把 `found:false` 当作重新提交的授权。等待设备状态和同一任务的最终结果。详见[诊断说明](cloud-network.md)。
+
 <a id="web-pairing"></a>
 ### 网页确认配对
 

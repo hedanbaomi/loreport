@@ -1109,6 +1109,22 @@ def main(argv=None):
         parser.add_argument("--server", required=True, metavar="ORIGIN")
         parser.add_argument("--transport", choices=("local", "cloud-stdio"), default="local",
                             help="cloud-stdio runs in the foreground using UTF-8 JSON Lines without a local listener")
+        net = parser.add_argument_group("Cloud networking (cloud-stdio only)")
+        net.add_argument("--network-profile", choices=("cloud", "standard"),
+                         help="cloud (default) or standard; never changes the host, model or credential store")
+        net.add_argument("--connect-timeout", type=float, metavar="SECONDS",
+                         help="DNS + TCP, proxy CONNECT and TLS phase limits (cloud: 30 each)")
+        net.add_argument("--request-timeout", type=float, metavar="SECONDS",
+                         help="wall time per ordinary request or probe attempt (cloud: 60)")
+        net.add_argument("--download-timeout", type=float, metavar="SECONDS",
+                         help="per attachment or map attempt (cloud: 120)")
+        net.add_argument("--network-retries", type=int, choices=(0, 1, 2),
+                         help="extra attempts for safe reads only (cloud: 2)")
+        net.add_argument("--network-deadline", type=float, metavar="SECONDS",
+                         help="overall limit for preflight or one operation including retries (cloud: 210)")
+        if doctor:
+            net.add_argument("--network-diagnostics", action="store_true",
+                             help="include redacted per-attempt HTTPS timings and effective limits in doctor JSON")
         parser.add_argument("--pair-mode", choices=("code", "web"), default="code",
                             help="web requests owner approval in the lobby, without sending a secret through stdin")
         parser.add_argument("--agent-id", metavar="AGENT_ID", help="public lobby AI ID for --pair-mode web")
@@ -1151,6 +1167,11 @@ def main(argv=None):
             from . import cloud_stdio
             signal.signal(signal.SIGTERM, stop_bridge)
             return cloud_stdio.run(args, doctor, get_wake_config)
+        if any(getattr(args, name, None) is not None for name in (
+            "network_profile", "connect_timeout", "request_timeout", "download_timeout", "network_retries",
+            "network_deadline",
+        )) or getattr(args, "network_diagnostics", False):
+            raise client.BridgeError("Cloud networking options require --transport cloud-stdio.")
         if args.pair_mode == "web" or args.agent_id is not None:
             raise client.BridgeError("Web pairing requires --transport cloud-stdio.")
         if doctor and args.self_test:

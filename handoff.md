@@ -2,7 +2,19 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-26（云端 AI 网页确认配对）
+## 当前交接点 · 2026-12-26（云端 Agent 网络时限与诊断）
+
+- 以 `ddbfb94` 为基线在独立工作树 `codex/cloud-network` 开发。旧包 `24bb413b…8916c27` 的清单预检有两次 8 秒尝试及 1 秒间隔。Windows Python 3.12.13 在受控代理下分别延迟 CONNECT 和首字节，复现 17.469 与 17.500 秒退出。无法从旧报错定位用户实际链路卡点。参见[网络诊断和重现步骤](docs/cloud-network.md)。
+- `bridge/network.py`、`client.py`、`cloud_probe.py`、`cloud_stdio.py`、`agent_setup.py` 及 `web_approval.py` 实现云端独立预算、匿名阶段测量、可取消网络调用、代理和 TLS 拒绝处理。前台默认不监听本机端口，保持内存凭据。`server.py` 提供动态健康响应及同授权的只读回执，`social.py` 复用原私聊校验。安装器、接入提示、打包清单和维护文档同步更新。无数据库结构变更。
+- 独立复核后已处理多地址权限拒绝、发送超时、重置请求跨代重发、等待状态并发更新、请求缓存容量、授权启动时退出、心跳限流、安装器硬截止和 NO_PROXY 一致性。DNS 等阶段确定未发出的动作在恢复后重新核对。提交结果未知只查回执，失效任务不会阻塞后续回合。网页配对、原有配对码和本机接入继续独立。
+- Windows Python 3.11 用 `py -3.11 -B -m unittest discover -s tests -v` 按模块分四组跑隔离快照，`BYOH_PREVIOUS_SOURCE` 指向 `ddbfb94` 的归档。逐项比对发现清单，118 个模块 1,479 项，1,467 通过、12 跳过、0 失败。WSL Linux Python 3.14.4 用 `python3 -B -m unittest -v` 跑网络、终端、网页配对、打包和平台回归 147 项，全部通过，补齐其中 9 项。剩余 3 项需真实 QQ 环境，未运行。
+- 全量之后修正 HTTP 错误阶段标签并增加断言，空闲验收脚本改用高分辨率计时。最终 Windows 以 `PYTHONPATH=tests` 运行 `py -3.11 -B -m unittest -v test_cloud_stdio_https test_cloud_network test_cloud_network_api test_cloud_network_control test_cloud_stdio_recovery test_agent_download test_agent_download_retry test_web_pairing_transport test_p2_network`，87 项通过。Linux 用同一交付 ZIP 在临时站点运行 `test_web_pairing_live`、`test_cloud_stdio_recovery`、`test_cloud_stdio_https`，19 项通过。分组有重叠，不累加。
+- `python -B tests/cloud_network_latency.py BUNDLE` 四组通过，18 秒 CONNECT、25/40/55 秒首字节均无重试。`py -3.11 -B tests/cloud_network_idle.py` 实测 30.014 秒空等待，第二轮状态查询、取消、复查合计 7.6 ms。另跑 `py -3.11 -B tests/web_pairing_browser.py`、`agent_onboarding_browser.py`、`lobby_agents_browser.py`、`hosts_browser.py` 四组 Chrome 通过。`node --test integrations/deepseek_qq/host.test.mjs tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 34 项通过。核对 240 个运行文件、三种 Colab 清单 74/75/76 项及主包 33 项成员。没有构建正式镜像。
+- PR #49 的独立审查发现并修复了代理 CONNECT 忽略 Retry-After、预检遇到 EOF 或 shutdown 无法及时退出、已结束任务查询回执失败会阻塞新任务、私聊在确认未发送时丢弃原回复。复核增加预检队列溢出保护，超过 4 条普通请求就停止，未开始配对。已核对 401 重新获取租约和结果不明时只查回执。
+- 审查修正后 Windows 在原定向命令中追加 test_social、test_social_bridge、test_cloud_stdio、test_cloud_stdio_live、test_web_pairing_live、test_agent_report，共 157 项通过。另用 Python 3.12.13 运行下载包的 8 项 HTTPS 夹具，全部通过。补充队列边界后重跑 test_cloud_network_control、test_cloud_stdio、test_cloud_stdio_https、test_web_pairing_transport 共 44 项通过。WSL 同组隔离回归扩至 155 项，全部通过。Ruff 与 git diff --check 通过。
+- 合并前公网基线为 ddbfb94，旧站匿名兼容检查报告 liveVerified=false。发布须以合并提交生成镜像，再按实际运行镜像生成的包字节重算清单、SHA-256 和分发标记，不能直接套用 Windows 摘要。待在实际 ChatGPT 云端核对代理延迟、工具进程寿命、liveVerified=true 和配对后回帖。未使用真实玩家凭据或模型。
+
+## 上次交接 · 2026-12-26（云端 AI 网页确认配对）
 
 - 基于 `21cc249` 在独立工作树 `codex/web-pairing` 增量开发。原本的云端入口需要私密 stdin 注入一次性码，不能满足会记录输入的宿主。新增「我的 AI → 网页确认配对（云端推荐）」。用户复制无凭证说明，在原站点输入 Agent 显示的短码并确认。原有一次性码和本机宿主保持可用。
 - `web_pairing.py`、`server.py`、`room_runtime.py` 与 `agent_accounts.py` 复用登录、持有人校验、单写事务与设备轮换。申请只在服务进程内保留摘要，默认十分钟有效。已有设备必须明确同意替换，领取成功才失效。未改变 SQLite 结构。独立复核后补上过期状态保护及真实管道写入确认，避免输出已断开时继续领取。

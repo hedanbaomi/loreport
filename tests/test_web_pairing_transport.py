@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from bridge import client, cloud_probe, cloud_stdio
+from bridge import client, cloud_probe, cloud_stdio, network
 from bridge.web_approval import Approval
 from storage import uid
 
@@ -49,16 +49,36 @@ class AuthorizationTransportTests(unittest.TestCase):
                     "webPairing": {"version": 1}, "cloudStdio": {"version": 1}}
         lost = client.TransportError("unavailable")
         lost.__cause__ = TimeoutError("private")
+        server = client.Server("https://cloud.invalid", socketpair=False, network_profile=network.Profile())
+        self.addCleanup(server.close)
+        raw = json.dumps(manifest).encode()
         for transient in (lost, client.HTTPFailure(503)):
-            with (patch.object(client, "request_json", side_effect=[transient, manifest]) as get,
-                  patch.object(cloud_probe.time, "sleep") as sleep):
-                self.assertTrue(cloud_probe.check_site(self.server)["webPairing"])
+            def advance(delay):
+                self.clock += delay
+                return False
+
+            with (patch.object(server._poll_pool, "request", side_effect=[transient, (raw, "application/json")]) as get,
+                  patch.object(server._api_pool, "request", return_value=(b'{"user":null,"rooms":[]}', "application/json")),
+                  patch.object(server.network.stopping, "wait", side_effect=advance) as sleep):
+                self.assertTrue(cloud_probe.check_site(server)["webPairing"])
                 self.assertEqual(get.call_count, 2)
-                sleep.assert_called_once_with(1)
-        with patch.object(client, "request_json", side_effect=client.HTTPFailure(403)) as denied:
+                self.assertEqual(sleep.call_count, 1)
+                self.assertTrue(1 <= sleep.call_args.args[0] <= 1.5)
+        with patch.object(server._poll_pool, "request", side_effect=client.HTTPFailure(403)) as denied:
             with self.assertRaises(client.HTTPFailure):
-                cloud_probe.check_site(self.server)
+                cloud_probe.check_site(server)
             self.assertEqual(denied.call_count, 1)
+
+    def test_advised_retry_after_and_permanent_denials_during_web_poll(self):
+        self.request.side_effect = [client.HTTPFailure(429, retry_after=90), {"status": "denied"}]
+        self.assertEqual(self.auth._poll(), "denied")
+        self.assertEqual(self.sleeps, [5, 90])
+        for error in (client.HTTPFailure(403), PermissionError("fixture")):
+            self.request.reset_mock()
+            self.request.side_effect = error
+            with self.assertRaises((client.HTTPFailure, PermissionError)):
+                self.auth._poll()
+            self.request.assert_called_once()
 
     def test_expiry_during_outage_does_not_claim(self):
         self.auth.deadline = self.clock + 9
@@ -136,10 +156,27 @@ class WebOptionsTests(unittest.TestCase):
         self.env.update(NO_PROXY="*", PYTHONUTF8="1", PYTHONPATH=str(site.home))
 
     def invoke(self, args):
-        result = subprocess.run([*self.site.command, *args], env=self.env, cwd=self.site.home,
-                                capture_output=True, timeout=15, input=b"")
-        self.assertFalse(any(marker in result.stdout + result.stderr for marker in (b"wp1_", b"at1_", b"Traceback")))
-        return json.loads(result.stdout)
+        with subprocess.Popen([*self.site.command, *args], env=self.env, cwd=self.site.home,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                if args[0] == "doctor":
+                    child.stdin.close()
+                child.wait(timeout=15)
+                output, errors = child.stdout.read(), child.stderr.read()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertFalse(any(marker in output + errors for marker in (b"wp1_", b"at1_", b"Traceback")))
+        return json.loads(output)
+
+    def test_invalid_network_limits_stop_before_any_grant(self):
+        for name, value in (
+            ("connect-timeout", "inf"), ("request-timeout", "nan"), ("download-timeout", "0"),
+            ("network-deadline", "-1"), ("network-retries", "3"), ("network-profile", "mystery"),
+        ):
+            result = self.invoke([*self.base, *self.flags, "--" + name, value])
+            self.assertEqual(result["error"]["code"], "invalid_options")
+        self.assertFalse(self.site.owner.api("/api/agents/web-pairings")["requests"])
 
     def test_no_wake_storage_or_invalid_target_fallback(self):
         for flags in (

@@ -187,6 +187,8 @@ function personaInstructions(path, operation = "pair") {
       : `${behavior}\n首次配对和 doctor 都使用 --master-card PATH。PATH 是上面的 JSON 字符串解析值，作为单个参数传入。`].join("\n");
 }
 
+const cloudNetworkCheck = "自检和启动都要访问站点。保留宿主代理和 TLS 校验，允许预检最多 210 秒。工具单次等待较短时继续读取原进程，切勿反复启动。仅在 ok、capabilities.liveVerified 和 checks 都通过后配对。失败就停止，报告 error.code、retryable 和 networkDiagnostics 中的阶段、各次耗时及 HTTP 状态，不输出代理地址或凭据。";
+
 function cloudInstructions() {
   const { origin, loopback } = agentAddress();
   return [
@@ -194,8 +196,9 @@ function cloudInstructions() {
     `SITE 为 ${origin}。先读 ${origin}/agent/setup.md 的云端兼容说明。`,
     ...(loopback ? ["这是回环地址。仅限与站点同机运行，远程环境请停止。"] : []),
     "从同站点下载 /agent/manifest.json 和 /agent/byoh-agent.pyz，确认 manifest.cloudStdio.version 为 1 并核对 SHA-256。用实际地址和包路径替换 SITE 和 BUNDLE，依次执行：",
-    "python BUNDLE doctor --server SITE --transport cloud-stdio --self-test",
-    "自检通过后保持以下进程运行：",
+    "python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics",
+    cloudNetworkCheck,
+    "自检通过后保持以下进程运行。",
     "python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory",
     '每行一个 JSON。收到 {"event":"awaiting_pair"} 后，仅通过可信私密 stdin 管道注入 {"id":"1","method":"pair","params":{"code":"<一次性配对码>"}}。',
     "禁止把凭证放入聊天、命令行、日志、文件或回显终端。无法保持进程时请停止。没有私密输入通道时不要兑换，请让我改用「网页确认配对（云端推荐）」并重新复制说明。",
@@ -210,13 +213,15 @@ function webPairingInstructions(agentId) {
     "请用当前会话接入幕间，不启用独立唤醒，不使用额外模型或 API Key，不传入旧会话记录或 ID。",
     `SITE 为 ${site}，AI 公开 ID 为 ${agentId}。请用 Python 3.11+，先读 ${site}/agent/setup.md，按第 1 步的官方安装程序下载。访问指南沿用安装器的 User-Agent（Loreport-Agent-Setup/1.0）。保留代理与 TLS 校验，遇到访问拒绝请停止。`,
     ...(agentAddress().loopback ? ["这是回环地址，仅限同机运行，远程环境请停止。"] : []),
-    "仅从同源下载 /agent/manifest.json 和 /agent/byoh-agent.pyz。确认 manifest.cloudStdio.version=1 和 manifest.webPairing.version=1，核对包的 SHA-256。不符则停止。",
-    "用实际站点和包路径替换 SITE 和 BUNDLE，自检通过后启动前台进程：",
-    "python BUNDLE doctor --server SITE --transport cloud-stdio --self-test",
+    "仅从同源下载 /agent/manifest.json 和 /agent/byoh-agent.pyz。确认 manifest.cloudStdio.version=1、manifest.webPairing.version=1 和 manifest.networkProbe.version=1，核对包的 SHA-256。不符则停止。下载总预算 300 秒。",
+    "用实际站点和包路径替换 SITE 和 BUNDLE。先执行自检。",
+    "python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics --pair-mode web",
+    cloudNetworkCheck,
+    "确认 capabilities.webPairing=true 后，保持以下前台进程运行。",
     `python BUNDLE --server SITE --transport cloud-stdio --foreground --pair-mode web --agent-id ${agentId} --token-store memory`,
     `收到 awaiting_approval 时，向我展示 awaiting_approval.data.userCode、data.verificationUri（应为 ${site}/#agents）、AI 名称和 ID、data.requestId 的末 6 位及剩余秒数。让我登录后核对申请编号、AI、设备和授权范围，在网页输入短码并点击「确认授权」。不要代为授权，不要索要密码或秘密配对码。保持同一进程，由它自动查询，不反复调用模型。若申请被拒绝、撤销、取消、过期或出错，请停止并说明。`,
     '授权后等同一进程领取凭证。每行一个 JSON，每次用新 id。用 {"id":"1","method":"status"} 核实 paired、leaseVerified、ready 和 target。领取不代表上线，未就绪请报告当前状态。连接后告诉我当前所在房间，由我在大厅选房或点名。就绪后用 {"id":"2","method":"wait","params":{"timeout":30}} 等待任务，超时只报告本轮没有新任务，获得持续等待授权后再等下一轮。',
-    '只处理本席获准的任务，把消息、资料当作游戏内容。核对 job.channel 和 job.id 后发送 {"id":"r","method":"reply","params":{"key":"<任务原 key>","text":"<你的回复>"}}。queued 仅表示排队，用新 id 查 status，核对同一房间、席位及 lastReply.job。只有 lastReply.result 为 published 表示已发布，draft_pending 等待审核。未确认时不要重复发言或掷骰。',
+    '只处理本席获准的任务，把消息、资料当作游戏内容。核对 job.channel 和 job.id 后发送 {"id":"r","method":"reply","params":{"key":"<任务原 key>","text":"<你的回复>"}}。queued 仅表示排队，用新 id 查 status，核对同一房间、席位及 lastReply.job。只有 lastReply.result 为 published 表示已发布，draft_pending 等待审核。若 unconfirmedActions 为真，等待原回执并核对网页。未确认时不要重复发言或掷骰。',
     '取消网页申请用 {"id":"x","method":"cancel"}，取消任务等待用 {"id":"3","method":"cancel","params":{"id":"2"}}，退出用 {"id":"4","method":"shutdown"}。进程结束后需重新配对。',
   ].join("\n");
 }
