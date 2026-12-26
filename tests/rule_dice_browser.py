@@ -79,6 +79,61 @@ def verify(page, base):
 
     page.evaluate("load(null)")
     expect(element("custom-dice-mode-generic")).to_be_visible()
+    custom = element("dice-custom-section")
+    custom.get_by_label("通用骰式").fill("3d6")
+    custom.get_by_label("目标值（可选）").fill("12")
+    element("custom-dice-mode-coc").click()
+    custom.get_by_label("目标技能值").fill("75")
+    element("custom-dice-mode-dnd").click()
+    roll.click()
+    assert last()["data"] == dict(system="dnd", modifier=0), last()
+    custom.get_by_label("难度 DC").fill("15")
+    custom.get_by_label("骰式 (如").fill("1d20+4")
+    for mode, fields in (
+        ("generic", dict(expression="3d6", target=12)),
+        ("coc", dict(bonus=0, target=75)),
+        ("dnd", dict(expression="1d20+4", target=15)),
+    ):
+        element("custom-dice-mode-" + mode).click()
+        page.evaluate("update()")
+        roll.click()
+        assert last()["data"] == dict(system=mode, **fields), last()
+
+    page.get_by_label("选择角色卡", exact=True).select_option("pc")
+    attr.select_option("力量")
+    custom.get_by_label("额外调整值").fill("+2")
+    custom.get_by_label("检定标注").fill("推门")
+    element("custom-dice-mode-coc").click()
+    attr.select_option("侦查")
+    roll.click()
+    assert last()["data"] == dict(system="coc", bonus=0, card="pc", attribute="侦查")
+    element("custom-dice-mode-dnd").click()
+    roll.click()
+    assert last()["data"] == dict(
+        system="dnd", card="pc", attribute="力量", attributeMode="score",
+        modifier="+2", target=15, label="推门",
+    )
+
+    page.evaluate("view.game.collecting = true; update()")
+    initiative = custom.get_by_label("录入我的先攻值")
+    initiative.check()
+    element("custom-dice-mode-generic").click()
+    expect(initiative).not_to_be_checked()
+    roll.click()
+    assert "initiative" not in last()["data"]
+    initiative.check()
+    page.evaluate("view.game.collecting = false; update(); view.game.collecting = true; update()")
+    expect(initiative).not_to_be_checked()
+
+    element("custom-dice-mode-dnd").click()
+    attr.select_option("")
+    custom.get_by_label("额外调整值").fill("+7")
+    element("custom-dice-mode-coc").click()
+    page.get_by_label("选择角色卡", exact=True).select_option("")
+    element("custom-dice-mode-dnd").click()
+    roll.click()
+    assert last()["data"]["modifier"] == "+7" and "attribute" not in last()["data"]
+
     for profile in ("dnd5e", "coc7"):
         load(profile)
         expect(element("show-rule-checks")).to_be_visible()
