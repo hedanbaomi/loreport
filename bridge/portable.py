@@ -1878,7 +1878,11 @@ def pairing_snapshot(server, code):
                 "The Agent pairing code is unavailable. Generate a new code in the lobby."
             ) from None
         raise
-    if not all(
+    return validate_pair_snapshot(snapshot)
+
+
+def validate_pair_snapshot(snapshot):
+    if not isinstance(snapshot, dict) or not all(
         isinstance(snapshot.get(key), str) and snapshot[key] for key in IDENTITY
     ):
         raise client.BridgeError("The server returned an invalid Agent pairing.")
@@ -1908,6 +1912,10 @@ def redeem(server, code, snapshot):
                 "The Agent pairing code is unavailable. Generate a new code in the lobby."
             ) from None
         raise
+    return validate_pair_result(answer, snapshot)
+
+
+def validate_pair_result(answer, snapshot):
     token = answer.get("token")
     if (
         not isinstance(token, str)
@@ -1932,7 +1940,7 @@ def run(server, code, restore, persona_dir, ready, mcp_command, *,
 @contextlib.contextmanager
 def paired_worker(server, code, restore, persona_dir, *, local_ipc=True,
                   recovery="memory", host="other", wake_config=None, master_card=None,
-                  reset_memory=False):
+                  reset_memory=False, approval=None):
     """Lock, preflight and redeem exactly once for both device transports."""
     if not local_ipc and recovery != "memory":
         raise client.BridgeError("Foreground stdio requires in-memory credentials.")
@@ -1944,7 +1952,12 @@ def paired_worker(server, code, restore, persona_dir, *, local_ipc=True,
             raise client.BridgeError(
                 "--memory must point to a restored seat with a valid manifest."
             )
-    snapshot = pairing_snapshot(server, code)
+    if approval is not None:
+        if local_ipc or code is not None or wake_config is not None:
+            raise client.BridgeError("Web approval requires a direct foreground device.")
+        snapshot = validate_pair_snapshot(approval.snapshot)
+    else:
+        snapshot = pairing_snapshot(server, code)
     identity = {key: snapshot[key] for key in IDENTITY}
     home = Path.home()
     root = device.root_for_agent(server, identity["agentId"])
@@ -2021,7 +2034,11 @@ def paired_worker(server, code, restore, persona_dir, *, local_ipc=True,
                 persona.register(exchange, server, identity, blocked_roots=blocked)
                 if master_card is not None:
                     persona.preflight(master_card, exchange, blocked_roots=blocked)
-                worker.token = redeem(server, code, snapshot)
+                if approval is not None:
+                    worker.token = validate_pair_result(approval.claim(snapshot), snapshot)
+                    del approval
+                else:
+                    worker.token = redeem(server, code, snapshot)
                 if recovery == "secure":
                     device.remember(worker)
                 elif local_ipc and (root / device.PROFILE).exists():

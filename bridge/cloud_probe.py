@@ -2,12 +2,14 @@
 
 import contextlib
 import errno
+from http.client import IncompleteRead, RemoteDisconnected
 import os
 from pathlib import Path
 import re
 import socket
 import sys
 import tempfile
+import time
 
 from . import client
 
@@ -94,13 +96,27 @@ def check_workspace():
 def check_site(server):
     # Exercise the same TLS, environment proxy and socket-free interrupt path
     # used by the bridge's long poll. No identity is sent to the public route.
-    manifest = client.request_json(
-        server.base + "/agent/manifest.json", pool=server._poll_pool,
-        timeout=8, limit=64 * 1024, retry_stale=True,
-    )
+    for attempt in range(2):
+        try:
+            manifest = client.request_json(
+                server.base + "/agent/manifest.json", pool=server._poll_pool,
+                timeout=8, limit=64 * 1024, retry_stale=True,
+            )
+            break
+        except client.HTTPFailure as exc:
+            if attempt or exc.status not in (408, 502, 503, 504):
+                raise
+        except client.TransportError as exc:
+            if attempt or not isinstance(exc.__cause__, (TimeoutError, ConnectionResetError, IncompleteRead, RemoteDisconnected)):
+                raise
+        time.sleep(1)
     if (manifest.get("package") != "/agent/byoh-agent.pyz"
             or not isinstance(manifest.get("sha256"), str)
             or not re.fullmatch("[0-9a-f]{64}", manifest["sha256"])):
         raise client.BridgeError("Invalid public Agent manifest.")
-    cloud = manifest.get("cloudStdio")
-    return isinstance(cloud, dict) and type(cloud.get("version")) is int and cloud["version"] == 1
+
+    def supports(name):
+        info = manifest.get(name)
+        return isinstance(info, dict) and type(info.get("version")) is int and info["version"] == 1
+
+    return {"serverStatus": supports("cloudStdio"), "webPairing": supports("webPairing")}

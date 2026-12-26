@@ -124,7 +124,7 @@ class AppRuntime:
         self._attempts = {}
         self._prune_at = 0
 
-    def throttle(self, key):
+    def throttle(self, key, *, limit=45):
         now = self.monotonic()
         with self._lock:
             deadline = now - 60
@@ -138,6 +138,6 @@ class AppRuntime:
             times = self._attempts.setdefault(key, deque())
             while times and times[0] < deadline:
                 times.popleft()
-            if len(times) >= 45:
+            if len(times) >= limit:
                 raise ValueError("尝试过于频繁，请稍后再试")
             times.append(now)

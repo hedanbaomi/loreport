@@ -30,6 +30,7 @@ class AgentDownloadTest(unittest.TestCase):
                     guide = guest.api("/agent/setup.md").decode()
                     manifest = guest.api("/agent/manifest.json")
                     self.assertEqual(manifest["cloudStdio"], {"version": 1})
+                    self.assertEqual(manifest["webPairing"], {"version": 1})
                     self.assertIn(manifest["package"], guide)
                     script = re.search(
                         r"```python\n(.+?)\n```", guide.replace("\r\n", "\n"), re.S
@@ -83,6 +84,7 @@ class AgentDownloadTest(unittest.TestCase):
                         "bridge/agent_setup.py",
                         "bridge/cloud_stdio.py",
                         "bridge/cloud_probe.py",
+                        "bridge/web_approval.py",
                         "bridge/portable.py",
                         "bridge/social.py",
                         "bridge/rule_guide.py",

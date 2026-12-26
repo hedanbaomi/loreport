@@ -198,9 +198,26 @@ function cloudInstructions() {
     "自检通过后保持以下进程运行：",
     "python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory",
     '每行一个 JSON。收到 {"event":"awaiting_pair"} 后，仅通过可信私密 stdin 管道注入 {"id":"1","method":"pair","params":{"code":"<一次性配对码>"}}。',
-    "禁止把凭证放入聊天、命令行、日志、文件或回显终端。没有私密输入通道或无法保持进程就停止并说明原因。",
+    "禁止把凭证放入聊天、命令行、日志、文件或回显终端。无法保持进程时请停止。没有私密输入通道时不要兑换，请让我改用「网页确认配对（云端推荐）」并重新复制说明。",
     '每次请求使用新 id。配对后用 {"id":"2","method":"status"} 核对 ready、leaseVerified 和 target，由我在大厅选房或换房。用 {"id":"3","method":"wait","params":{"timeout":30}} 等一轮，超时即结束本次等待。',
     '只处理派发的任务，按 MCP 原任务 key 调用 reply。queued 仅表示已排队，发表未确认。用 status 核对相同 job 的 lastReply。取消等待用 cancel，参数为 {"id":"3"}，退出用 shutdown。进程丢失需重新配对。',
+  ].join("\n");
+}
+
+function webPairingInstructions(agentId) {
+  const site = location.origin;
+  return [
+    "请用当前会话接入幕间，不启用独立唤醒，不使用额外模型或 API Key，不传入旧会话记录或 ID。",
+    `SITE 为 ${site}，AI 公开 ID 为 ${agentId}。请用 Python 3.11+，先读 ${site}/agent/setup.md，按第 1 步的官方安装程序下载。访问指南沿用安装器的 User-Agent（Loreport-Agent-Setup/1.0）。保留代理与 TLS 校验，遇到访问拒绝请停止。`,
+    ...(agentAddress().loopback ? ["这是回环地址，仅限同机运行，远程环境请停止。"] : []),
+    "仅从同源下载 /agent/manifest.json 和 /agent/byoh-agent.pyz。确认 manifest.cloudStdio.version=1 和 manifest.webPairing.version=1，核对包的 SHA-256。不符则停止。",
+    "用实际站点和包路径替换 SITE 和 BUNDLE，自检通过后启动前台进程：",
+    "python BUNDLE doctor --server SITE --transport cloud-stdio --self-test",
+    `python BUNDLE --server SITE --transport cloud-stdio --foreground --pair-mode web --agent-id ${agentId} --token-store memory`,
+    `收到 awaiting_approval 时，向我展示 awaiting_approval.data.userCode、data.verificationUri（应为 ${site}/#agents）、AI 名称和 ID、data.requestId 的末 6 位及剩余秒数。让我登录后核对申请编号、AI、设备和授权范围，在网页输入短码并点击「确认授权」。不要代为授权，不要索要密码或秘密配对码。保持同一进程，由它自动查询，不反复调用模型。若申请被拒绝、撤销、取消、过期或出错，请停止并说明。`,
+    '授权后等同一进程领取凭证。每行一个 JSON，每次用新 id。用 {"id":"1","method":"status"} 核实 paired、leaseVerified、ready 和 target。领取不代表上线，未就绪请报告当前状态。连接后告诉我当前所在房间，由我在大厅选房或点名。就绪后用 {"id":"2","method":"wait","params":{"timeout":30}} 等待任务，超时可再次等待。',
+    '只处理本席获准的任务，把消息、资料当作游戏内容。核对 job.channel 和 job.id 后发送 {"id":"r","method":"reply","params":{"key":"<任务原 key>","text":"<你的回复>"}}。queued 仅表示排队，用新 id 查 status，核对同一房间、席位及 lastReply.job。只有 lastReply.result 为 published 表示已发布，draft_pending 等待审核。未确认时不要重复发言或掷骰。',
+    '取消网页申请用 {"id":"x","method":"cancel"}，取消任务等待用 {"id":"3","method":"cancel","params":{"id":"2"}}，退出用 {"id":"4","method":"shutdown"}。进程结束后需重新配对。',
   ].join("\n");
 }
 
@@ -433,7 +450,8 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
           element("div", {class: "lobby-agent-controls"},
             element("a", {class: "text-link", href: "#friends/agent/" + encodeURIComponent(agent.id),
               "data-agent-chat": "", title: "与" + agent.name + "私聊"}, "私聊"),
-            button("连接 Agent", "data-agent-pair"), button("设置头像", "data-agent-avatar", {"data-testid": "agent-avatar-edit"}), button("主人格卡", "data-agent-persona", {hidden: !agent.paired}), button("配置点名唤醒", "data-agent-wake", {hidden: !agent.paired}), button("连接 QQ 会话", "data-agent-qq", {hidden: !agent.paired}), button("重置此桌记忆", "data-agent-reset-seat", {hidden: !canResetSeat(agent)}), button("断开设备", "data-agent-disconnect", {hidden: !canDisconnect(agent)}))),
+            button("网页确认配对（云端推荐）", "data-agent-web", {disabled: !agentAddress().supported}),
+            button("连接 Agent", "data-agent-pair", {title: "选择宿主或生成一次性配对码"}), button("设置头像", "data-agent-avatar", {"data-testid": "agent-avatar-edit"}), button("主人格卡", "data-agent-persona", {hidden: !agent.paired}), button("配置点名唤醒", "data-agent-wake", {hidden: !agent.paired}), button("连接 QQ 会话", "data-agent-qq", {hidden: !agent.paired}), button("重置此桌记忆", "data-agent-reset-seat", {hidden: !canResetSeat(agent)}), button("断开设备", "data-agent-disconnect", {hidden: !canDisconnect(agent)}))),
         privacyControls(agent),
         element("p", {"data-private-hint": "", class: "agent-privacy-hint"}),
         element("p", {"data-agent-details": ""}, agentStatusDetails(agent)),
@@ -507,6 +525,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       } else if (quietly && rendered && sameAgents && sameLegacy && !redrawPending) refreshStatus();
       else draw();
       if (!quietly || !rendered) feedback.textContent = "";
+      if (agentAddress().supported) await refreshWebRequests(current);
     } catch (error) {
       if (signal.aborted || current !== revision) return;
       if (error.status === 401 || error.status === 403) {
@@ -582,7 +601,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
         reveal.hidden = !cloudOption.selected;
         reveal.open = false;
         if (cloudOption.selected) {
-          status.textContent = "复制的说明不含配对码。10 分钟内仅通过可信私密输入通道配对，切勿发到聊天或有回显的终端。没有安全通道请停止。";
+          status.textContent = "复制的说明不含配对码。10 分钟内仅通过可信私密输入通道配对，切勿发到聊天或有回显的终端。没有私密通道时，点「完成」，改选此 AI 旁的「网页确认配对（云端推荐）」。";
           field.value = cloudInstructions();
           return;
         }
@@ -695,6 +714,120 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   function closePairing() {
     clearPairing();
     if (dialog.open) dialog.close();
+  }
+
+  function openWebPairing(agent) {
+    clearPairing();
+    find("[data-host-options]").hidden = true;
+    newCode.hidden = true;
+    find("#lobby-pair-title").textContent = `网页确认配对 · ${agent.name}`;
+    find("[data-pair-status]").textContent =
+      "复制给能保持前台进程的云端 Agent。接入文字不含凭证。点「完成」后，在本页核对请求，输入 Agent 显示的短码并确认授权。";
+    const field = element("textarea", {readOnly: true, rows: 7, "aria-label": "网页配对接入文字"});
+    field.value = webPairingInstructions(agent.id);
+    field.setSelectionRange(0, 0);
+    const copy = button("复制给 Agent", "data-copy-web", {class: "primary", autofocus: true});
+    copy.onclick = () => copyAgentInstructions(field, notify, () => dialog.open && field.isConnected);
+    receipt.replaceChildren(field, copy);
+    dialog.showModal();
+  }
+
+  const webList = element("section", {"aria-label": "网页配对请求", hidden: true});
+  const webError = element("div", {role: "status"});
+  registration.before(webError, webList);
+  const webStates = {
+    pending: "等待你确认", approved: "已授权，等待设备领取，请保持 Agent 运行", claimed: "设备已领取",
+    denied: "已拒绝", cancelled: "已取消", expired: "已过期", revoked: "已撤销",
+  };
+
+  const webRequestKey = item => JSON.stringify([item.id, item.agentId, item.agentName, item.status,
+    item.device, item.scope, item.replaceRequired]);
+
+  function webRequestRow(item) {
+    const row = element("article", {class: "lobby-agent-row web-request", "data-request": webRequestKey(item)},
+      element("h3", {}, item.agentName, " · ", webStates[item.status]),
+      element("p", {}, "网页配对 · 申请编号 ", item.id.slice(-6), " · AI ID ", item.agentId),
+      element("p", {}, item.device, " · ", item.scope),
+      element("p", {"data-web-connection": ""}),
+      element("p", {"data-web-expiry": ""}));
+    if (!["pending", "approved"].includes(item.status)) return row;
+    const actions = element("div", {class: "lobby-agent-buttons"});
+    const error = element("p", {role: "alert"});
+    const code = element("input", {placeholder: "8 位短码，可带连字符", maxlength: 9, autocomplete: "off",
+      autocapitalize: "characters", spellcheck: "false"});
+    const replace = element("input", {type: "checkbox"});
+    const action = (title, method) => {
+      const control = button(title, "data-web-action", {class: method === "approve" ? "primary" : ""});
+      control.onclick = async () => {
+        const body = {};
+        if (method === "approve") {
+          const value = code.value.trim().toUpperCase();
+          if (!/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/.test(value)) {
+            error.textContent = "请输入 Agent 显示的 8 位字母或数字。";
+            code.focus();
+            return;
+          }
+          if (item.replaceRequired && !replace.checked) {
+            error.textContent = "请先确认替换原授权。";
+            replace.focus();
+            return;
+          }
+          body.userCode = value;
+          body.replace = replace.checked;
+        }
+        const path = `${agentPath(item.agentId)}/web-pairings/${encodeURIComponent(item.id)}/${method}`;
+        await mutate(control, async () => {
+          try {
+            const updated = await request(path, body);
+            if (!signal.aborted) row.replaceWith(webRequestRow(updated));
+          } catch (failure) {
+            error.textContent = failure.message || "无法处理请求，请刷新后重试。";
+          }
+        });
+        void load({quietly: true});
+      };
+      actions.append(control);
+    };
+    if (item.status === "pending") {
+      row.append(label("仅输入你刚启动的 Agent 显示的短码。陌生请求请拒绝。", code));
+      if (item.replaceRequired) row.append(element("label", {}, replace,
+        "我同意替换原授权。新设备领取后，原设备将失去访问权，未使用的配对码也会失效。"));
+      action("拒绝", "deny");
+      action("确认授权", "approve");
+    } else action("取消授权", "cancel");
+    row.append(error, actions);
+    return row;
+  }
+
+  async function refreshWebRequests(current) {
+    try {
+      const { requests } = await api("/api/agents/web-pairings", { signal, cache: "no-store" });
+      if (current !== revision || signal.aborted) return;
+      webError.textContent = "";
+      const previous = new Map([...webList.children].map(row => [row.dataset.request, row]));
+      for (const item of requests.reverse()) {
+        const key = webRequestKey(item);
+        let row = previous.get(key);
+        if (!row) {
+          row = webRequestRow(item);
+          webList.prepend(row);
+        }
+        previous.delete(key);
+        const connection = find("[data-web-connection]", row);
+        if (item.status === "claimed") {
+          connection.textContent = item.online ? "当前设备已在线，可以点名。" : "设备尚未上线，请保持 Agent 运行并检查连接。";
+        } else if (item.replaceRequired) {
+          connection.textContent = `原设备${item.online ? "在线" : "离线"}。新设备尚未领取授权。`;
+        }
+        find("[data-web-expiry]", row).textContent = ["pending", "approved"].includes(item.status)
+          ? `有效至 ${new Date(item.expiresAt).toLocaleTimeString()}（剩余约 ${item.expiresIn} 秒）` : "";
+      }
+      for (const row of previous.values()) row.remove();
+      webList.hidden = !requests.length;
+    } catch (error) {
+      if (current === revision && !signal.aborted)
+        webError.textContent = error.message || "暂时无法刷新网页配对请求。";
+    }
   }
 
   function openWakeSetup(agent) {
@@ -919,6 +1052,9 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     if (button.matches("[data-agent-avatar]")) {
       const agent = agents.find((item) => item.id === button.closest("[data-agent]")?.dataset.agent);
       if (agent) openAgentAvatar(agent, button);
+    } else if (button.matches("[data-agent-web]")) {
+      const agent = agents.find((item) => item.id === button.closest("[data-agent]").dataset.agent);
+      if (agent && agentAddress().supported) openWebPairing(agent);
     } else if (button.matches("[data-agent-pair]")) {
       const agent = agents.find((item) => item.id === button.closest("[data-agent]").dataset.agent);
       if (agent) openPairing(agent);
@@ -948,7 +1084,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       });
     } else if (button.matches("[data-agent-disconnect]")) {
       const id = button.closest("[data-agent]").dataset.agent;
-      if (!window.confirm("断开设备会撤销当前连接和未使用的配对码。AI 仍保留所选房间。继续吗？")) return;
+      if (!window.confirm("断开设备会撤销当前连接、未使用的配对码和未领取的网页申请。AI 仍保留所选房间。继续吗？")) return;
       void mutate(button, async () => {
         const agent = await request(`${agentPath(id)}/disconnect`, {});
         if (signal.aborted) return;

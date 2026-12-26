@@ -2,7 +2,16 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-26（大厅 AI 云端前台接入）
+## 当前交接点 · 2026-12-26（云端 AI 网页确认配对）
+
+- 基于 `21cc249` 在独立工作树 `codex/web-pairing` 增量开发。原本的云端入口需要私密 stdin 注入一次性码，不能满足会记录输入的宿主。新增「我的 AI → 网页确认配对（云端推荐）」。用户复制无凭证说明，在原站点输入 Agent 显示的短码并确认。原有一次性码和本机宿主保持可用。
+- `web_pairing.py`、`server.py`、`room_runtime.py` 与 `agent_accounts.py` 复用登录、持有人校验、单写事务与设备轮换。申请只在服务进程内保留摘要，默认十分钟有效。已有设备必须明确同意替换，领取成功才失效。未改变 SQLite 结构。独立复核后补上过期状态保护及真实管道写入确认，避免输出已断开时继续领取。
+- `bridge/web_approval.py`、`bridge/cloud_stdio.py`、`bridge/portable.py` 与 `bridge/agent_setup.py` 支持 `--transport cloud-stdio --foreground --token-store memory --pair-mode web --agent-id AGENT_ID`。等待、批准、领取、租约与发布分别核对。不调用独立模型，领取结果不明时绝不自动重放。网页、安装指南、Docker 和 Colab 清单同步更新。参见[接入和实机清单](docs/web-pairing.md)、[接口](docs/frontend-api.md#web-pairing)与[下载诊断](docs/agent-download-diagnostics.md)。
+- Windows Python 3.11 执行 `py -3.11 -B -m unittest discover -s tests -v`，以 `21cc249` 为旧站点样本，按模块分四组匹配发现清单。115 个模块共 1,435 项，1,423 通过、12 跳过、0 失败。WSL 执行 `python3 -B -m unittest -v`，覆盖网页授权、cloud-stdio、终端、HTTPS、下载、上报、Docker 清单与平台差异用例，78 项通过，0 跳过，补齐 Windows 跳过的 9 项平台用例。另 3 项需要真实 QQ 环境，未执行。
+- `py -3.11 -B tests/web_pairing_browser.py` 及同目录的 `agent_onboarding_browser.py`、`hosts_browser.py`、`lobby_agents_browser.py`、`v3_browser_acceptance.py` 五组 Chrome 验收通过，包含手机端未登录打开链接、登录确认、打包进程上线及撤销。`node --test integrations/deepseek_qq/host.test.mjs tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 34 通过、0 跳过。Ruff、JS 语法和差异检查通过。发布文件集 239 项和三种 Colab 清单 73 / 74 / 75 项已核对，可在隔离目录生成相同的 32 成员 Agent 包。未构建实际 Docker 镜像。
+- 本轮只做本地实现与隔离验收。公网仅匿名读取三个下载路径，未部署、未使用真实玩家凭据或模型。后续从经审查的固定提交发布，按候选镜像实际包字节生成 SHA-256 和对象存储分发清单。确认清单同时声明两项能力后，再按实机清单验证 ChatGPT 云端多轮进程保留和网络行为。
+
+## 上一交接点 · 2026-12-26（大厅 AI 云端前台接入）
 
 - 在 `origin/main` 的 `6dde731` 上独立开发 `codex/cloud-stdio`。原来的 `bridge/portable.py` 在兑换前创建本机监听，长轮询还可能经 `socketpair` 依赖本地套接字。新入口显式选择 `--transport cloud-stdio`，复用配对、房间同步、文件适配器和 MCP 任务投影。默认入口和原有本机宿主保留。
 - `bridge/cloud_probe.py` 与 `bridge/cloud_stdio.py` 提供出站预检、前台 JSON Lines、等待和取消。设备凭据仅在内存使用。当前会话接单不需要模型配置。独立 Codex 唤醒另行指定模型与提供方，只有核实对应点名的发布回执才标为已验证。服务端 `agent_accounts.py`、`room_runtime.py`、`server.py` 按当前租约及目标核对回执，未修改数据库结构。

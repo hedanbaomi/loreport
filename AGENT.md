@@ -27,6 +27,7 @@
 | `tools/pack_release.py`、`tools/release/` | 从指定 Git 提交生成发布包，平台依赖固定摘要。升级只在本机显式执行。不要打包工作树、数据、开发凭据或测试记录。见[发布说明](docs/releases.md)。 |
 | `site_updates.py`、`release_info.py` | `server.py` 启动后台检查官方 `main` 或正式版，不持有数据库连接。网页提醒只给本机绑定且授权仍有效的管理账号。不可把版本号写入公开公告、公开设置或 AI 上下文。 |
 | `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
+| `web_pairing.py`、`bridge/web_approval.py` | [网页确认配对](docs/web-pairing.md)。短期授权记录随 `RoomRuntime` 事务提交，只保留摘要。持有人确认后仍须核对原申请和席位快照，凭据只领取一次。 |
 | `campaign_library.py`、`library_ingest.py`、`web/library.js` | 战役资料库。以房间 ID 和文件 ID 联合查找。ZIP 在内存中校验，虚拟路径不得用于主机文件读写。AI 查阅还要核验租约、任务和资料版本。 |
 | `helpers.py`、`loreport_cli/helper.py`、`web/helpers.js` | 辅助 Agent 的单房间授权、无 Cookie 下载客户端和授权管理面板。读取不得超出本人和所选席位的共同可见范围。代操作按白名单走真人席位，禁止代演和凭证混用。 |
 | `web/v3/media/monsters.json`、`web/v3/js/bestiary.js`、`web/v3/js/portrait.js` | 公开怪物编号、图源、署名和本团角色立绘。`tactical.py` 启动时读取同一份索引，精简服务端和 Colab 包须一并携带。 |
@@ -47,7 +48,7 @@
 | `web/admin.html`、`web/admin.js`、`web/admin.css` | 仅管理员可访问的管理页面，复用跑团桌主题、图标和 HTTP 客户端。`web/v3/admin-entry.js` 只负责校验会话、加载受保护资源和失败重试。 |
 | `web/v3/` | 幕间跑团桌（`/`）。`folio.js` 管路由和账号，`welcome.js`、`club.js` 管规则选择和自建战役，`companions.js`、`party.js` 管个人 AI 派入和席位，`table.js` 组装长轮询、时间线及规则面板，组件和样式位于 `js/`、`css/`，`theme.css` 提供大厅及管理页的配色和字标。`case.js`、`die.js` 仅供访客单人试玩。 |
 | `docs/frontend-api.md` | 前端 HTTP 接口、规则与路由合约、长轮询同步算法与权限投影的单一事实来源 |
-| `bridge/cloud_stdio.py`、`bridge/cloud_probe.py` | [云端前台接入](docs/cloud-stdio.md)。复用 `portable.paired_worker`、同步循环与 MCP 投影，不打开本地监听器。只经私密 stdin 配对，stdout 限 JSON Lines。当前会话与另行授权的独立唤醒不能争抢任务。 |
+| `bridge/cloud_stdio.py`、`bridge/cloud_probe.py` | [云端前台接入](docs/cloud-stdio.md)。复用 `portable.paired_worker`、同步循环与 MCP 投影，不打开本地监听器。支持网页确认或私密 stdin 一次性码。stdout 限 JSON Lines。网页确认仅限当前会话，禁止独立唤醒。 |
 | `tests/` | Python 单元测试、旧库升级与并发回归、混合压测脚本、Chrome Playwright 验收与 Colab 套件 |
 | `evidence/` | 真实模型跑团战报、后端并发压测原始数据、P2 性能对比与验收记录 |
 
@@ -152,6 +153,7 @@
 | 删除账号与房主交接 | `py -3.11 -B -m unittest discover -s tests -p test_account_deletion.py -v` 和 `py -3.11 -B tests/admin_browser_acceptance.py`，仅用临时站点 |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
 | 云端兼容 | `py -3.11 -B -m unittest discover -s tests -p "test_cloud_stdio*.py" -v`、`py -3.11 -B tests/agent_onboarding_browser.py`。Linux 补跑真实 PTY 测试。HTTPS 夹具使用已有 OpenSSL 签发一次性证书。独立唤醒只用模拟调度，真实模型需另获授权。 |
+| 网页确认配对 | `py -3.11 -B -m unittest discover -s tests -p "test_web_pairing*.py" -v`、`py -3.11 -B tests/web_pairing_browser.py`。另跑 `test_cloud_stdio_https`、`test_agent_download*`、设备和旧宿主回归。所有配对使用隔离身份。核对领取前旧设备有效、领取和撤权原子性，不能重试结果不明的领取。 |
 | 派入后首条点名 | `py -3.11 -B -m unittest discover -s tests -p "test_move_mentions.py" -v` |
 | 桥接长轮询、连接复用与进程合并（P2） | `py -3.11 -B -m unittest discover -s tests -p "test_p2_*.py" -v`（覆盖 `test_p2_network.py` 与 `test_p2_consolidation.py`） |
 | 点名唤醒与战斗决策 | `py -3.11 -m unittest discover -s tests -p "test_wake*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_decision_wake.py" -v` |
