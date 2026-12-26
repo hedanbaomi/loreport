@@ -8,7 +8,8 @@
 - `server.py`、`agent_accounts.py` 增加持有人专用 `remove-preview` 和 `remove`。`admin.py` 共用可用主持判断，`room.py` 共用永久离席清理，`room_runtime.py` 在提交后只清除目标 AI 的授权和运行状态。保留房间历史与角色卡。站内私聊保留记录，关闭入口并取消未完成投递，新身份不继承。没有数据库迁移、桥接协议或安装包改动。详见 [API](docs/frontend-api.md#lobby-agents)、[操作说明](docs/handbook.md#remove-lobby-agent)。
 - Windows Python 3.11，`PYTHONPATH=tests`，运行 `py -3.11 -B -m unittest -v test_agent_removal test_agent_accounts test_account_deletion test_admin test_agent_report test_async_server test_cloud_stdio_live test_cloud_stdio_recovery test_helpers test_media test_room test_room_concurrency test_room_hot_paths test_runtime_handover test_runtime_privacy test_social test_social_bridge test_web_pairing test_web_pairing_live`，187 项通过、0 跳过。覆盖在线领单后移除、迟到回帖、未领取网页授权、同名隔离、未授权、重复提交、交接、事务回滚、归档、私聊和头像。
 - 临时站点运行 `py -3.11 -B tests/agent_removal_browser.py --screenshots OUT` 以及 `lobby_agents_browser.py`、`agent_onboarding_browser.py`、`hosts_browser.py`、`web_pairing_browser.py`、`admin_browser_acceptance.py OUT`，6 组 Chrome 验收通过、0 跳过。新增脚本验证 1440 和 320 像素宽度、已在线席位、取消、过期确认、错误回执、响应丢失和重复名称。改动文件 Ruff、`node --check web/agents.js` 及 `git diff --check` 通过。
-- 本轮仅使用隔离站点和测试身份。未在真实手机或生产环境操作，未提交 PR 或部署。若后续发布，需从已审查的合并提交打包，并在隔离站点复核以上流程，不要使用真实玩家的 AI 测试移除。
+- PR #52 审查中复现慢预览关闭后仍锁住管理按钮。关闭时中止预览，移除和只读核对各限 15 秒。重跑 `py -3.11 -B tests/agent_removal_browser.py --screenshots OUT`，1 组通过，0 跳过。另用临时站点拦截提交和结果核对，30.39 秒后可关闭并恢复操作，只有一次移除请求。现有 main 的 `py -3.11 -B -m unittest -v test_game` 28 项和 `py -3.11 -B tests/recap_browser.py` 1 组均通过，0 跳过。
+- 仅用隔离站点和测试身份做移除验收。发布时从经过审查的合并提交打包。生产检查仅核对版本、公开文件及未登录时的访问控制，不使用玩家的 AI 验证移除。
 
 ## 上一交接点 · 2026-12-26（战役场内回顾）
 

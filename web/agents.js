@@ -950,13 +950,32 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     modal.onclose = () => modal.remove();
     modal.showModal();
 
+    // Never leave the whole panel busy if a preview is closed or a response stalls.
+    async function removalRequest(url, body) {
+      const call = new AbortController();
+      const abort = () => call.abort();
+      signal.addEventListener("abort", abort, {once: true});
+      modal.addEventListener("close", abort, {once: true});
+      const timeout = setTimeout(abort, 15000);
+      try {
+        const options = body ? {method: "POST", body: JSON.stringify(body)} : {cache: "no-store"};
+        return await api(url, {...options, signal: call.signal});
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", abort);
+        modal.removeEventListener("close", abort);
+      }
+    }
+
     void mutate(trigger, async () => {
       let plan;
       try {
-        plan = await api(path + "/remove-preview", {signal, cache: "no-store"});
+        plan = await removalRequest(path + "/remove-preview");
       } catch (failure) {
+        if (signal.aborted || !modal.open) return;
         summary.textContent = "";
-        error.textContent = failure.message || "无法核对移除范围，请关闭后重试。";
+        error.textContent = failure.name === "AbortError" ? "核对超时，请关闭后重试。"
+          : failure.message || "无法核对移除范围，请关闭后重试。";
         return;
       }
       if (signal.aborted || !modal.open) return;
@@ -995,13 +1014,13 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
         cancel.disabled = field.disabled = true;
         await mutate(confirm, async () => {
           try {
-            const result = await request(path + "/remove", {confirmName: plan.name, impact: plan.impact});
+            const result = await removalRequest(path + "/remove", {confirmName: plan.name, impact: plan.impact});
             if (result?.removed !== true || result.id !== plan.id) throw new Error("未收到移除确认");
           } catch (failure) {
             if (signal.aborted) return;
             // A lost acknowledgement must not cause a second destructive request.
             const refused = failure.status >= 400 && failure.status < 500;
-            const latest = refused ? null : await getAgents().catch(() => null);
+            const latest = refused ? null : await removalRequest("/api/agents").catch(() => null);
             if (!Array.isArray(latest?.agents) || latest.agents.some(item => item.id === agent.id)) {
               error.textContent = refused ? failure.message : "移除结果尚未确认，请关闭并刷新列表核对。";
               cancel.textContent = "关闭";

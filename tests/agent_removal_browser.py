@@ -32,6 +32,7 @@ def exercise_removal(base, browser, screenshots):
     token = api.post(pairing, data={"code": offer(removed)}).json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
     pending = offer(kept)
+
     def enter():
         snapshot = api.get(target, headers=headers).json()["target"]
         entered = api.post(base + "api/bridge/agent-enter", headers=headers, data={
@@ -58,6 +59,18 @@ def exercise_removal(base, browser, screenshots):
     confirm = dialog.locator("[data-remove-confirm]")
     requests = []
     page.on("request", lambda req: requests.append(req.url) if req.url.endswith("/remove") else None)
+
+    # A closed in-flight preview must release the shared panel lock immediately.
+    preview = f"{agents}/{removed}/remove-preview"
+    held = []
+    page.route(preview, lambda route: held.append(route), times=1)
+    with page.expect_request(preview):
+        remove.click()
+    dialog.locator("[data-remove-cancel]").click()
+    expect(dialog).to_be_hidden()
+    expect(remove).to_be_enabled(timeout=3000)
+    assert not requests and held
+    held[0].abort()  # Release Playwright's intercepted route after the browser has cancelled it.
 
     for width in (1440, 320):
         verify_width(page, width)
