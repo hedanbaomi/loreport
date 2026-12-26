@@ -432,6 +432,36 @@ class App:
         rooms.allow(row, "该账号尚未加入房间")
         return room["seats"][row["seat"]]
 
+    def room_snapshot(self, rid, session, params):
+        def authorized_room(con):
+            user = self.user(con, session)
+            state = load_room(con, rid)
+            return state, self.seat(con, state, user), admin.room_is_archived(con, rid)
+
+        def project(con, state, seat, site_archived):
+            rooms.seen(con, state, seat)
+            after = int(params.get("after", ["-1"])[0])
+            delta = state.get("accessRevision", 0) <= after <= state["revision"]
+            result = rooms.project(con, state, seat, after if delta else None)
+            result["eventsDelta"] = delta
+            result["siteArchived"] = site_archived
+            if site_archived:
+                result["archived"] = True
+            return result
+
+        with self.db.transaction() as con:
+            state, seat, site_archived = authorized_room(con)
+            if site_archived or not scheduler.needs_clean(state):
+                return project(con, state, seat, site_archived)
+
+        # Recheck under the write lock, then project the committed state outside it.
+        with self.db.transaction(True) as con:
+            state, _, site_archived = authorized_room(con)
+            if not site_archived and scheduler.maintain(state):
+                save(con, state)
+        with self.db.transaction() as con:
+            return project(con, *authorized_room(con))
+
     def key(self, con, token, kind):
         row = con.execute(
             """SELECT room,seat,type FROM keys WHERE key=? AND expires>?
@@ -1942,20 +1972,7 @@ class Handler:
         headers = {}
         status_code = 200
         if match and match[2] is None and not post:
-            need_room_maintain = False
-            with app.db.transaction(False) as con:
-                user = app.user(con, session, True)
-                state = load_room(con, match[1])
-                app.seat(con, state, user)
-                if not admin.room_is_archived(con, state["id"]):
-                    need_room_maintain = scheduler.needs_clean(state)
-            if need_room_maintain:
-                with app.db.transaction(True) as con:
-                    user = app.user(con, session, True)
-                    state = load_room(con, match[1])
-                    app.seat(con, state, user)
-                    if not admin.room_is_archived(con, state["id"]) and scheduler.maintain(state):
-                        save(con, state)
+            return self.send(200, app.room_snapshot(match[1], session, params))
         with app.db.transaction(
             post and not (match and match[2] == "card-import/preview")
         ) as con:
@@ -2078,20 +2095,7 @@ class Handler:
                     state = load_room(con, match[1])
                     seat = app.seat(con, state, user)
                     rooms.seen(con, state, seat)
-                    if not post and match[2] is None:
-                        site_archived = admin.room_is_archived(con, state["id"])
-                        after = int(params.get("after", ["-1"])[0])
-                        delta = (
-                            state.get("accessRevision", 0) <= after <= state["revision"]
-                        )
-                        result = rooms.project(
-                            con, state, seat, after if delta else None
-                        )
-                        result["eventsDelta"] = delta
-                        result["siteArchived"] = site_archived
-                        if result["siteArchived"]:
-                            result["archived"] = True
-                    elif post and match[2] == "action":
+                    if post and match[2] == "action":
                         result = app.action(con, state, seat, data)
                     elif post and match[2] == "card-import/preview":
                         admin.require_room_open(con, state["id"])

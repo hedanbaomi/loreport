@@ -140,6 +140,43 @@ class AsyncRoomHTTP(unittest.TestCase):
     def assert_no_response(self, connection):
         self.assertFalse(select.select([connection.sock], [], [], 0.1)[0])
 
+    def test_room_snapshot_projects_in_the_first_read_transaction(self):
+        path = self.room()
+        app = self.service.app
+        with (
+            patch.object(self.db, "transaction", wraps=self.db.transaction) as transaction,
+            patch.object(app, "user", wraps=app.user) as user,
+            patch("server.load_room", wraps=load_room) as load,
+        ):
+            view = self.api(path, token=self.token)
+        self.assertEqual(view["id"], path.rsplit("/", 1)[1])
+        transaction.assert_called_once_with()
+        user.assert_called_once()
+        load.assert_called_once()
+
+    def test_room_snapshot_rechecks_and_reads_committed_maintenance(self):
+        path = self.room()
+        rid = path.rsplit("/", 1)[1]
+        with self.db.transaction(True) as con:
+            state = load_room(con, rid)
+            sid = next(iter(state["seats"]))
+            state["scheduler"] = {
+                "jobs": {}, "drafts": {}, "chains": {},
+                "mentions": {sid: {"seat": sid, "expires": 0}},
+            }
+            save(con, state)
+            revision = state["revision"]
+
+        app = self.service.app
+        with patch.object(app, "seat", wraps=app.seat) as seat:
+            view = self.api(path, token=self.token)
+        self.assertEqual(seat.call_count, 3)
+        self.assertEqual(view["revision"], revision + 1)
+        with self.db.transaction() as con:
+            stored = load_room(con, rid)
+            self.assertEqual(stored["revision"], view["revision"])
+            self.assertEqual(stored["scheduler"]["mentions"], {})
+
     def test_keep_alive_and_pipeline_use_same_connection(self):
         conn = self.client()
         self.send(conn, "/")
