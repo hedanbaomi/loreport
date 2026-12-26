@@ -259,6 +259,9 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     onAuthInvalid: safeAuthInvalid,
     onRefreshView: refreshRoomView,
     onOpenQuickDice: () => select("dice"),
+    onRevealMessage: () => {
+      if (!readingMessages()) select("messages");
+    },
     onMentionCount: (count) => {
       unreadMentions = count;
       updateDockBadges();
@@ -434,7 +437,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     const onTable = compact.matches && tool === "messages";
     compactTools.hidden = switcher.hidden = !onTable;
     const home = compact.matches ? compactTools : searchHome;
-    if (searchButton.parentNode !== home) home.append(searchButton);
+    if (searchButton.parentNode !== home) home.append(stage.recapButton, searchButton);
     if (!onTable) foldChannels(true);
   }
   foldChannels(true);

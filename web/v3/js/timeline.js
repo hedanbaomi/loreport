@@ -41,6 +41,7 @@ export function createStageTimeline({
   roomId = "",
   act,
   onOpenQuickDice,
+  onRevealMessage,
   onChannelChange,
   onMentionCount,
   emptyState,
@@ -56,6 +57,7 @@ export function createStageTimeline({
   let destroyed = false;
   let composerWritable = false;
   let activeNpcDialog = null;
+  let recap = null;
   let battleHost = null;
   const pendingByChannel = new Map();
   let selectedMentions = []; // seatIds
@@ -163,6 +165,11 @@ export function createStageTimeline({
     },
   }, "⌕");
 
+  const recapButton = el("button", {
+    type: "button", class: "btn-ghost btn-sm", hidden: true,
+    "aria-haspopup": "dialog", onClick: openRecap,
+  }, "回顾");
+
   const terminalReqBtn = el("button", {
     type: "button",
     class: "btn-soft btn-sm",
@@ -174,7 +181,7 @@ export function createStageTimeline({
     "div",
     { class: "stage-header" },
     el("div", { class: "stage-channel-info" }, channelDot, channelTitleEl, channelDescEl),
-    el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, thinkingStrip, terminalReqBtn, searchInput, searchToggleBtn)
+    el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, thinkingStrip, terminalReqBtn, recapButton, searchInput, searchToggleBtn)
   );
 
   // 2. Scrollable Timeline Viewport + Floating Jump-to-Bottom
@@ -541,6 +548,132 @@ export function createStageTimeline({
       }
     }
     noMatchPlaceholder.hidden = !(searchFilter && renderedEvents.size > 0 && visibleCount === 0);
+  }
+
+  function openRecap() {
+    if (destroyed || battleHost || recapButton.hidden) return;
+    const date = el("select", { "aria-label": "回顾日期", onChange: reset },
+      el("option", { value: "" }, "全部日期"));
+    const type = el("select", { "aria-label": "记录类型", onChange: reset },
+      el("option", { value: "" }, "全部记录"),
+      el("option", { value: "story" }, "场内发言"),
+      el("option", { value: "roll" }, "公开骰点"),
+      el("option", { value: "system" }, "其他系统记录"));
+    const status = el("span", { role: "status" });
+    const list = el("div", { class: "recap-list" });
+    const newer = el("button", { type: "button", onClick: () => showPage(-1) }, "较新");
+    const older = el("button", { type: "button", onClick: () => showPage(1) }, "更早");
+    const modal = openModal({
+      title: "场内回顾",
+      buildBody(body) {
+        body.classList.add("recap-body");
+        body.append(
+          el("div", { class: "recap-filters" }, date, type),
+          el("div", { class: "recap-guide" }, "按本地时间从新到旧排列。点选记录回到原文。"),
+          list,
+          el("div", { class: "recap-nav" }, newer, status, older)
+        );
+      },
+      onClose() { recap = null; },
+    });
+    if (!modal) return;
+    recap = { close: modal.close, update };
+    const pageSize = 20;
+    let offset = 0;
+    let days = [];
+    let lastPage;
+    let entries = [];
+    update();
+
+    function reset() {
+      offset = 0;
+      showPage(0);
+    }
+
+    function update() {
+      // Only classify public rolls by their server link. Never copy text from the roll history.
+      const rolls = new Set((currentView.game?.rolls || [])
+        .filter(r => r.audience === null && Number.isSafeInteger(r.eventId)).map(r => r.eventId));
+      entries = [];
+      const dates = new Set();
+      for (const ev of currentView.events || []) {
+        if (!Number.isSafeInteger(ev.id) || ev.hidden || ev.knowers != null || ev.audience != null ||
+            (ev.channel !== "ic" && ev.channel !== "system")) continue;
+        const when = new Date(ev.at);
+        const valid = Number.isFinite(ev.at) && Number.isFinite(when.getTime());
+        const day = valid ? [when.getFullYear(), when.getMonth() + 1, when.getDate()]
+          .map(n => String(n).padStart(2, "0")).join("-") : "日期未知";
+        const kind = ev.channel === "ic" ? "story" : rolls.has(ev.id) ? "roll" : "system";
+        dates.add(day);
+        const text = ev.text || (ev.attachments?.length ? "〔图片〕" : "（无正文）");
+        const preview = text.slice(0, 240).replace(/[\uD800-\uDBFF]$/, "");
+        entries.push({ ev, day, kind, preview, time: valid ? formatTime(ev.at).slice(0, 5) : "" });
+      }
+      entries.reverse();
+      const nextDays = [...dates].reverse();
+      if (days.length !== nextDays.length || days.some((day, i) => day !== nextDays[i])) {
+        const selected = date.value;
+        days = nextDays;
+        date.replaceChildren(el("option", { value: "" }, "全部日期"),
+          ...days.map(day => el("option", { value: day }, day)));
+        if (days.includes(selected)) date.value = selected;
+      }
+      showPage();
+    }
+
+    function showPage(step) {
+      const matches = entries.filter(row => (!date.value || row.day === date.value) &&
+        (!type.value || row.kind === type.value));
+      const total = matches.length;
+      const last = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
+      offset = Math.max(0, Math.min(last, offset + (step || 0) * pageSize));
+      newer.disabled = offset === 0;
+      older.disabled = offset === last;
+      status.textContent = total ? `${offset + 1}–${Math.min(offset + pageSize, total)} / ${total} 条` : "0 条";
+      const page = matches.slice(offset, offset + pageSize);
+      const signature = JSON.stringify(page.map(({ ev, day, time, kind, preview }) =>
+        [ev.id, ev.version, day, time, kind, ev.identity, ev.name, preview]));
+      if (step === undefined && signature === lastPage) return;
+      lastPage = signature;
+      const focusId = document.activeElement?.dataset.eventId;
+      const top = step === undefined ? list.scrollTop : 0;
+      list.replaceChildren();
+      for (const { ev, day, kind, time, preview } of page) {
+        const who = kind === "story" ? ev.identity || ev.name || "场内" : kind === "roll" ? "公开骰点" : "系统";
+        list.append(el("button", {
+          type: "button", class: "recap-entry", dataset: { eventId: ev.id, kind },
+          onClick: () => jump(ev.id),
+        },
+        el("span", { class: "recap-meta" }, el("strong", null, who), el("span", null, day, " ", time)),
+        el("span", { class: "recap-preview" }, preview)));
+      }
+      if (!total) list.append(el("div", { class: "empty-state" },
+        entries.length ? "没有符合条件的记录，试试其他日期或类型。" : "还没有可回顾的公开场内记录。"));
+      list.scrollTop = top;
+      if (focusId) {
+        const row = [...list.children].find(node => node.dataset.eventId === focusId);
+        (row || date).focus({ preventScroll: true });
+      }
+    }
+
+    function jump(id) {
+      const row = renderedEvents.get(String(id))?.node;
+      if (!modal.card.isConnected || !row?.isConnected || !entries.some(entry => entry.ev.id === id)) return;
+      modal.close();
+      onRevealMessage?.();
+      searchFilter = searchInput.value = "";
+      applySearchFilter();
+      cancelAutoScroll();
+      isNearBottom = false;
+      // The table restores focus to the trigger when the modal layer clears.
+      queueMicrotask(() => {
+        if (!row.isConnected) return;
+        row.scrollIntoView({ block: "center", behavior: "instant" });
+        row.tabIndex = -1;
+        row.focus({ preventScroll: true });
+        updateJumpButtonVisibility();
+      });
+    }
   }
 
   function openEditEventModal(ev) {
@@ -1050,6 +1183,7 @@ export function createStageTimeline({
   }
 
   function updateStageHeader(view) {
+    recapButton.hidden = activeChannel !== "ic" || view.kind !== "campaign";
     if (activeChannel === "ic") {
       channelDot.className = "channel-dot ic";
       channelTitleEl.textContent = "剧场主频 · IC";
@@ -1232,6 +1366,7 @@ export function createStageTimeline({
 
   function setChannel(nextChannel) {
     if (activeChannel === nextChannel || (battleHost && nextChannel !== "ic")) return;
+    recap?.close();
     saveStoredDraft(activeChannel, composerTextarea.value);
     activeChannel = nextChannel;
     portrayalCtrl.resetToSelf();
@@ -1273,6 +1408,7 @@ export function createStageTimeline({
   // Move the live controls. A second composer would have separate upload,
   // IME and retry state and could resend a successful but unacknowledged line.
   function mountBattleChat(host) {
+    recap?.close();
     const prior = {
       channel: activeChannel, searchFilter, searchOpen, query: searchInput.value,
       mentionIds: [...selectedMentions], identity: portrayalCtrl.getValue(),
@@ -1315,6 +1451,7 @@ export function createStageTimeline({
 
   return {
     el: root,
+    recapButton,
     mountBattleChat,
     battleReading: () => battleHost ? !battleHost.hidden : null,
     getChannel: () => activeChannel,
@@ -1329,6 +1466,7 @@ export function createStageTimeline({
     },
     destroy() {
       destroyed = true;
+      recap?.close();
       inbox.destroy();
       resizeObserver?.disconnect();
       if (scrollSettleTimer) {
@@ -1344,6 +1482,9 @@ export function createStageTimeline({
       attachBar.destroy();
     },
     update(view) {
+      if (recap && (view.id !== currentView.id || view.kind !== currentView.kind ||
+          view.me?.id !== currentView.me?.id || view.me?.role !== currentView.me?.role ||
+          view.accessRevision !== currentView.accessRevision)) recap.close();
       const isFirstLoad = currentView === null;
       currentView = view;
 
@@ -1379,6 +1520,7 @@ export function createStageTimeline({
       updateComposerChrome(view);
       renderDrafts(view);
       syncMessages(view, isFirstLoad);
+      recap?.update();
       inbox.update(view);
     },
   };

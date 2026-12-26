@@ -2,7 +2,14 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-26（云端 Agent 网络时限与诊断）
+## 当前交接点 · 2026-12-26（战役场内回顾）
+
+- 分支 `codex/session-recap` 基于 `d489a84`。在战役主频点「回顾」，可按本地日期和场内发言、公开骰点、其他系统记录筛选，每页 20 条。选中后清除频道搜索并聚焦原文，保留输入草稿。取消不清除搜索。仅使用当前席位已加载的公开事件。只有仍关联可见系统事件的公开骰点归入骰点类，旧版未关联记录保留在其他系统记录内。
+- `web/v3/js/timeline.js`、`web/v3/table.js` 负责筛选、跳转和换席清理，样式在 `web/v3/css/timeline.css` 和 `web/v3/desk.css`。已更新 README、手册和 `tests/recap_browser.py`。没有改动 HTTP、权限、桥接协议或静态文件白名单。
+- Windows Python 3.11 运行 `py -3.11 -B -m unittest discover -s tests -p test_room.py -v`，7 项通过、0 跳过。运行 `py -3.11 -B tests/recap_browser.py`，1 组通过、0 跳过。两个改动的 JS 文件均通过 `node --check`。
+- 在隔离站点以两个角色补测 5 组场景，全部通过、0 跳过。手机布局脚本 `tests/phone_table_browser.py` 的 exercise 在 8 种视口和 2 组交互中通过、0 跳过。覆盖无结果、跨日、翻页、暗骰和私聊排除、修订、隐藏、角色切换、输入草稿及回到最新。未做实体手机或生产验收。若后续修改场内消息组件，请复跑回顾与手机布局两组浏览器测试。
+
+## 上一交接点 · 2026-12-26（云端 Agent 网络时限与诊断）
 
 - 以 `ddbfb94` 为基线在独立工作树 `codex/cloud-network` 开发。旧包 `24bb413b…8916c27` 的清单预检有两次 8 秒尝试及 1 秒间隔。Windows Python 3.12.13 在受控代理下分别延迟 CONNECT 和首字节，复现 17.469 与 17.500 秒退出。无法从旧报错定位用户实际链路卡点。参见[网络诊断和重现步骤](docs/cloud-network.md)。
 - `bridge/network.py`、`client.py`、`cloud_probe.py`、`cloud_stdio.py`、`agent_setup.py` 及 `web_approval.py` 实现云端独立预算、匿名阶段测量、可取消网络调用、代理和 TLS 拒绝处理。前台默认不监听本机端口，保持内存凭据。`server.py` 提供动态健康响应及同授权的只读回执，`social.py` 复用原私聊校验。安装器、接入提示、打包清单和维护文档同步更新。无数据库结构变更。

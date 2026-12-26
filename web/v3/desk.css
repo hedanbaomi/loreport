@@ -364,6 +364,8 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
 }
 @media (max-width: 365px) {
   [data-view="table"] #bar { gap: 3px; }
+  .table-caption { min-width: 70px; }
+  .table-quick .channel-switcher { padding-inline: 5px; gap: 5px; }
   .journal-pane .composer-toolbar button.btn-ghost, .compact-mention { width: 32px; }
   .journal-pane .stage-composer { margin-inline: 4px; padding-inline: 4px; }
   .journal-pane .composer-send-btn { min-width: 44px; }
