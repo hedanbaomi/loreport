@@ -44,7 +44,34 @@ def run_cases(browser, base, device, scenario):
         image = make_avatar_png((30, 40, 50), (100, 120, 140))
         action_url = f"**/api/rooms/{room}/action"
         room_url = f"{base}api/rooms/{room}"
-        if scenario == "retry":
+        if scenario == "missing_receipt":
+            requests = []
+
+            def obscure_receipt(route):
+                requests.append(route.request.post_data_json)
+                if len(requests) == 1:
+                    assert route.fetch().ok
+                    route.fulfill(content_type="text/html", body="<main>Connection lost</main>")
+                elif len(requests) == 2:
+                    route.fulfill(json={"ok": True})
+                else:
+                    route.continue_()
+
+            page.route(action_url, obscure_receipt)
+            wait_for_ready_image(page, image)
+            text.fill("等雾散了再走")
+            send.click()
+            expect(send).to_be_enabled()
+            expect(text).to_have_value("等雾散了再走")
+            expect(page.get_by_test_id("composer-attach-item")).to_have_count(1)
+            expect(page.get_by_text("未收到发言回执", exact=False)).to_be_visible()
+            send.click()
+            expect(text).to_have_value("")
+            expect(page.get_by_test_id("composer-attach-item")).to_have_count(0)
+            assert len(requests) == 3 and requests[0] == requests[1] == requests[2]
+            events = page.request.get(room_url).json()["events"]
+            assert sum(ev.get("text") == "等雾散了再走" for ev in events) == 1
+        elif scenario == "retry":
             sent_text = "" if device == "mobile" else "Sent once with a clue"
             ids = []
 
@@ -196,7 +223,7 @@ def run_cases(browser, base, device, scenario):
 
 
 def main():
-    cases = [("desktop", "readonly"), ("mobile", "edit_text_only")]
+    cases = [("desktop", "readonly"), ("mobile", "edit_text_only"), ("mobile", "missing_receipt")]
     for device in ("desktop", "mobile"):
         cases.extend((device, scenario) for scenario in ("retry", "edit", "validate", "combat", "discard"))
     failures = []

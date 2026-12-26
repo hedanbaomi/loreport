@@ -234,7 +234,7 @@ function applyRoomView(previous, view) {
 {"id":"example-chat-001","op":"chat.send","data":{"channel":"ic","text":"我检查书桌上的来信。"}}
 ```
 
-普通发言回执形如 `{"id":42}`。回执供定位、打开新对象或显示一次性凭证；房间共享状态仍由轮询刷新。部分游戏命令重放时如原结果已对本席不可见，仅返回 `{"accepted":true}`。`seat.add` 和 `seat.key` 的持久回执移除了 `credential`，重放不能找回密钥。终端消息和本地控制请求仅在内存保留期内去重。
+普通发言回执形如 `{"id":42}`。浏览器每次发送聊天消息最多等 15 秒。响应中缺少有效事件编号或传输失败时，用原 ID 和原参数自动重试一次。仍无法确认时保留输入和附件，留在本页按原内容重试可复用该 ID。终端发言使用 `local-` 开头的本地编号，旧终端回执也可能只确认已受理。回执供定位、打开新对象或显示一次性凭证；房间共享状态仍由轮询刷新。部分游戏命令重放时如原结果已对本席不可见，仅返回 `{"accepted":true}`。`seat.add` 和 `seat.key` 的持久回执移除了 `credential`，重放不能找回密钥。终端消息和本地控制请求仅在内存保留期内去重。
 
 **房间接入。** [页面调度](../web/v3/folio.js)按登录态和房间哈希加载[跑团桌](../web/v3/table.js)。`mountTable` 建立轮询，合并后的视图更新各面板。离开时调用返回的清理函数。面板通过 `await act(op, data, id)` 取得操作回执，失败重试须复用同一个请求 ID。参见[骰点](../web/v3/js/dice-panel.js)、[战斗](../web/v3/js/combat-panel.js)、[角色卡](../web/v3/js/sheet-panel.js)和[场景面板](../web/v3/js/scenes-panel.js)。
 
