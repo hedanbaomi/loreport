@@ -230,6 +230,51 @@ def check_editor_operations(page, base):
 
 
 
+def check_conflict_reload(page, base, card):
+    url = base + "api/characters/" + card["id"]
+    page.get_by_test_id("vault-edit-" + card["id"]).click()
+    editor = page.get_by_test_id("vault-editor-dialog")
+    name = editor.get_by_test_id("vault-name-input")
+    expect(name).to_be_focused()
+    name.fill("本地未保存")
+    update = api_post(page, url, {"expectedVersion": card["version"], "name": "另一页已保存"})
+    assert update.ok, update.text()
+    editor.get_by_test_id("vault-save-draft-btn").click()
+    reload_btn = editor.get_by_role("button", name="重新加载最新版本")
+    expect(reload_btn).to_be_visible()
+    key = editor.get_by_test_id("vault-add-stat-key")
+    key.fill("智力")
+    editor.get_by_test_id("vault-st-details").locator("summary").click()
+    pending = editor.get_by_test_id("vault-st-input")
+    pending.fill(".st 智力60")
+
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    with page.expect_event("dialog") as confirmation:
+        reload_btn.click()
+    assert "尚未保存" in confirmation.value.message
+    expect(name).to_have_value("本地未保存")
+    expect(reload_btn).to_be_visible()
+
+    for fail in (lambda route: route.abort(), lambda route: route.fulfill(json={"card": {}})):
+        page.route(url, fail, times=1)
+        page.once("dialog", lambda dialog: dialog.accept())
+        reload_btn.click()
+        expect(name).to_be_enabled()
+        expect(name).to_have_value("本地未保存")
+        expect(pending).to_have_value(".st 智力60")
+        expect(key).to_have_value("智力")
+        expect(reload_btn).to_be_visible()
+    expect(editor.get_by_role("alert")).to_contain_text("未收到最新角色卡")
+    page.once("dialog", lambda dialog: dialog.accept())
+    reload_btn.click()
+    expect(name).to_have_value("另一页已保存")
+    expect(pending).to_have_value("")
+    expect(key).to_have_value("")
+    expect(editor.get_by_role("heading", name="编辑角色卡 · 另一页已保存")).to_be_visible()
+    editor.get_by_role("button", name="取消", exact=True).click()
+    expect(editor).to_be_hidden()
+
+
 def check_duplicate_retry(page, base, card):
     url = base + "api/characters/" + card["id"] + "/duplicate"
     duplicate = page.get_by_test_id("vault-duplicate-" + card["id"])
@@ -338,6 +383,7 @@ def main():
             print("History and account isolation passed", flush=True)
             check_unapplied_inputs(page)
             card = check_editor_operations(page, base)
+            check_conflict_reload(page, base, card)
             check_duplicate_retry(page, base, card)
             page.set_viewport_size({"width": 320, "height": 590})
             check_import_submit(page, base)
