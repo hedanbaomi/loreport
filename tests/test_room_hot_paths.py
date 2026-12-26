@@ -121,6 +121,16 @@ class RoomHotPathTests(unittest.TestCase):
     def keeper_card(self, view):
         return next(card for card in view["game"]["cards"] if card["seat"] == self.kp)
 
+    def test_archive_and_restore_refresh_initiative_cleanup(self):
+        self.action("game.mode", {"mode": "free"})
+        for archived in (True, False, True):
+            self.action("room.archive", {"archived": archived})
+            with self.db.transaction() as con:
+                state = load_room(con, self.rid)
+                view = room.project(con, state, state["seats"][self.kp])
+            self.assertEqual(view["archived"], archived)
+            self.assertEqual("initiativeClear" in view["game"], not archived)
+
     def test_campaign_projection_reuses_only_unchanged_authorized_sections(self):
         with (
             patch.object(room.game, "project", wraps=game.project) as game_projects,
