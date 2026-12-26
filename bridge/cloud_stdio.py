@@ -18,6 +18,7 @@ TRANSPORT = "cloud-stdio"
 MAX_INPUT = client.MAX_FILE
 MAX_OUTPUT = 16 * 1024 * 1024
 RECENT_IDS = 128
+WRITE_TIMEOUT = 10
 
 
 class ProtocolError(Exception):
@@ -148,12 +149,19 @@ class CloudBridge:
         return report
 
     def _receipt(self, worker, report, submission):
+        # A reviewed draft can outlive the server's transient receipt. Only
+        # retain its final outcome on the same submission in this seat epoch.
+        if submission and "confirmed" in submission:
+            return submission["confirmed"]
         remote = (report or {}).get("lastReply")
         allowed = ("published", "draft_pending", "rejected", "discarded")
         if (isinstance(remote, dict) and remote.get("result") in allowed
                 and isinstance(remote.get("job"), str) and type(remote.get("at")) in (float, int)):
             if not submission or submission["job"] == remote["job"]:
-                return {k: remote[k] for k in ("job", "result", "at")}
+                receipt = {k: remote[k] for k in ("job", "result", "at")}
+                if submission and remote["result"] != "draft_pending":
+                    submission["confirmed"] = receipt
+                return receipt
         if not submission:
             return None
         key = submission["key"]
@@ -259,13 +267,19 @@ class CloudBridge:
             self.submission = {"epoch": worker.poll_epoch, "key": key, "job": job["id"], "queued": True}
             return result
 
-
-
-    def next_turn(self, params, wait, cancelled, *, unseen):
+    def next_turn(self, params, deadline, cancelled, *, unseen):
         worker = self.direct_worker()
-        deadline = time.monotonic() + wait
         while not cancelled.is_set():
-            with worker.lock:
+            remaining = deadline - time.monotonic() if deadline else 0
+            if remaining < 0:
+                break
+            if not worker.lock.acquire(timeout=min(0.1, remaining)):
+                if not deadline:
+                    break
+                continue
+            try:
+                if cancelled.is_set() or (deadline and time.monotonic() >= deadline):
+                    break
                 if worker.stopping.is_set() or worker.revoked:
                     raise ProtocolError("revoked", "This pairing is no longer active.")
                 if self.failed:
@@ -277,7 +291,9 @@ class CloudBridge:
                     # The IPC-level turn includes server-only provenance. Apply the
                     # same projection as exchange_tool, omitting local media paths.
                     return turn_context.project(turn, params, include_media_paths=False)
-            remaining = deadline - time.monotonic()
+            finally:
+                worker.lock.release()
+            remaining = deadline - time.monotonic() if deadline else 0
             if remaining <= 0:
                 return {"waiting": True, "events": []}
             if not cancelled.is_set():
@@ -307,8 +323,9 @@ def _lines(source):
     buf = bytearray()
     discarding = False
     terminal = source.isatty() and os.name != "nt"
+    read = getattr(source, "read1", source.read)
     while True:
-        chunk = source.read1(65536)
+        chunk = read(65536)
         eof = not chunk
         if terminal and b"\x04" in chunk:
             chunk = chunk.split(b"\x04", 1)[0]
@@ -352,13 +369,20 @@ def _outbound(stream):
     frames = queue.Queue(maxsize=4)
     closed = threading.Event()
     fd = os.dup(stream.fileno())
+    writing_since = None
+
+    def connected():
+        started = writing_since
+        return not closed.is_set() and (started is None or time.monotonic() - started < WRITE_TIMEOUT)
 
     def write_frames():
+        nonlocal writing_since
         try:
             # Unbuffered writes avoid interpreter shutdown waiting on a pipe
             # locked by a stalled BufferedWriter.
             with os.fdopen(fd, "wb", buffering=0) as raw:
                 while (frame := frames.get()) is not None:
+                    writing_since = time.monotonic()
                     data = memoryview(frame)
                     while data:
                         n = raw.write(data)
@@ -366,13 +390,14 @@ def _outbound(stream):
                             return
                         data = data[n:]
                     raw.flush()
+                    writing_since = None
         except OSError:
             pass
         finally:
             closed.set()
 
     def send(frame):
-        if closed.is_set():
+        if not connected():
             raise BrokenPipeError
         try:
             frames.put(frame, timeout=2)
@@ -382,22 +407,73 @@ def _outbound(stream):
     writer = threading.Thread(target=write_frames, name="cloud-output", daemon=True)
     writer.start()
     try:
-        yield send
+        yield send, connected
     finally:
         with contextlib.suppress(BrokenPipeError):
             send(None)
         writer.join(timeout=2)
 
 
+def _incoming(source, connected):
+    """An idle stdin must not keep a seat online after stdout has failed."""
+    if connected is None:
+        yield from _lines(source)
+        return
+    inbox = queue.Queue(maxsize=4)
+    eof = object()
+    stopped = threading.Event()
+    fd = os.dup(source.fileno())
+
+    def enqueue(line):
+        while not stopped.is_set():
+            try:
+                inbox.put(line, timeout=0.2)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def read_frames():
+        try:
+            # Do not hold sys.stdin's buffered lock while blocked at shutdown.
+            with os.fdopen(fd, "rb", buffering=0) as raw:
+                for line in _lines(raw):
+                    if not enqueue(line):
+                        return
+        except OSError:
+            pass
+        finally:
+            enqueue(eof)
+
+    reader = threading.Thread(target=read_frames, name="cloud-input", daemon=True)
+    reader.start()
+    try:
+        while connected():
+            try:
+                line = inbox.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if line is eof:
+                return
+            if not connected():
+                break
+            yield line
+        raise BrokenPipeError
+    finally:
+        stopped.set()
+
+
 class Protocol:
     """A serial command lane and at most one cancellable wait. No event backlog here."""
 
-    def __init__(self, bridge, write_line):
+    def __init__(self, bridge, write_line, connected=None):
         self.bridge = bridge
         self.write_line = write_line
+        self.connected = connected
         self.lock = threading.Condition()
         self.recent = OrderedDict()
         self.pending = None
+        self.timer = None
         self.waiter = None
         self.stopped = False
 
@@ -430,28 +506,49 @@ class Protocol:
                 raise
         return fits
 
+    def _clear_pending(self):
+        self.pending = None
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+
     def cancel(self, identifier):
         with self.lock:
             if self.pending is None or self.pending[0] != identifier:
                 return False
             self.pending[1].set()
-            self.pending = None
+            self._clear_pending()
             self.send(_error(identifier, ProtocolError("cancelled", "Wait cancelled.")))
         worker = self.bridge.worker
         if worker:
             worker.turn_signal.set()
         return True
 
-    def _wait(self, identifier, cancelled, params, wait, unseen):
+    def _timeout(self, identifier, cancelled):
+        # Authority refresh may still be doing network I/O. Discard a late
+        # result without acknowledging the key, so the next wait can claim it.
+        with self.lock:
+            if self.pending is None or self.pending[1] is not cancelled:
+                return
+            cancelled.set()
+            self._clear_pending()
+            self.bridge.worker.turn_signal.set()
+            with contextlib.suppress(BrokenPipeError):
+                self.send({"id": identifier, "ok": True, "result": {"waiting": True, "events": []}})
+
+    def _wait(self, identifier, cancelled, params, deadline, unseen):
         try:
-            value = self.bridge.next_turn(params, wait, cancelled, unseen=unseen)
+            value = self.bridge.next_turn(params, deadline, cancelled, unseen=unseen)
             answer = {"id": identifier, "ok": True, "result": value}
         except Exception as exc:
             answer = _error(identifier, exc)
         with self.lock:
             if cancelled.is_set():
                 return
-            self.pending = None
+            if deadline and time.monotonic() >= deadline:
+                self._timeout(identifier, cancelled)
+                return
+            self._clear_pending()
             if self.send(answer) and "key" in answer.get("result", {}):
                 seen = self.bridge.seen
                 seen[answer["result"]["key"]] = None
@@ -483,9 +580,13 @@ class Protocol:
         with self.lock:
             if self.pending:
                 raise ProtocolError("wait_active", "Only one wait may be active.", retryable=True)
-            request = (identifier, threading.Event(), params, wait, method == "wait")
+            deadline = time.monotonic() + wait if wait else None
+            request = (identifier, threading.Event(), params, deadline, method == "wait")
             self.pending = request
             if wait:
+                self.timer = threading.Timer(wait, self._timeout, args=request[:2])
+                self.timer.daemon = True
+                self.timer.start()
                 if self.waiter is None:
                     self.waiter = threading.Thread(target=self._wait_loop, name="cloud-wait", daemon=True)
                     self.waiter.start()
@@ -565,7 +666,7 @@ class Protocol:
 
     def run(self, source):
         try:
-            for line in _lines(source):
+            for line in _incoming(source, self.connected):
                 if self.stopped:
                     break
                 self.handle(line)
@@ -590,7 +691,7 @@ def self_test(server):
 
         source, sender = pipe()
         receiver, sink = pipe()
-        protocol = Protocol(test, stack.enter_context(_outbound(sink)))
+        protocol = Protocol(test, *stack.enter_context(_outbound(sink)))
         packets = queue.Queue(maxsize=8)
 
         def collect():
@@ -694,7 +795,7 @@ def run(args, doctor, resolve_wake):
             step = "transport_failed"
             bridge = CloudBridge(server, args, config, caps)
             output = sys.stdout.buffer
-            protocol = Protocol(bridge, setup.enter_context(_outbound(output)))
+            protocol = Protocol(bridge, *setup.enter_context(_outbound(output)))
             log = _SafeLog(sys.stderr)
             setup.enter_context(contextlib.redirect_stdout(log))
             setup.enter_context(contextlib.redirect_stderr(log))

@@ -680,7 +680,9 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       const waiting = host === "auto"
         ? [antigravityAutoWait]
         : host === "antigravity" ? [antigravityWait] : [];
-      field.value = [`请检查幕间 AI「${agent.name}」（ID ${agent.id}）的连接。`, localDevice(agent),
+      field.value = [`请检查幕间 AI「${agent.name}」（ID ${agent.id}）的连接。`,
+        '若使用 cloud-stdio，只向原前台进程发送带新 id 的 status 和 wake-status，核对 agentId、leaseVerified、target 和 lastReply。进程已退出时告知我需要重新配对。云端到此为止，不执行以下本机管理或唤醒命令。',
+        localDevice(agent),
         reconnect, "本段没有配对码。如需新码，请提醒我在「连接 Agent」点「生成新配对码」。", ...waiting, wakeInstructions].join("\n");
       receipt.replaceChildren(field, copy);
       copy.onclick = () => copyAgentInstructions(field, notify, () => dialog.open && field.isConnected);

@@ -98,9 +98,10 @@ class DirectoryBusy(BridgeError):
     pass
 
 
+# Credentials may be pasted directly into CJK prose or end with a dash.
 _SECRET_TOKEN_RE = re.compile(
-    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|\b(?:at1|a1)_[A-Za-z0-9_-]{16,}\b|\bsk-[A-Za-z0-9_-]{16,}\b)",
-    re.IGNORECASE,
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|(?:at1|a1)_[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9_-]{16,})",
+    re.IGNORECASE | re.ASCII,
 )
 _REASON_PATH_RE = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"'<>|]+|\\\\[^\s\"'<>|]+[\\/][^\s\"'<>|]+|/(?:Users|home|root|var|tmp|etc|opt|private|mnt)/[^\s\"'<>|]+)",

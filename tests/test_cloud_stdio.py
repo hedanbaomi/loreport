@@ -1,8 +1,11 @@
 """Bounded framing, preflight and opt-in wake checks without any real identities."""
 import io
 import json
+import os
 from pathlib import Path
+import queue
 import subprocess
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -23,8 +26,8 @@ class FramingTests(unittest.TestCase):
         self.lines = []
         self.protocol = cloud.Protocol(self.bridge, lambda raw: self.lines.append(json.loads(raw)))
 
-    def request(self, key, method="status", **params):
-        self.protocol.handle(cloud._encode({"id": key, "method": method, "params": params}))
+    def request(self, identifier, method="status", **params):
+        self.protocol.handle(cloud._encode({"id": identifier, "method": method, "params": params}))
         return self.lines[-1]
 
     def test_parse_recover_and_bound_ids(self):
@@ -55,6 +58,57 @@ class FramingTests(unittest.TestCase):
             self.assertTrue(self.request(i)["ok"])
         self.assertEqual(len(self.protocol.recent), cloud.RECENT_IDS)
         self.assertFalse(self.protocol.stopped)
+
+    def test_credential_redaction_next_to_non_ascii_text(self):
+        for index, prefix in enumerate(("a1_", "at1_", "sk-")):
+            token = prefix + "P" * 42 + "-"
+            text = "配对码" + token + "请勿转发"
+            self.protocol.send({"id": "out", "ok": True, "result": {"text": text}})
+            self.assertEqual(self.lines[-1]["result"]["text"], "配对码[redacted]请勿转发")
+            with patch.object(self.bridge, "tool") as tool:
+                answer = self.request(index, "reply", key="a" * 64, text=text)
+                self.assertEqual(answer["error"]["code"], "invalid_params")
+                tool.assert_not_called()
+
+    def test_wait_deadline_during_lock_and_slow_authority_check(self):
+        worker = self.bridge.worker = portable.Worker(self.server, {}, None, None, None, None, None)
+        packets = queue.Queue()
+        protocol = cloud.Protocol(self.bridge, lambda data: packets.put_nowait(json.loads(data)))
+        key = "a" * 64
+        release, started = threading.Event(), threading.Event()
+
+        def delayed(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return {"key": key}
+
+        try:
+            with worker.lock:
+                protocol.handle(b'{"id":"lock","method":"wait","params":{"timeout":1}}')
+                self.assertEqual(packets.get(timeout=2)["result"], {"waiting": True, "events": []})
+            with patch.object(self.bridge, "next_turn", side_effect=delayed):
+                protocol.handle(b'{"id":"slow","method":"wait","params":{"timeout":1}}')
+                self.assertTrue(started.wait(1))
+                self.assertTrue(packets.get(timeout=2)["result"]["waiting"])
+                self.assertNotIn(key, self.bridge.seen)
+                protocol.handle(b'{"id":"retry","method":"wait","params":{"timeout":3}}')
+                release.set()
+                self.assertEqual(packets.get(timeout=2), {"id": "retry", "ok": True, "result": {"key": key}})
+        finally:
+            release.set()
+            protocol.run(io.BytesIO())
+        self.assertTrue(packets.empty())
+
+    def test_review_outcome_survives_expired_report_only_for_its_submission(self):
+        adapter = SimpleNamespace(receipts={"k": {"result": "draft_pending"}})
+        worker = SimpleNamespace(route=(None, adapter))
+        for result in ("published", "rejected", "discarded"):
+            submission = {"key": "k", "job": "first"}
+            final = {"job": "first", "at": 100, "result": result}
+            self.assertEqual(self.bridge._receipt(worker, {"lastReply": final}, submission), final)
+            self.assertEqual(self.bridge._receipt(worker, {}, submission), final)
+            second = {"key": "k", "job": "second"}
+            self.assertEqual(self.bridge._receipt(worker, {}, second)["result"], "draft_pending")
 
     def test_wait_limits_and_cancel_during_lock_contention(self):
         self.bridge.worker = worker = portable.Worker(self.server, {}, None, None, None, None, None)
@@ -101,6 +155,29 @@ class FramingTests(unittest.TestCase):
               patch.object(client.socket, "socketpair", side_effect=AssertionError),
               patch.object(wake_transports, "dispatch", side_effect=AssertionError)):
             self.assertTrue(all(cloud.self_test(self.server).values()))
+
+    def test_stalled_single_frame_does_not_need_another_request_to_stop(self):
+        incoming, sender = os.pipe()
+        receiver, output = os.pipe()
+        with (os.fdopen(incoming, "rb") as source, os.fdopen(sender, "wb", buffering=0) as write,
+              os.fdopen(receiver, "rb"), os.fdopen(output, "wb") as sink,
+              patch.object(cloud, "WRITE_TIMEOUT", 0.25), cloud._outbound(sink) as connection):
+            protocol = cloud.Protocol(self.bridge, *connection)
+            done = threading.Event()
+
+            def run():
+                try:
+                    protocol.run(source)
+                except BrokenPipeError:
+                    done.set()
+
+            with patch.object(self.bridge, "status", return_value={"data": "x" * (2 * 1024 * 1024)}):
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                write.write(b'{"id":"first","method":"status"}\n')
+                self.assertTrue(done.wait(3))
+                thread.join(1)
+            self.assertTrue(protocol.stopped)
 
     def test_legacy_site_uses_current_lease_not_new_route(self):
         self.bridge.capabilities = {"serverStatus": False}
@@ -154,6 +231,26 @@ class PreflightTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
 
+    def test_closed_output_ends_paired_worker_even_with_open_input(self):
+        agent = self.site.owner.api("/api/agents", {"name": "Pipe", "requestId": uid()})
+        code = self.site.owner.api("/api/agents/" + agent["id"] + "/pair", {"requestId": uid()})["code"]
+        with subprocess.Popen(self.command, cwd=self.site.home, env=self.env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                self.assertEqual(json.loads(proc.stdout.readline())["event"], "awaiting_pair")
+                proc.stdin.write(cloud._encode({"id": "p", "method": "pair", "params": {"code": code}}) + b"\n")
+                proc.stdin.flush()
+                self.assertTrue(json.loads(proc.stdout.readline())["result"]["paired"])
+                proc.stdout.close()
+                proc.stdin.write(b'{"id":"w","method":"wait","params":{"timeout":1}}\n')
+                proc.stdin.flush()
+                self.assertEqual(proc.wait(timeout=10), 0)
+                self.assertFalse(proc.stdin.closed)
+                self.assertNotIn(code.encode(), proc.stderr.read())
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     def test_storage_failure_does_not_consume_code(self):
         site = self.site
         agent = site.owner.api("/api/agents", {"name": "isolated", "requestId": uid()})
@@ -194,6 +291,9 @@ class PreflightTests(unittest.TestCase):
                 draft, = site.owner.api("/api/rooms/" + site.a)["drafts"]
                 site.owner.action(site.a, "ai.draft", {"id": draft["id"], "approve": True})
                 site.eventually(lambda: bridge.status()["coldVerified"])
+                current = server.agent_status()
+                with patch.object(server, "agent_status", return_value=dict(current, lastReply=None)):
+                    self.assertTrue(bridge.status()["coldVerified"])
                 model.assert_called_once()
             finally:
                 bridge.close()
