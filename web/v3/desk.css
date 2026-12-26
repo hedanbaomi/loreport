@@ -354,7 +354,10 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
 @media (max-width: 480px) {
   .table-caption .rule-badge { display: none; }
   .table-caption:has(.connection:not([hidden])) h1 { display:none; }
-  [data-view="table"] .table-caption h1 { font-size: 16px; }
+  [data-view="table"] .table-caption h1 {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    font-size: 16px; line-height: 1.2; white-space: normal; overflow-wrap: anywhere;
+  }
 }
 @media (max-width: 385px) {
   .channel-current {
@@ -375,6 +378,13 @@ button.tool-key[aria-pressed=true],button.tool-key[aria-pressed=true]:hover:not(
   .tool-key svg { display: none; }
   button.tool-key { min-height: 34px; padding: 2px; }
   .journal-pane .stage-composer { margin-bottom: 3px; padding-block: 3px; }
+}
+@media (max-height: 420px) and (max-width: 920px) {
+  .first-line { padding: 4px 0; }
+  .first-line > svg { display: none; }
+  .first-line strong { font-size: 20px; }
+  .first-line p { margin: 4px 0 8px; }
+  .first-actions .quiet { flex-basis: auto; }
 }
 .table-reviews:not([hidden]) { display:flex; align-items:center; flex:none; gap:5px; }
 .table-reviews button.review-link {
