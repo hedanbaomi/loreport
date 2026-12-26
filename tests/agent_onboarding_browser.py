@@ -29,6 +29,30 @@ def shorten_window(route):
     route.fulfill(response=response, json=result)
 
 
+def direct_only_pairing(base, browser):
+    page = browser.new_page()
+    register(page, base, "私聊接入验收")
+    agent = page.request.post(base + "api/agents", data={"name": "私聊旅伴", "requestId": str(uuid4())}).json()
+    agent.update(activeRoom=None, activeSeat=None, loungeVisible=False, directReady=True,
+                 paired=True, online=False, connecting=False, bridge=None)
+    page.route(base + "api/agents", lambda route: route.fulfill(json={"agents": [agent], "legacy": []}))
+    pair_url = f"{base}api/agents/{agent['id']}/pair"
+    requests = []
+    page.on("request", lambda request: requests.append(request.url) if request.url == pair_url else None)
+    page.goto(base + "#agents")
+    expect(page.locator("[data-agent-status]")).to_contain_text("私聊在线")
+    page.locator("[data-agent-pair]").click()
+    dialog = page.get_by_role("dialog", name="连接 Agent · 私聊旅伴")
+    expect(dialog.locator("[data-pair-status]")).to_contain_text("私聊设备已就绪")
+    field = dialog.get_by_label("发给 Agent 的接入文字")
+    assert "本段没有配对码" in field.input_value() and not requests
+    agent["pairingPending"] = True
+    dialog.get_by_role("button", name="生成新配对码").click()
+    expect(field).to_have_value(re.compile("一次性配对码：a1_"))
+    assert requests == [pair_url]
+    page.close()
+
+
 def cloud_pairing(base, browser):
     context = browser.new_context()
     isolate_clipboard(context)
@@ -406,6 +430,7 @@ if __name__ == "__main__":
                 "--no-proxy-server",
             ],
         )
+        direct_only_pairing(base, browser)
         cloud_pairing(base, browser)
         step_through_pairing(base, browser)
         remote_http(base, browser)
