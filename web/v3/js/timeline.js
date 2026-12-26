@@ -1234,6 +1234,7 @@ export function createStageTimeline({
 
     emptyPlaceholder.hidden = items.length > 0;
     let newlyAppendedCount = 0;
+    let previous = noMatchPlaceholder;
 
     for (const item of items) {
       const key = String(item.id);
@@ -1243,25 +1244,20 @@ export function createStageTimeline({
 
       const existing = renderedEvents.get(key);
       if (existing) {
+        previous = existing.node;
         if (existing.digest !== digest) {
           populateEventNode(existing.node, item, canManageChat);
           existing.digest = digest;
         }
       } else {
         const node = buildEventNode(item);
-        timelineList.appendChild(node);
+        // A full snapshot can restore an old event between two unchanged messages.
+        previous.after(node);
+        previous = node;
         renderedEvents.set(key, { node, digest });
-        if (typeof item.id === "number" && item.id > lastSeenMaxId) {
-          newlyAppendedCount += 1;
-        } else if (item._isControl) {
-          newlyAppendedCount += 1;
-        }
+        if (item._isControl || item.id > lastSeenMaxId) newlyAppendedCount += 1;
       }
-    }
-
-    const numericIds = items.filter((i) => typeof i.id === "number").map((i) => i.id);
-    if (numericIds.length) {
-      lastSeenMaxId = Math.max(lastSeenMaxId, ...numericIds);
+      if (typeof item.id === "number" && item.id > lastSeenMaxId) lastSeenMaxId = item.id;
     }
 
     applySearchFilter();
