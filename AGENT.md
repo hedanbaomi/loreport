@@ -26,7 +26,7 @@
 | `notices.py`、`web/v3/notices.js` | 本站公告与固定项目源。官方资格只在当前进程验证，不能根据请求 Host、账户自报或复制的数据库授予。网络请求不得持有 SQLite 事务。 |
 | `tools/pack_release.py`、`tools/release/` | 从指定 Git 提交生成发布包，平台依赖固定摘要。升级只在本机显式执行。不要打包工作树、数据、开发凭据或测试记录。见[发布说明](docs/releases.md)。 |
 | `site_updates.py`、`release_info.py` | `server.py` 启动后台检查官方 `main` 或正式版，不持有数据库连接。网页提醒只给本机绑定且授权仍有效的管理账号。不可把版本号写入公开公告、公开设置或 AI 上下文。 |
-| `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报和服务端回帖结果投影 |
+| `agent_accounts.py` | 大厅 AI 身份、一次性配对码、跨房派发、活动席位租约、设备上报、服务端回帖结果投影和单个 AI 的移除预览与确认 |
 | `web_pairing.py`、`bridge/web_approval.py` | [网页确认配对](docs/web-pairing.md)。短期授权记录随 `RoomRuntime` 事务提交，只保留摘要。持有人确认后仍须核对原申请和席位快照，凭据只领取一次。 |
 | `campaign_library.py`、`library_ingest.py`、`web/library.js` | 战役资料库。以房间 ID 和文件 ID 联合查找。ZIP 在内存中校验，虚拟路径不得用于主机文件读写。AI 查阅还要核验租约、任务和资料版本。 |
 | `helpers.py`、`loreport_cli/helper.py`、`web/helpers.js` | 辅助 Agent 的单房间授权、无 Cookie 下载客户端和授权管理面板。读取不得超出本人和所选席位的共同可见范围。代操作按白名单走真人席位，禁止代演和凭证混用。 |
@@ -151,6 +151,7 @@
 | 规则版本、桥接和客户端 | `py -3.11 -B -m unittest discover -s tests -k test_rule_profiles. -k test_rule_cli. -k test_rule_bundle_cli. -k test_rule_guide_bridge. -k test_edition_encounters. -k test_helper_encounter_cli.`。在临时站点运行 `tests/rule_profile_browser.py`、`tests/rule_dice_browser.py`、`tests/rule_dice_live_browser.py`、`tests/rules_tactical_browser.py` 和 `tests/rule_drafts_browser.py`。后面三项可传 `--screenshots 目录`。 |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 个人卡库、战役带入和编辑器 | `py -3.11 -B -m unittest discover -s tests -p test_character_library.py -v`、`py -3.11 -B tests/personal_cards_browser.py`、`py -3.11 -B tests/vault_editor_browser.py` |
+| 移除大厅 AI | `py -3.11 -B -m unittest discover -s tests -p test_agent_removal.py -v` 和 `py -3.11 -B tests/agent_removal_browser.py`。用临时身份验证同名隔离、跨房清理和主持交接。 |
 | 删除账号与房主交接 | `py -3.11 -B -m unittest discover -s tests -p test_account_deletion.py -v` 和 `py -3.11 -B tests/admin_browser_acceptance.py`，仅用临时站点 |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |
 | 云端兼容 | `py -3.11 -B -m unittest discover -s tests -p "test_cloud_stdio*.py" -v`、`py -3.11 -B tests/agent_onboarding_browser.py`。Linux 补跑真实 PTY 测试。HTTPS 夹具使用已有 OpenSSL 签发一次性证书。独立唤醒只用模拟调度，真实模型需另获授权。 |

@@ -829,7 +829,6 @@ def _handover_legacy(con, state, seat, admin):
 
 def remove_account(con, state, user_id, agent_ids):
     """Reconcile an entire account, preserving other owners' seats and the room archive."""
-    rid = state["id"]
     removed = []
     for seat in state["seats"].values():
         owned = seat["owner"] == user_id
@@ -838,9 +837,7 @@ def remove_account(con, state, user_id, agent_ids):
             raise ValueError("AI 席位与账号的归属不一致，已取消删除")
         if not owned and seat["admin"] != user_id:
             continue
-        sid = seat["id"]
         if owned:
-            con.execute("DELETE FROM receipts WHERE room=? AND seat=?", (rid, sid))
             removed.append(seat)
         else:
             # A legacy AI may be managed by someone other than its owner.
@@ -852,24 +849,30 @@ def remove_account(con, state, user_id, agent_ids):
             (s for s in state["seats"].values() if s["owner"] != user_id and s["role"] == "kp"),
             removed[0],
         )
-        commands = Commands(con, state, actor)
-        # Remove AI first so no in-flight action can migrate back to the lounge.
-        for seat in sorted(removed, key=human):
-            commands._remove_seat(seat)
-        if "game" in state:
-            # Keep character data and ledger entries, but release active bindings.
-            departed = {seat["id"] for seat in removed}
-            game_state = state["game"]
-            for card in game_state.get("cards", {}).values():
-                if card.get("seat") in departed:
-                    card["seat"] = None
-            if "collectedSeats" in game_state:
-                game_state["collectedSeats"] = [
-                    sid for sid in game_state["collectedSeats"] if sid not in departed
-                ]
+        remove_owned_seats(con, state, actor, removed)
     # Saving advances the room revision and refreshes the roster. Affected
     # leases are revoked above. Historical DM visibility is unchanged, so
     # do not invalidate other seats' in-flight work via accessRevision.
+
+
+def remove_owned_seats(con, state, actor, removed):
+    """Permanently release seats after removing their lobby registrations."""
+    commands = Commands(con, state, actor)
+    # Remove AI first so no in-flight action can migrate back to the lounge.
+    for seat in sorted(removed, key=human):
+        con.execute("DELETE FROM receipts WHERE room=? AND seat=?", (state["id"], seat["id"]))
+        commands._remove_seat(seat)
+    if "game" in state:
+        # Keep character data and ledger entries, but release active bindings.
+        departed = {seat["id"] for seat in removed}
+        game_state = state["game"]
+        for card in game_state.get("cards", {}).values():
+            if card.get("seat") in departed:
+                card["seat"] = None
+        if "collectedSeats" in game_state:
+            game_state["collectedSeats"] = [
+                sid for sid in game_state["collectedSeats"] if sid not in departed
+            ]
 
 
 def issue_key(con, room, seat, kind="credential", *, expires=None):

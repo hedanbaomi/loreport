@@ -48,14 +48,14 @@ class RoomRuntime:
         """Called under the runtime lock only after SQLite has committed."""
         for rid, bucket in list(self._records.items()):
             for record_id, record in list(bucket.items()):
-                if (record.get("actor") == user_id or record.get("admin") == user_id
-                        or (rid, record.get("seat")) in seats):
+                by_user = user_id is not None and user_id in (record.get("actor"), record.get("admin"))
+                if by_user or (rid, record.get("seat")) in seats:
                     del bucket[record_id]
             if not bucket:
                 del self._records[rid]
         self._clear_seats(seats)
         for key, (_, request) in list(self._web_pairings.items()):
-            if request["owner"] == user_id or request["agentId"] in agent_ids:
+            if (user_id is not None and request["owner"] == user_id) or request["agentId"] in agent_ids:
                 del self._web_pairings[key]
         for bucket in (self._agent_reports, self._agent_replies):
             for key in list(bucket):
@@ -128,6 +128,7 @@ class RuntimeTransaction:
                     del self._agent_moves[key]
 
     def forget_account(self, user_id, agent_ids, seats):
+        """With no human user, forget only the specified AI identities and seats."""
         self._require_write()
         with self._private_guard():
             self._forgotten.append((user_id, agent_ids, seats))

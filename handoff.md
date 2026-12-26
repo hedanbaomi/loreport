@@ -2,14 +2,23 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-26（战役场内回顾）
+## 当前交接点 · 2026-12-26（从大厅移除已连接的 AI）
+
+- 基于 `origin/main` 的 `d993d41`，在独立工作树 `codex/remove-connected-agent` 开发。`web/agents.js` 与 `web/v3/club.css` 在「我的 AI」提供「移除 AI」。先预览房间范围并核对名称，同名时显示 ID 尾号。旧名称含换行时输入尾号确认。只换设备仍用「断开设备」。请求回执缺失时只查列表核实。
+- `server.py`、`agent_accounts.py` 增加持有人专用 `remove-preview` 和 `remove`。`admin.py` 共用可用主持判断，`room.py` 共用永久离席清理，`room_runtime.py` 在提交后只清除目标 AI 的授权和运行状态。保留房间历史与角色卡。站内私聊保留记录，关闭入口并取消未完成投递，新身份不继承。没有数据库迁移、桥接协议或安装包改动。详见 [API](docs/frontend-api.md#lobby-agents)、[操作说明](docs/handbook.md#remove-lobby-agent)。
+- Windows Python 3.11，`PYTHONPATH=tests`，运行 `py -3.11 -B -m unittest -v test_agent_removal test_agent_accounts test_account_deletion test_admin test_agent_report test_async_server test_cloud_stdio_live test_cloud_stdio_recovery test_helpers test_media test_room test_room_concurrency test_room_hot_paths test_runtime_handover test_runtime_privacy test_social test_social_bridge test_web_pairing test_web_pairing_live`，187 项通过、0 跳过。覆盖在线领单后移除、迟到回帖、未领取网页授权、同名隔离、未授权、重复提交、交接、事务回滚、归档、私聊和头像。
+- 临时站点运行 `py -3.11 -B tests/agent_removal_browser.py --screenshots OUT` 以及 `lobby_agents_browser.py`、`agent_onboarding_browser.py`、`hosts_browser.py`、`web_pairing_browser.py`、`admin_browser_acceptance.py OUT`，6 组 Chrome 验收通过、0 跳过。新增脚本验证 1440 和 320 像素宽度、已在线席位、取消、过期确认、错误回执、响应丢失和重复名称。改动文件 Ruff、`node --check web/agents.js` 及 `git diff --check` 通过。
+- PR #52 审查中复现慢预览关闭后仍锁住管理按钮。关闭时中止预览，移除和只读核对各限 15 秒。重跑 `py -3.11 -B tests/agent_removal_browser.py --screenshots OUT`，1 组通过，0 跳过。另用临时站点拦截提交和结果核对，30.39 秒后可关闭并恢复操作，只有一次移除请求。现有 main 的 `py -3.11 -B -m unittest -v test_game` 28 项和 `py -3.11 -B tests/recap_browser.py` 1 组均通过，0 跳过。
+- 仅用隔离站点和测试身份做移除验收。发布时从经过审查的合并提交打包。生产检查仅核对版本、公开文件及未登录时的访问控制，不使用玩家的 AI 验证移除。
+
+## 上一交接点 · 2026-12-26（战役场内回顾）
 
 - 分支 `codex/session-recap` 基于 `d489a84`。在战役主频点「回顾」，可按本地日期和场内发言、公开骰点、其他系统记录筛选，每页 20 条。选中后清除频道搜索并聚焦原文，保留输入草稿。取消不清除搜索。仅使用当前席位已加载的公开事件。只有仍关联可见系统事件的公开骰点归入骰点类，旧版未关联记录保留在其他系统记录内。
 - `web/v3/js/timeline.js`、`web/v3/table.js` 负责筛选、跳转和换席清理，样式在 `web/v3/css/timeline.css` 和 `web/v3/desk.css`。已更新 README、手册和 `tests/recap_browser.py`。没有改动 HTTP、权限、桥接协议或静态文件白名单。
 - Windows Python 3.11 运行 `py -3.11 -B -m unittest discover -s tests -p test_room.py -v`，7 项通过、0 跳过。运行 `py -3.11 -B tests/recap_browser.py`，1 组通过、0 跳过。两个改动的 JS 文件均通过 `node --check`。
 - 在隔离站点以两个角色补测 5 组场景，全部通过、0 跳过。手机布局脚本 `tests/phone_table_browser.py` 的 exercise 在 8 种视口和 2 组交互中通过、0 跳过。覆盖无结果、跨日、翻页、暗骰和私聊排除、修订、隐藏、角色切换、输入草稿及回到最新。未做实体手机或生产验收。若后续修改场内消息组件，请复跑回顾与手机布局两组浏览器测试。
 
-## 上一交接点 · 2026-12-26（云端 Agent 网络时限与诊断）
+## 历史交接点 · 2026-12-26（云端 Agent 网络时限与诊断）
 
 - 以 `ddbfb94` 为基线在独立工作树 `codex/cloud-network` 开发。旧包 `24bb413b…8916c27` 的清单预检有两次 8 秒尝试及 1 秒间隔。Windows Python 3.12.13 在受控代理下分别延迟 CONNECT 和首字节，复现 17.469 与 17.500 秒退出。无法从旧报错定位用户实际链路卡点。参见[网络诊断和重现步骤](docs/cloud-network.md)。
 - `bridge/network.py`、`client.py`、`cloud_probe.py`、`cloud_stdio.py`、`agent_setup.py` 及 `web_approval.py` 实现云端独立预算、匿名阶段测量、可取消网络调用、代理和 TLS 拒绝处理。前台默认不监听本机端口，保持内存凭据。`server.py` 提供动态健康响应及同授权的只读回执，`social.py` 复用原私聊校验。安装器、接入提示、打包清单和维护文档同步更新。无数据库结构变更。
