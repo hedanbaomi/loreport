@@ -60,7 +60,7 @@ function newGame(initial, visit) {
       ...buildCreateRoomPayload({ name: data.get("name"), ruleset: selected.code, rule: data.get("rule") }),
       ...editor.payload(),
     });
-    if (dialog.open) visit(result.id);
+    visit(result.id, dialog);
   });
   dialog.showModal();
   name.focus();
@@ -86,7 +86,7 @@ function joinGame(visit) {
   const form = el("form", { class: "vertical" }, field("邀请码", code), field("桌内席位名（选填）", seatName));
   handleForm(form, "加入战役", async (data) => {
     const result = await api.joinRoom(data.get("invite"), data.get("name"));
-    if (dialog.open) visit(result.id);
+    visit(result.id, dialog);
   });
   area.append(form);
   dialog.showModal();
@@ -97,8 +97,10 @@ const archived = (r) => Boolean(r.archived || r.siteArchived);
 const roomUrl = (id) => "#room/" + encodeURIComponent(id);
 
 export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onAuthInvalid, agents, cards, friends, contact, count: inboxCount, onCounts, intent }) {
-  const visit = (id) => {
-    if (current()) visitRoom(id);
+  const visit = (id, dialog) => {
+    if (!current()) return;
+    if (dialog && !dialog.open) return refreshRooms();
+    visitRoom(id);
   };
   const safeAuthInvalid = (err) => {
     if (current()) onAuthInvalid?.(err);
@@ -167,16 +169,21 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
   } catch {}
   let recent = campaigns.find((r) => r.id === last && !archived(r)) ?? campaigns.find((r) => !archived(r));
 
+  let refreshRevision = 0;
   async function refreshRooms() {
+    const revision = ++refreshRevision;
     try {
       const session = await api.getMe();
-      if (!current() || !Array.isArray(session.rooms)) return;
+      if (!current() || revision !== refreshRevision) return;
+      if (!Array.isArray(session.rooms)) throw new Error("战役列表不完整");
       allRooms = session.rooms;
       campaigns = allRooms.filter((r) => r.type !== "lounge");
       recent = campaigns.find((r) => r.id === last && !archived(r)) ?? campaigns.find((r) => !archived(r));
       draw();
-    } catch {
-      // ignore transient refresh failure
+    } catch (err) {
+      if (!current() || revision !== refreshRevision) return;
+      if (err.status === 401) safeAuthInvalid(err);
+      else toast("战役列表更新失败，请刷新页面核对已完成的操作。", "error");
     }
   }
   const query = el("input", { type: "search", placeholder: "搜索战役", "aria-label": "搜索战役" });
