@@ -135,7 +135,7 @@ class Approval:
                     break
                 if not (type(exc) is client.TransportError and not exc.__cause__) and not network.classify(exc, "")[1]:
                     raise
-                self.delay = max(interval, min(60, self.delay * 2))
+                self.delay = max(interval, getattr(exc, "retry_after", None) or 0, min(60, self.delay * 2))
                 continue
             if self.stopping.is_set():
                 break

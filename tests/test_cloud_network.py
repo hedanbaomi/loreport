@@ -220,23 +220,58 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(send.call_args.args[4], "/api/bridge/action")
             send.assert_called_once()
 
-    def test_missing_inactive_reply_receipt_does_not_block_new_tasks(self):
-        job = {"id": "old", "step": 0}
-        data = {"job": job["id"], "text": "fixture"}
+    def test_inactive_reply_receipt_unavailable_does_not_block_new_tasks(self):
         self.policy.receipts = True
-        with tempfile.TemporaryDirectory() as temp, patch.object(
-            self.server._api_pool, "request", side_effect=[TimeoutError(), raw({"found": False}), raw({"found": False})],
-        ) as send:
-            with self.assertRaises(client.TransportError):
-                self.server.action("bridge.reply", data, "job:old")
-            adapter = client.FileAdapter(temp, strict_access=True)
-            key = adapter.exchange_key(job)
-            adapter.pending_replies[key] = (job, data)
-            adapter.reconcile(self.server, [{"id": "next"}])
-            self.assertEqual(adapter.receipts[key], {"result": "unknown"})
-            self.assertNotIn(key, adapter.pending_replies)
+        self.policy.profile = network.Profile(retries=0)
+        missing = [raw({"found": False}), client.HTTPFailure(404), client.HTTPFailure(503), TimeoutError()]
+        for index, lookup in enumerate(missing):
+            job = {"id": f"old{index}", "step": 0}
+            data = {"job": job["id"], "text": "fixture"}
+            with (self.subTest(index=index), tempfile.TemporaryDirectory() as temp,
+                  patch.object(self.server._api_pool, "request", side_effect=[
+                      TimeoutError(), raw({"found": False}), lookup,
+                  ]) as send):
+                with self.assertRaises(client.UnconfirmedAction):
+                    self.server.action("bridge.reply", data, "job:" + job["id"])
+                adapter = client.FileAdapter(temp, strict_access=True)
+                key = adapter.exchange_key(job)
+                adapter.pending_replies[key] = (job, data)
+                adapter.reconcile(self.server, [{"id": "next"}])
+                self.assertEqual(adapter.receipts[key], {"result": "unknown"})
+                self.assertNotIn(key, adapter.pending_replies)
+                self.assertEqual([c.args[4] for c in send.call_args_list],
+                                 ["/api/bridge/action", "/api/bridge/receipt", "/api/bridge/receipt"])
+
+    def test_expired_lease_during_receipt_still_requests_reattachment(self):
+        self.policy.receipts = True
+        args = ("bridge.reply", {"job": "old", "text": "fixture"}, "job:old")
+        with patch.object(self.server._api_pool, "request", side_effect=[
+            TimeoutError(), client.HTTPFailure(401), raw({"found": False}),
+        ]) as send:
+            with self.assertRaises(client.HTTPFailure) as denied:
+                self.server.action(*args)
+            self.assertEqual(denied.exception.status, 401)
+            with self.assertRaises(client.UnconfirmedAction):
+                self.server.action(*args)
             self.assertEqual([c.args[4] for c in send.call_args_list],
                              ["/api/bridge/action", "/api/bridge/receipt", "/api/bridge/receipt"])
+
+    def test_proxy_cooldown_cannot_turn_an_unsent_write_into_an_uncertain_write(self):
+        self.policy.receipts = True
+        args = ("game.roll", {"expression": "1d20"}, "unsent")
+
+        def denied(*args):
+            network.current().mark("proxyTunnel")
+            raise client.ProxyTunnelError(429, retry_after=120)
+
+        with patch.object(self.server._api_pool, "request", side_effect=denied) as send:
+            for _ in range(2):
+                with self.assertRaises(client.TransportError) as error:
+                    self.server.action(*args)
+                self.assertTrue(error.exception.before_send)
+                self.assertEqual(error.exception.retry_after, 120)
+                self.assertFalse(self.server._uncertain_actions)
+            send.assert_called_once()
 
     def test_uncertain_action_only_reads_until_exact_receipt_is_visible(self):
         self.policy.receipts = True

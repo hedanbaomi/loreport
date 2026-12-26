@@ -156,10 +156,18 @@ class WebOptionsTests(unittest.TestCase):
         self.env.update(NO_PROXY="*", PYTHONUTF8="1", PYTHONPATH=str(site.home))
 
     def invoke(self, args):
-        result = subprocess.run([*self.site.command, *args], env=self.env, cwd=self.site.home,
-                                capture_output=True, timeout=15, input=b"")
-        self.assertFalse(any(marker in result.stdout + result.stderr for marker in (b"wp1_", b"at1_", b"Traceback")))
-        return json.loads(result.stdout)
+        with subprocess.Popen([*self.site.command, *args], env=self.env, cwd=self.site.home,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                if args[0] == "doctor":
+                    child.stdin.close()
+                child.wait(timeout=15)
+                output, errors = child.stdout.read(), child.stderr.read()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assertFalse(any(marker in output + errors for marker in (b"wp1_", b"at1_", b"Traceback")))
+        return json.loads(output)
 
     def test_invalid_network_limits_stop_before_any_grant(self):
         for name, value in (

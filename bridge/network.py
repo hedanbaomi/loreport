@@ -235,13 +235,18 @@ class Network:
         probe = kind in ("manifest", "health", "legacyApi")
         for number in range(retries + 1):
             # Long polling, reconnect and heartbeat share /state but not a socket.
-            if endpoint:
-                with self._lock:
-                    until, status = self._cooldowns.get(endpoint, (0, None))
+            with self._lock:
+                # A CONNECT limit covers this site's tunnel, including writes
+                # on other routes. Never misreport it as an origin response.
+                for key in ("proxyTunnel", endpoint):
+                    if key not in self._cooldowns:
+                        continue
+                    until, status = self._cooldowns[key]
                     remaining = until - time.monotonic()
                     if remaining > 0:
-                        raise client.HTTPFailure(status, retry_after=math.ceil(remaining))
-                    self._cooldowns.pop(endpoint, None)
+                        failure = client.ProxyTunnelError if key == "proxyTunnel" else client.HTTPFailure
+                        raise failure(status, retry_after=math.ceil(remaining))
+                    del self._cooldowns[key]
             attempt = Attempt(self, kind, min(deadline, time.monotonic() + duration))
             token = _current.set(attempt)
             try:
@@ -259,6 +264,7 @@ class Network:
                 # writing begins, even an immediate reset has unknown outcome.
                 if isinstance(exc, client.TransportError) and attempt.stage in ("dns", "connect", "proxyTunnel", "tls"):
                     exc.before_send = True
+                    exc.stage = attempt.stage
                 if error in ("network_policy", "proxy_configuration", "proxy_denied", "tls_certificate") or (
                     error == "access_denied" and status in (403, 407, 451) and kind in ("poll", "sync", "authority", "admission")
                 ):
@@ -267,11 +273,12 @@ class Network:
                 record = dict(attempt.record(error, transient, status), attempt=number + 1)
                 if advice is not None:
                     record["retryAfterSeconds"] = advice
-                    if endpoint and transient and advice > 0:
+                    key = "proxyTunnel" if attempt.stage == "proxyTunnel" else endpoint
+                    if key and transient and advice > 0:
                         with self._lock:
                             until = time.monotonic() + advice
-                            if self._cooldowns.get(endpoint, (0, None))[0] < until:
-                                self._cooldowns[endpoint] = (until, status)
+                            if self._cooldowns.get(key, (0,))[0] < until:
+                                self._cooldowns[key] = (until, status)
                 if probe:
                     self.measurements.append(record)
                 delay = max(advice or 0, 2**number + random.uniform(0, 0.5))

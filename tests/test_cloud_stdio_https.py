@@ -41,6 +41,7 @@ class CloudStdioHTTPSTests(unittest.TestCase):
         clients = self.clients = []
         refuse_manifest = self.refuse_manifest = threading.Event()
         deny_tunnel = self.deny_tunnel = threading.Event()
+        throttle_tunnel = self.throttle_tunnel = threading.Event()
         stalled = self.stalled = threading.Event()
         proxy_auth = self.proxy_auth = []
         origin_auth = self.origin_auth = []
@@ -91,6 +92,12 @@ class CloudStdioHTTPSTests(unittest.TestCase):
                     return
                 tunnels.append(self.path)
                 proxy_auth.append("Proxy-Authorization" in self.headers)
+                if throttle_tunnel.is_set():
+                    self.send_response_only(429, "private throttle reason")
+                    self.send_header("Retry-After", "120")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if deny_tunnel.is_set():
                     self.send_error(407, "private proxy login")
                     return
@@ -224,9 +231,25 @@ class CloudStdioHTTPSTests(unittest.TestCase):
                     proc.kill()
         self.assertEqual(self.hits.count(("POST", "/api/bridge/agent-pair")), 1)
 
+    def activation_error(self, command, data=""):
+        # Foreground EOF cancels preflight. Keep stdin open until we get the actual failure.
+        with subprocess.Popen(command, cwd=self.site.root, env=self.site.env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8") as child:
+            try:
+                if data:
+                    child.stdin.write(data)
+                    child.stdin.flush()
+                child.wait(timeout=20)
+                result = subprocess.CompletedProcess(command, child.returncode, child.stdout.read(), child.stderr.read())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        self.assert_clean(result.stdout + result.stderr)
+        return result
+
     def test_forbidden_manifest_is_not_a_connection_timeout_or_a_grant(self):
         self.refuse_manifest.set()
-        result = self.run_bundle([*self.foreground, "--pair-mode", "web", "--agent-id", self.agent_id])
+        result = self.activation_error([*self.foreground, "--pair-mode", "web", "--agent-id", self.agent_id])
         self.assertNotEqual(result.returncode, 0)
         report = json.loads(result.stdout)
         self.assertTrue(report["capabilities"]["httpsOutbound"])
@@ -278,6 +301,18 @@ class CloudStdioHTTPSTests(unittest.TestCase):
         self.assertNotIn("private", denied.stdout + denied.stderr)
         self.assertEqual(len(self.tunnels), 1)
 
+    def test_connect_retry_after_exceeds_the_entire_probe_budget(self):
+        self.throttle_tunnel.set()
+        result = self.run_bundle([*self.site.command, "doctor", *self.flags, "--network-diagnostics",
+                                  "--network-deadline", "4", "--network-retries", "1"])
+        self.assertEqual(result.returncode, 1)
+        net = json.loads(result.stdout)["networkDiagnostics"]
+        self.assertEqual((net["failureStage"], net["errorType"], net["httpStatus"], net["retryAfterSeconds"]),
+                         ("proxyTunnel", "rate_limited", 429, 120))
+        self.assertEqual(len(self.tunnels), 1)
+        self.assertEqual(self.hits, [])
+        self.assertNotIn("private", result.stdout + result.stderr)
+
     def test_measured_timeout_reports_config_without_starting_web_grant(self):
         self.stalled.set()
         command = [*self.site.command, "doctor", *self.flags, "--network-diagnostics", "--self-test",
@@ -306,7 +341,8 @@ class CloudStdioHTTPSTests(unittest.TestCase):
                         [*self.foreground, "--pair-mode", "web", "--agent-id", self.agent_id]):
             with self.subTest(mode=command[2]):
                 self.tunnels.clear()
-                result = self.run_bundle(command, pair + "\n")
+                invoke = self.run_bundle if "doctor" in command else self.activation_error
+                result = invoke(command, pair + "\n")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(len(self.tunnels), 1)
                 self.assertEqual(self.hits, [])

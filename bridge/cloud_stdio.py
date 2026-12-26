@@ -448,11 +448,44 @@ def _outbound(stream):
         writer.join(timeout=2)
 
 
-def _incoming(source, connected):
-    """An idle stdin must not keep a seat online after stdout has failed."""
-    if connected is None:
-        yield from _lines(source)
-        return
+class _PreflightInput:
+    """Observe termination only. All other frames stay queued until the site is verified."""
+
+    def __init__(self, policy, web):
+        self.policy = policy
+        self.web = web
+        self.ready = threading.Event()
+        self.closed = False
+        self.prefed = False
+        self.overflow = False
+        self.shutdown = None
+
+    def observe(self, line):
+        if self.ready.is_set() or self.shutdown is not None:
+            return
+        self.prefed = True
+        if line is None:
+            return
+        try:
+            request = json.loads(line.decode("utf-8"), object_pairs_hook=_object)
+        except (ValueError, RecursionError, ProtocolError):
+            return
+        if (isinstance(request, dict) and request.get("method") == "shutdown"
+                and _identifier(request.get("id")) and request.get("params", {}) == {}
+                and not set(request) - {"id", "method", "params"} and not self.ready.is_set()):
+            self.shutdown = request["id"]
+            self.policy.stop()
+
+    def eof(self):
+        self.closed = True
+        # An explicit direct-mode batch can close its write end before receiving replies.
+        if not self.ready.is_set() and (self.web or not self.prefed):
+            self.policy.stop()
+
+
+@contextlib.contextmanager
+def _input_reader(source, preflight=None):
+    """One bounded queue spans anonymous preflight and the foreground protocol."""
     inbox = queue.Queue(maxsize=4)
     eof = object()
     stopped = threading.Event()
@@ -472,16 +505,26 @@ def _incoming(source, connected):
             # Do not hold sys.stdin's buffered lock while blocked at shutdown.
             with os.fdopen(fd, "rb", buffering=0) as raw:
                 for line in _lines(raw):
+                    if preflight:
+                        preflight.observe(line)
+                        # The consumer cannot drain anything until the probe
+                        # finishes. Fail closed instead of hiding shutdown/EOF
+                        # behind a full queue or dropping a queued command.
+                        if inbox.full() and not preflight.ready.is_set():
+                            if preflight.shutdown is None:
+                                preflight.overflow = True
+                                preflight.policy.stop()
+                            return
                     if not enqueue(line):
                         return
         except OSError:
             pass
         finally:
+            if preflight:
+                preflight.eof()
             enqueue(eof)
 
-    reader = threading.Thread(target=read_frames, name="cloud-input", daemon=True)
-    reader.start()
-    try:
+    def frames(connected):
         while connected():
             try:
                 line = inbox.get(timeout=0.2)
@@ -493,8 +536,20 @@ def _incoming(source, connected):
                 break
             yield line
         raise BrokenPipeError
+
+    threading.Thread(target=read_frames, name="cloud-input", daemon=True).start()
+    try:
+        yield frames
     finally:
         stopped.set()
+
+
+def _incoming(source, connected):
+    if connected is None:
+        yield from _lines(source)
+    else:
+        with _input_reader(source) as frames:
+            yield from frames(connected)
 
 
 class Protocol:
@@ -751,7 +806,7 @@ class Protocol:
                 self.cancel(self.pending[0])
             self.lock.notify_all()
 
-    def run(self, source, *, start=None):
+    def run(self, source=None, *, start=None, frames=None, batch=False):
         # A slow authorization request must not block stdio shutdown. Keep
         # startup errors on the main thread for the existing CLI error format.
         startup_error = []
@@ -768,7 +823,8 @@ class Protocol:
             starter.start()
         try:
             connected = (lambda: not self.stopped and not startup_error and self.connected()) if self.connected else None
-            for line in _incoming(source, connected):
+            lines = frames(connected) if frames else _incoming(source, connected)
+            for line in lines:
                 if self.stopped:
                     break
                 self.handle(line)
@@ -782,7 +838,7 @@ class Protocol:
             if not self.stopped:
                 for thread in (starter, self.command):
                     if thread:
-                        thread.join(timeout=0.25)
+                        thread.join(timeout=None if batch else 0.25)
             self.stop()
             if starter:
                 starter.join(timeout=2)
@@ -912,7 +968,23 @@ def run(args, doctor, resolve_wake):
             caps["independentWake"] = "detected" if config else "not_requested"
             step = "site_unreachable"
             caps["requiresListener"] = False
-            caps.update(cloud_probe.check_site(server))
+            preflight = None if doctor else _PreflightInput(server.network, web)
+            if preflight:
+                frames = setup.enter_context(_input_reader(sys.stdin.buffer, preflight))
+            try:
+                caps.update(cloud_probe.check_site(server))
+            except client.BridgeError:
+                if not server.network.stopping.is_set():
+                    raise
+            finally:
+                if preflight:
+                    preflight.ready.set()
+            if server.network.stopping.is_set():
+                if preflight.overflow:
+                    return fail("preflight_queue_full", "Wait for startup before sending more requests.", caps)
+                if preflight.shutdown is not None:
+                    print(json.dumps({"id": preflight.shutdown, "ok": True, "result": {"stopping": True}}), flush=True)
+                return 0
             caps["siteReachable"] = True
             if server.origin[0] == "https":
                 caps["httpsOutbound"] = True
@@ -929,6 +1001,8 @@ def run(args, doctor, resolve_wake):
                     report["checks"] = self_test(server)
                 print(json.dumps(report, ensure_ascii=True), flush=True)
                 return 0
+            if preflight.closed and (web or not preflight.prefed):
+                return 0
             step = "transport_failed"
             bridge = CloudBridge(server, args, config, caps)
             output = sys.stdout.buffer
@@ -941,14 +1015,14 @@ def run(args, doctor, resolve_wake):
                 from .web_approval import Approval
                 step = "web_pairing_failed"
                 bridge.web = Approval(server, args.agent_id, protocol.send)
-                protocol.run(sys.stdin.buffer, start=lambda: bridge.web.start(bridge.connect))
+                protocol.run(frames=frames, start=lambda: bridge.web.start(bridge.connect))
             else:
                 output.write(_encode({"event": "awaiting_pair", "data": {
                     "transport": TRANSPORT, "version": 1, "tokenStore": "memory",
                     "capabilities": caps, "mode": "automatic" if config else "direct",
                 }}) + b"\n")
                 output.flush()
-                protocol.run(sys.stdin.buffer)
+                protocol.run(frames=frames, batch=preflight.closed)
         return 0
     except (KeyboardInterrupt, BrokenPipeError):
         return 0

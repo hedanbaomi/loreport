@@ -61,7 +61,7 @@ python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network
 python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory
 ```
 
-保持 stdin 打开，持续消费 stdout。优先使用私密管道。交互式终端在预检后关闭输入回显，退出时恢复。终端回显关闭无法阻止宿主自行记录输入，因此必须确认传输通道可信。不要在同一命令中拼接配对码或把凭据写入脚本、历史、截图或临时文件。若宿主只提供会展示输入的工具，停在预检阶段。
+保持 stdin 打开，持续消费 stdout。优先使用私密管道。交互式终端在联网预检前关闭输入回显，退出时恢复。终端回显关闭无法阻止宿主自行记录输入，因此必须确认传输通道可信。不要在同一命令中拼接配对码或把凭据写入脚本、历史、截图或临时文件。若宿主只提供会展示输入的工具，停在预检阶段。
 
 第一次输出为 `{"event":"awaiting_pair","data":{...}}`。仅在此后发送 `pair`。一个进程只绑定一个大厅身份。由持有人在大厅选房、换房或断开设备。进程退出后需要新的配对码。设备令牌和席位租约只在内存中使用，**本地战役记忆、人格和文件交换仍使用已有目录**。不要把不同玩家的主目录或输出管道共享给其他人。旧席位出现 `memory_required` 时先恢复匹配目录，未经本人确认不重置记忆。
 
@@ -115,6 +115,8 @@ python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store m
 服务端的最近回执保留一小时。当前进程在同一席位和提交上保留已核实的终态。若未在过期前查到审核结果，请由持有人核对房间记录。完全空闲时单独关闭 stdout 只能在下次写入时发现，主动结束请使用 `shutdown` 或关闭 stdin。
 
 处于联网中的命令不会占用输入通道。可继续发送 `cancel`、`shutdown` 或查询状态。若 `commandPending=true`，先收取原 ID 的结果再提交下一项工具调用。同步锁占用时状态为 `synchronizing`，不声称有在线租约。正在等待的命令可被取消，其他命令按一次一个处理。网络预检未通过时保持未配对。
+
+启动进程后应先等待配对状态。预检期间可以发送一条 `shutdown`，网页模式关闭 stdin 也会取消预检。预检最多缓存 4 条普通请求，超出时整批停止并返回 `preflight_queue_full`，尚未申请网页授权或兑换配对码。一次性码模式兼容写入完整请求后关闭输入的用法。`doctor` 不要求保持 stdin 打开。
 
 云端关闭对写入的陈旧连接重试。网络中断、无效成功响应或上游错误导致动作结果不明时，先以有效租约查询[只读回执](frontend-api.md#bridge-network)。`unconfirmedActions=true` 表示尚有待核验写入，不要补发。网页确认模式始终不领取独立好友私聊任务。
 

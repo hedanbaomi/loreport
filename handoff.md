@@ -10,7 +10,9 @@
 - Windows Python 3.11 用 `py -3.11 -B -m unittest discover -s tests -v` 按模块分四组跑隔离快照，`BYOH_PREVIOUS_SOURCE` 指向 `ddbfb94` 的归档。逐项比对发现清单，118 个模块 1,479 项，1,467 通过、12 跳过、0 失败。WSL Linux Python 3.14.4 用 `python3 -B -m unittest -v` 跑网络、终端、网页配对、打包和平台回归 147 项，全部通过，补齐其中 9 项。剩余 3 项需真实 QQ 环境，未运行。
 - 全量之后修正 HTTP 错误阶段标签并增加断言，空闲验收脚本改用高分辨率计时。最终 Windows 以 `PYTHONPATH=tests` 运行 `py -3.11 -B -m unittest -v test_cloud_stdio_https test_cloud_network test_cloud_network_api test_cloud_network_control test_cloud_stdio_recovery test_agent_download test_agent_download_retry test_web_pairing_transport test_p2_network`，87 项通过。Linux 用同一交付 ZIP 在临时站点运行 `test_web_pairing_live`、`test_cloud_stdio_recovery`、`test_cloud_stdio_https`，19 项通过。分组有重叠，不累加。
 - `python -B tests/cloud_network_latency.py BUNDLE` 四组通过，18 秒 CONNECT、25/40/55 秒首字节均无重试。`py -3.11 -B tests/cloud_network_idle.py` 实测 30.014 秒空等待，第二轮状态查询、取消、复查合计 7.6 ms。另跑 `py -3.11 -B tests/web_pairing_browser.py`、`agent_onboarding_browser.py`、`lobby_agents_browser.py`、`hosts_browser.py` 四组 Chrome 通过。`node --test integrations/deepseek_qq/host.test.mjs tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 34 项通过。核对 240 个运行文件、三种 Colab 清单 74/75/76 项及主包 33 项成员。没有构建正式镜像。
-- 公网只读检查仍为 `ddbfb94`。当前候选是本地包，未提交、未发布或部署。旧站匿名兼容检查报告 `liveVerified=false`。正式发布须以实际运行镜像生成的包字节为准，重算清单、SHA-256 和分发标记，不能直接套用 Windows 摘要。待在实际 ChatGPT 云端核对代理延迟、工具进程寿命、`liveVerified=true` 和配对后回帖。未使用真实玩家凭据或模型。
+- PR #49 的独立审查发现并修复了代理 CONNECT 忽略 Retry-After、预检遇到 EOF 或 shutdown 无法及时退出、已结束任务查询回执失败会阻塞新任务、私聊在确认未发送时丢弃原回复。复核增加预检队列溢出保护，超过 4 条普通请求就停止，未开始配对。已核对 401 重新获取租约和结果不明时只查回执。
+- 审查修正后 Windows 在原定向命令中追加 test_social、test_social_bridge、test_cloud_stdio、test_cloud_stdio_live、test_web_pairing_live、test_agent_report，共 157 项通过。另用 Python 3.12.13 运行下载包的 8 项 HTTPS 夹具，全部通过。补充队列边界后重跑 test_cloud_network_control、test_cloud_stdio、test_cloud_stdio_https、test_web_pairing_transport 共 44 项通过。WSL 同组隔离回归扩至 155 项，全部通过。Ruff 与 git diff --check 通过。
+- 合并前公网基线为 ddbfb94，旧站匿名兼容检查报告 liveVerified=false。发布须以合并提交生成镜像，再按实际运行镜像生成的包字节重算清单、SHA-256 和分发标记，不能直接套用 Windows 摘要。待在实际 ChatGPT 云端核对代理延迟、工具进程寿命、liveVerified=true 和配对后回帖。未使用真实玩家凭据或模型。
 
 ## 上次交接 · 2026-12-26（云端 AI 网页确认配对）
 

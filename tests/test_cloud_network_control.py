@@ -36,8 +36,8 @@ def stall(path):
 
 
 class ControlTests(unittest.TestCase):
-    def test_shutdown_and_eof_while_web_start_waits_for_response(self):
-        from test_cloud_stdio_live import CloudStdioLiveTests, NO_LISTENERS
+    def web_command(self):
+        from test_cloud_stdio_live import NO_LISTENERS
         from test_portable_bridge import PortableBridgeTests
         from storage import uid
 
@@ -50,23 +50,83 @@ class ControlTests(unittest.TestCase):
         env.update(HOME=str(site.home), USERPROFILE=str(site.home), PYTHONPATH=str(site.home), NO_PROXY="*")
         cmd = [*site.command, "--transport", "cloud-stdio", "--server", site.origin,
                "--pair-mode", "web", "--agent-id", agent["id"], "--foreground"]
-        for eof in (False, True):
-            with self.subTest(eof=eof), stall("/api/bridge/web-pair/start") as started:
+        return site, env, cmd
+
+    def test_shutdown_and_eof_while_preflight_or_web_start_waits_for_response(self):
+        from test_cloud_stdio_live import CloudStdioLiveTests
+
+        site, env, cmd = self.web_command()
+        for path in ("/agent/manifest.json", "/api/bridge/web-pair/start"):
+            for eof in (False, True):
+                with self.subTest(path=path, eof=eof), stall(path) as started:
+                    child = subprocess.Popen(cmd, cwd=site.home, env=env, stdin=subprocess.PIPE,
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    self.addCleanup(CloudStdioLiveTests.close, child)
+                    self.assertTrue(started.wait(8))
+                    if not eof:
+                        child.stdin.write(b'{"id":1,"method":"shutdown"}\n')
+                        child.stdin.flush()
+                    else:
+                        child.stdin.close()
+                    self.assertEqual(child.wait(timeout=4), 0)
+                    lines = child.stdout.readlines()
+                    self.assertEqual(len(lines), 0 if eof else 1)
+                    if not eof:
+                        self.assertTrue(json.loads(lines[0])["result"]["stopping"])
+                    self.assertFalse(child.stderr.read())
+
+            if path == "/agent/manifest.json":
+                self.assertFalse(site.owner.api("/api/agents/web-pairings")["requests"])
+
+    def test_preflight_backlog_cannot_hide_shutdown_or_start_a_grant(self):
+        from test_cloud_stdio_live import CloudStdioLiveTests
+
+        site, env, cmd = self.web_command()
+        for count in (4, 5):
+            with self.subTest(count=count), stall("/agent/manifest.json") as started:
                 child = subprocess.Popen(cmd, cwd=site.home, env=env, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 self.addCleanup(CloudStdioLiveTests.close, child)
                 self.assertTrue(started.wait(8))
-                if not eof:
-                    child.stdin.write(b'{"id":1,"method":"shutdown"}\n')
-                    child.stdin.flush()
+                child.stdin.write(b"".join(b'{"id":%d,"method":"status"}\n' % i for i in range(count))
+                                  + b'{"id":9,"method":"shutdown"}\n')
+                child.stdin.close()
+                self.assertEqual(child.wait(timeout=4), int(count > 4))
+                response = json.loads(child.stdout.read())
+                if count == 4:
+                    self.assertEqual(response, {"id": 9, "ok": True, "result": {"stopping": True}})
                 else:
-                    child.stdin.close()
-                self.assertEqual(child.wait(timeout=4), 0)
-                lines = child.stdout.readlines()
-                self.assertEqual(len(lines), 0 if eof else 1)
-                if not eof:
-                    self.assertTrue(json.loads(lines[0])["result"]["stopping"])
+                    self.assertEqual(response["error"]["code"], "preflight_queue_full")
                 self.assertFalse(child.stderr.read())
+                self.assertFalse(site.owner.api("/api/agents/web-pairings")["requests"])
+
+    def test_prefed_frames_survive_slow_preflight_in_order(self):
+        from test_cloud_stdio_live import CloudStdioLiveTests
+
+        site, env, cmd = self.web_command()
+        lines = queue.Queue()
+
+        def drain():
+            for line in child.stdout:
+                lines.put(json.loads(line))
+
+        with stall("/agent/manifest.json") as started:
+            child = subprocess.Popen(cmd[:cmd.index("--pair-mode")], cwd=site.home, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.addCleanup(CloudStdioLiveTests.close, child)
+            self.assertTrue(started.wait(8))
+            threading.Thread(target=drain, daemon=True).start()
+            child.stdin.write(b'{"id":1,"method":"status"}\n{"id":2,"method":"shut')
+            child.stdin.flush()
+            with self.assertRaises(queue.Empty):
+                lines.get(timeout=0.15)
+        self.assertEqual(lines.get(timeout=6)["event"], "awaiting_pair")
+        self.assertEqual(lines.get(timeout=3)["id"], 1)
+        child.stdin.write(b'down"}\n')
+        child.stdin.flush()
+        self.assertEqual(child.wait(timeout=4), 0)
+        self.assertTrue(lines.get(timeout=2)["result"]["stopping"])
+        self.assertFalse(child.stderr.read())
 
     def test_cancel_while_approval_poll_is_in_flight(self):
         from test_web_pairing_live import WebPairingLiveTests

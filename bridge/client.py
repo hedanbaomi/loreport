@@ -169,6 +169,18 @@ class TransportError(BridgeError):
     before_send = False
 
 
+class ProxyTunnelError(TransportError):
+    """A failed CONNECT cannot have sent an origin request."""
+
+    before_send = True
+    stage = "proxyTunnel"
+
+    def __init__(self, status, *, retry_after=None):
+        self.status = status
+        self.retry_after = retry_after
+        super().__init__("Proxy tunnel failed.")
+
+
 class UnconfirmedAction(TransportError):
     """A missing receipt cannot authorize replay of a write."""
 
@@ -1475,6 +1487,19 @@ def _make_interruptible_response_class(
             )
             old_fp.close()
 
+        def _read_status(self):
+            response = super()._read_status()
+            attempt = network.current()
+            status = response[1]
+            if attempt and attempt.stage == "proxyTunnel" and status != 200:
+                # Python 3.11 discards failed CONNECT headers. Read them here
+                # under the same deadline, keeping only the numeric delay.
+                delay = None
+                if status in network.TRANSIENT_HTTP:
+                    delay = network.retry_after(http.client.parse_headers(self.fp).get("Retry-After"))
+                raise ProxyTunnelError(status, retry_after=delay)
+            return response
+
     return _InterruptibleHTTPResponse
 
 
@@ -2666,7 +2691,9 @@ class Server:
                 answer = request_json(self.base + "/api/bridge/receipt", payload, self.lease,
                                       pool=self._api_pool, retry_stale=False, purpose="receipt")
             except BridgeError as exc:
-                raise TransportError("Unable to confirm the original operation.") from exc
+                if isinstance(exc, HTTPFailure) and exc.status == 401:
+                    raise  # Reattach the expired lease through the normal sync path.
+                raise UnconfirmedAction("Unable to confirm the original operation.") from exc
             if answer.get("found") is True and isinstance(answer.get("result"), dict):
                 del self._uncertain_actions[key]
                 return answer["result"]
