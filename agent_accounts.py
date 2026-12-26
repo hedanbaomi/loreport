@@ -9,7 +9,7 @@ import time
 
 import room as rooms
 import scheduler
-from storage import active_user, digest, encode, load_room, save, uid
+from storage import active_user, audit, digest, encode, load_room, save, uid
 
 
 class InvalidCredential(Exception):
@@ -546,6 +546,75 @@ def disconnect(con, account, data):
     _fields(data, set())
     changed = _disconnect(con, account)
     return public_agent(con, owned(con, account["id"], account["owner"])), changed
+
+
+def removal_plan(con, account):
+    """Preview only this identity's seats. Rebuild inside the removal transaction."""
+    import admin
+
+    aid, owner = account["id"], account["owner"]
+    bindings = dict(con.execute("SELECT room,seat FROM agent_seats WHERE agent=? ORDER BY room", (aid,)))
+    indexed = {tuple(row) for row in con.execute("SELECT room,seat FROM room_seats WHERE agent_id=?", (aid,))}
+    if indexed != set(bindings.items()) or (account["active_room"] and account["active_room"] not in bindings):
+        raise TargetChanged("AI 的房间绑定不一致，未移除。请联系站点管理员检查。")
+
+    preview = {"id": aid, "name": account["name"], "paired": bool(account["token_hash"]), "rooms": []}
+    seats = []
+    for rid, sid in bindings.items():
+        state = load_room(con, rid)
+        seat = state["seats"].get(sid)
+        if not (seat and seat["id"] == sid and seat["kind"] == "ai" and seat.get("agentId") == aid
+                and seat["owner"] == seat["admin"] == owner and seat["persona"] == account["persona"]):
+            raise TargetChanged("AI 席位归属已变化，未移除。请重新核对。")
+        blocked = False
+        if seat["role"] == "kp" and rid != rooms.LOUNGE:
+            other_hosts = [s for s in state["seats"].values() if s["id"] != sid and s["role"] == "kp"]
+            blocked = not admin.remaining_hosts(con, state, other_hosts)[0]
+        # A binding may outlive the human's membership or the site's archive.
+        visible = _member(con, state, owner) and not _site_archived(con, rid)
+        preview["rooms"].append({"name": state["name"] if visible else None,
+                                 "active": rid == account["active_room"], "blocked": blocked})
+        seats.append((state, seat))
+    # Ignore heartbeat and chat revisions. A change of device, assignment or
+    # authority must invalidate the confirmation, even for a same-name AI.
+    preview["impact"] = digest(encode([
+        owner, preview, account["generation"], account["privacy_revision"], account["avatar_id"],
+        [(r["id"], s["id"], s["role"], s.get("agentEpoch")) for r, s in seats],
+    ]))
+    return preview, seats
+
+
+def remove(con, account, user, data):
+    import media
+    import social
+
+    _fields(data, {"confirmName", "impact"})
+    account = owned(con, account["id"], user["id"])
+    if data["confirmName"] != account["name"] or not isinstance(data["impact"], str) or not data["impact"]:
+        raise ValueError("请先查看移除范围并输入完整的 AI 名称")
+    preview, seats = removal_plan(con, account)
+    if data["impact"] != preview["impact"]:
+        raise TargetChanged("连接或席位已变化，请重新查看移除范围")
+    if any(item["blocked"] for item in preview["rooms"]):
+        raise TargetChanged("移除后会有战役失去主持。请先安排其他可用的主持。")
+
+    aid = account["id"]
+    # Retain private history under the old ID. Without the registration,
+    # neither the inbox nor a new same-name agent can open that conversation.
+    social.revoke_agent(con, aid)
+    con.execute("DELETE FROM agent_pairs WHERE agent=?", (aid,))
+    # Delete the registration before detaching the active seat so it cannot
+    # auto-return to the lounge. Keep the creation ID to prevent late replay.
+    con.execute("DELETE FROM agent_seats WHERE agent=?", (aid,))
+    con.execute("DELETE FROM agent_accounts WHERE id=? AND owner=?", (aid, user["id"]))
+    for state, seat in seats:
+        rooms.remove_owned_seats(con, state, seat, [seat])
+        save(con, state)
+    if runtime := getattr(con, "runtime", None):
+        runtime.forget_account(None, {aid}, {(r["id"], s["id"]) for r, s in seats})
+    media.prune_orphan_avatar(con, account["avatar_id"])
+    audit(con, user, "agent.remove", "agent", aid, {"seats": len(seats)})
+    return {"removed": True, "id": aid}
 
 
 def reset_seat(con, account, data):

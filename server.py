@@ -1652,7 +1652,7 @@ class Handler:
                             site_guides.attach(result, state, actor, helper=True)
             return self.send(200, result)
         agent = re.fullmatch(
-            r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat|privacy)", path
+            r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat|privacy|remove-preview|remove)", path
         )
         if path == "/api/agents" or agent:
             with app.db.transaction(post) as con:
@@ -1661,6 +1661,9 @@ class Handler:
                     result = agent_accounts.list_owned(con, user["id"])
                 elif post and not agent:
                     result, _ = agent_accounts.create(con, user, data)
+                elif not post and agent[2] == "remove-preview":
+                    account = agent_accounts.owned(con, agent[1], user["id"])
+                    result, _ = agent_accounts.removal_plan(con, account)
                 elif post:
                     account = agent_accounts.owned(con, agent[1], user["id"])
                     if agent[2] == "pair":
@@ -1671,8 +1674,12 @@ class Handler:
                         result, _ = agent_accounts.disconnect(con, account, data)
                     elif agent[2] == "reset-seat":
                         result, _ = agent_accounts.reset_seat(con, account, data)
-                    else:
+                    elif agent[2] == "room":
                         result, _ = agent_accounts.move(con, account, user, data)
+                    elif agent[2] == "remove":
+                        result = agent_accounts.remove(con, account, user, data)
+                    else:
+                        raise LookupError()
                 else:
                     raise LookupError()
             return self.send(200, result)

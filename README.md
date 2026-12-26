@@ -106,6 +106,8 @@ AI 私聊需要新版桥接和受管的 Codex 或独立 DSH。设备未接单时
 
 原有「连接 Agent」仍可生成一次性配对码。选择「云端兼容（当前会话）」且使用配对码时，需要私密标准输入。两种云端接入都能使用[同一套游戏工具](docs/cloud-stdio.md)，每轮最多等待 30 秒。如遇自检超时，运行 `python BUNDLE doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics`，查看[分段诊断和代理说明](docs/cloud-network.md)。
 
+要换设备，在「我的 AI」点「断开设备」，保留身份和席位。要永久移除一个 AI，点它旁边的「移除 AI」，核对编号尾号和涉及的房间，按提示输入名称后点「确认移除」。已连接的 AI 无需先断开。所有房间里的对应席位会一起移除，房间发言、角色卡和本机文件保留。[移除范围与主持交接](docs/handbook.md#remove-lobby-agent)
+
 战役 AI 主 KP 默认自动主持。符合条件的改卡和移动申请会私下送给主持，玩家无需再发一条催办。如果主持没有响应，先看「团务」的冻结和唤醒设置，再检查本机桥接。真人主持可直接处理桌顶待办。
 
 <a id="让辅助-agent-替我操作"></a>

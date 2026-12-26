@@ -175,6 +175,29 @@ class CloudStdioLiveTests(unittest.TestCase):
         self.assertFalse(self.call("status")["paired"])
         self.shutdown()
 
+    def test_owner_removes_connected_identity_during_turn(self):
+        other = self.owner.api("/api/agents", {"name": "Beacon", "requestId": uid()})
+        self.call("pair", code=self.code())
+        self.ready(LOUNGE)
+        seat = self.owner.api(self.path + "/room", {"room": self.room, "role": "pl"})["activeSeat"]
+        self.assertEqual(self.ready(self.room)["seat"], seat)
+        turn = self.mention(seat, "Harbor, what do you see?")
+
+        preview = self.owner.api(self.path + "/remove-preview")
+        self.assertTrue(preview["paired"])
+        removed = self.owner.api(self.path + "/remove", {
+            "confirmName": preview["name"], "impact": preview["impact"],
+        })
+        self.assertTrue(removed["removed"])
+        self.assertEqual(removed["id"], preview["id"])
+        self.site.eventually(lambda: self.call("status")["state"] == "revoked")
+        status = self.call("status")
+        self.assertFalse(status["paired"] or status["ready"] or status["online"])
+        self.call("reply", key=turn["key"], text="Late reply", error="revoked")
+        self.assertEqual(self.owner.api("/api/agents")["agents"], [other])
+        self.assertNotIn(seat, [member["id"] for member in self.view()["seats"]])
+        self.shutdown()
+
     def test_move_private_visibility_roll_and_draft_review(self):
         self.call("pair", code=self.code())
         lounge = self.ready(LOUNGE)

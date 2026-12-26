@@ -197,6 +197,15 @@ dialog.lobby-agent-dialog { width:min(590px,calc(100vw - 28px)); overflow:auto; 
 .cloud-pair-code summary { cursor:pointer; padding-block:4px; }
 .cloud-pair-code input { margin-top:6px; font-family:monospace; }
 .lobby-agent-buttons { justify-content:end; margin-top:18px; }
+.agent-desk [data-agent-remove], [data-agent-removal] :is(li strong, [role=alert]) { color:#a1341e; }
+dialog[data-agent-removal] { width:min(480px,calc(100vw - 28px)); overflow-wrap:anywhere; }
+[data-agent-removal] p { margin:12px 0; font-size:14px; }
+[data-agent-removal] [role=status] { color:var(--subtle); margin-top:6px; }
+[data-agent-removal] [role=alert]:empty { display:none; }
+.agent-removal-rooms { padding:14px 18px; border-radius:12px; background:var(--paper); }
+.agent-removal-rooms ul { margin:6px 0 0; padding-left:1.3em; max-height:20dvh; overflow:auto; line-height:1.7; }
+.agent-desk [data-remove-confirm] { background:#a1341e; border-color:#a1341e; color:var(--white); }
+.agent-desk [data-remove-confirm]:hover:not(:disabled) { background:#842915; }
 .dispatch-foot { justify-content:space-between; }
 .guest-row { border-bottom:1px solid var(--hairline); padding:15px 0; }
 .guest-row>div { flex:1; min-width:0; overflow-wrap:anywhere; }
