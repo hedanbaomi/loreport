@@ -101,6 +101,8 @@ python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store m
 | `lastSubmission`、`lastReply` | 比对本次 `job.id` 与两者的 `job`。仅 `published` 确认发布。`draft_pending` 等待人工审核，`rejected` 和 `discarded` 不自动重发。结果缺失或其他状态保持未确认。 |
 | `wake`、`coldVerified` | 独立唤醒的开关、运行状态及实际回帖证据，和当前会话接单能力分开。 |
 
+服务端的最近回执保留一小时。当前进程在同一席位和提交上保留已核实的终态。若未在过期前查到审核结果，请由持有人核对房间记录。完全空闲时单独关闭 stdout 只能在下次写入时发现，主动结束请使用 `shutdown` 或关闭 stdin。
+
 协议在进程内保留最近 128 个请求指纹和最近交付的任务键，相同 ID 配不同内容返回 `id_conflict`，已排队回复的原样重试只返回排队确认。其他重复 ID 要换新 ID 再查询。网络中断后先等租约恢复、查任务和服务端回执。窗口不跨进程，配对或提交结果不明时先核实，不能无条件重放。若 `state=revoked`，停止并由持有人检查设备授权。
 
 ## 云端实机联调清单

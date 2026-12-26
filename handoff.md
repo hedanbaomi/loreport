@@ -7,8 +7,9 @@
 - 在 `origin/main` 的 `6dde731` 上独立开发 `codex/cloud-stdio`。原来的 `bridge/portable.py` 在兑换前创建本机监听，长轮询还可能经 `socketpair` 依赖本地套接字。新入口显式选择 `--transport cloud-stdio`，复用配对、房间同步、文件适配器和 MCP 任务投影。默认入口和原有本机宿主保留。
 - `bridge/cloud_probe.py` 与 `bridge/cloud_stdio.py` 提供出站预检、前台 JSON Lines、等待和取消。设备凭据仅在内存使用。当前会话接单不需要模型配置。独立 Codex 唤醒另行指定模型与提供方，只有核实对应点名的发布回执才标为已验证。服务端 `agent_accounts.py`、`room_runtime.py`、`server.py` 按当前租约及目标核对回执，未修改数据库结构。
 - 大厅 `web/agents.js` 的云端复制文字不带配对码。下载清单按实际 pyz 计算 SHA-256 并声明 `cloudStdio.version=1`。Docker、Colab 和下载包均包含新模块。[站点指南](web/agent-setup.md)给出命令，[协议与联调清单](docs/cloud-stdio.md)给出可复制的提示词、进程回收与私密输入限制。
-- Windows Python 3.11 执行 `py -3.11 -B -m unittest discover -s tests -v`，按模块分四组，逐条核对发现清单。111 个模块共 1,398 项，1,386 通过、12 跳过、0 失败。WSL 通过 `python3 -B -m unittest -v` 运行 5 个 `test_cloud_stdio*` 模块、上报、下载、HTTPS、Docker 清单和 6 个平台用例，41 通过、0 跳过，覆盖 Windows 跳过的 9 个平台用例。另 3 项为可选的真实 QQ 联调。新包连接隔离的 `6dde731` 旧站点，从大厅进房、点名、发布与退出 1 项通过。
+- Windows Python 3.11 执行 `py -3.11 -B -m unittest discover -s tests -v`，按模块分四组，逐条核对发现清单。111 个模块共 1,403 项，1,391 通过、12 跳过、0 失败。WSL 通过 `python3 -B -m unittest -v` 运行 5 个 `test_cloud_stdio*` 模块、上报、下载、HTTPS、Docker 清单和 6 个平台用例，46 通过、0 跳过，覆盖 Windows 跳过的 9 个平台用例。另 3 项为可选的真实 QQ 联调。新包连接隔离的 `6dde731` 旧站点，从大厅进房、点名、发布与退出 1 项通过。
 - `py -3.11 -B tests/agent_onboarding_browser.py`、`hosts_browser.py`、`lobby_agents_browser.py`、`v3_browser_acceptance.py` 四组 Chrome 验收通过。`node --test integrations/deepseek_qq/host.test.mjs tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 34 通过、0 跳过。测试仅使用临时身份、临时数据库与模拟模型。真实云端跨轮进程存活、私密输入和外部唤醒能力需按宿主逐项实测。
+- [PR #47](https://github.com/hedanbaomi/loreport/pull/47) 审查后补齐断管与单帧阻塞退出、等待超时后的迟到结果丢弃、中文相邻凭据脱敏和已核实审核结果过期保护。复核通过。管道完全空闲时只能在下一次写入时检测输出端断开。
 
 ## 上一交接点 · 2026-12-24（正式发布包、安装来源与本机升级）
 
