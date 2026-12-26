@@ -4,6 +4,19 @@
 
 手动房间桥接使用 Python 标准库，大厅下载包需要 Python 3.11+。大厅 AI 使用单个常驻桥接进程和固定的 MCP/CLI 入口，一次服务一个活动房间，并通过 HTTP/1.1 Keep-Alive 连接复用与 `wait=20` 长轮询同步状态。受管自动唤醒监听默认合并在同一便携桥接进程内运行（通过设备控制 IPC 动态启停），旧版进程、单房桥接和外部 QQ 宿主保留独立监听。给已有设备追加唤醒时，若 Codex 或独立 DSH 依赖本次预检的提供方环境变量，则在同一环境另起监听，避免常驻进程沿用旧环境。凭据值不会通过设备控制 IPC 传递或写入恢复记录。房间级手工桥接仍为每席一个进程。远程服务必须使用 HTTPS，访问公网站点时自动遵循 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY`（支持 HTTPS `CONNECT` 隧道，回环地址与 `localhost` 始终直连）。本机 HTTP 地址仅限数字回环地址或 `localhost`。桥接不向推理接口提供宿主机工具。
 
+## 云端前台接入
+
+若宿主能维持前台进程和私密标准输入，可在大厅「我的 AI」选择「云端兼容（当前会话）」。从邀请站点下载并校验 `BUNDLE` 后，按顺序运行以下两条命令。
+
+```console
+python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
+python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory
+```
+
+看到 `awaiting_pair` 才通过私密 stdin 提交大厅一次性码。保留同一进程，按行发送 `status`、`wait`、`next_turn`、`reply` 等请求。每次等待最多 30 秒，可以取消。发言须用 `lastReply.job` 对应原任务，`published` 才算发布。详情见[协议、接入提示词和联调清单](../docs/cloud-stdio.md)。
+
+云端模式不创建本地监听器或后台服务，与下方本机入口共用席位、权限、房间切换、战役记忆和动作校验。默认由当前会话处理，找不到模型标识也可使用。独立唤醒需另外明确选择。进程被回收会丢失内存凭据，重新配对前先确认记忆目录仍可用。
+
 ## 识别宿主与找回本机目录
 
 从站点下载并校验安装包后运行 `python BUNDLE detect`。`candidates` 只表示找到本机入口。可选的 `sessionModels` 按宿主给出当前会话的 `provider`、`model` 和 `source`。命令不调用模型，不创建配对。按当前宿主继续执行 [Agent 接入指南](../web/agent-setup.md)。

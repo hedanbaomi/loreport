@@ -250,12 +250,12 @@ class RuntimeTransaction:
     def agent_reply(self, key):
         return self._agent_value(self._agent_replies, self._runtime._agent_replies, key)
 
-    def save_agent_reply(self, key, result, *, draft=None):
+    def save_agent_reply(self, key, result, *, job=None):
         self._require_write()
         with self._private_guard():
             self._agent_replies[key] = (
                 self._runtime.monotonic() + AGENT_REPLY_TTL,
-                {"result": result, "at": int(self._runtime.clock() * 1000), "draft": draft},
+                {"result": result, "at": int(self._runtime.clock() * 1000), "job": job},
             )
 
     def start_agent_move(self, key, generation, *, deadline=None):

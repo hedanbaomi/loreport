@@ -129,7 +129,7 @@ def public_agent(con, account):
     key = _runtime_key(account, state, seat) if account["token_hash"] else None
     runtime = getattr(con, "runtime", None)
     report = runtime.agent_report(key) if runtime and key else None
-    reply = runtime.agent_reply(key) if runtime and key else None
+    reply = runtime.agent_reply(_reply_key(account, state, seat)) if runtime and key and seat else None
     connecting = bool(
         runtime and key and seat and seat["status"] == "standby"
         and runtime.agent_move(rooms.agent_move_key(state, seat))[0]
@@ -730,6 +730,24 @@ def _runtime_key(account, state, seat):
     )
 
 
+def _reply_key(account, state, seat):
+    return _runtime_key(account, state, seat) + (state.get("accessRevision", 0), seat.get("agentEpoch"))
+
+
+def bridge_status(con, state, seat):
+    """Only called for a live agent_lease verified against the current assignment."""
+    account = con.execute("SELECT * FROM agent_accounts WHERE id=?", (seat["agentId"],)).fetchone()
+    target = {"room": state["id"], "seat": seat["id"], "accessRevision": state.get("accessRevision", 0)}
+    reply = con.runtime.agent_reply(_reply_key(account, state, seat))
+    return {
+        "agentId": account["id"],
+        "generation": account["generation"],
+        "target": target,
+        "online": _lease_online(con, state, seat),
+        "lastReply": {k: reply[k] for k in ("result", "at", "job")} if reply else None,
+    }
+
+
 def room_wake_health(con, state):
     """Return wake failure/retrying health keyed by seat ID for active Lobby AIs in this room."""
     runtime = getattr(con, "runtime", None)
@@ -850,7 +868,7 @@ def report(con, account, data):
     return {"ok": True}
 
 
-def record_reply(con, state, seat, result, *, draft=None, review=False):
+def record_reply(con, state, seat, result, *, job, review=False):
     aid = seat.get("agentId")
     account = con.execute("SELECT * FROM agent_accounts WHERE id=?", (aid,)).fetchone()
     runtime = getattr(con, "runtime", None)
@@ -859,12 +877,12 @@ def record_reply(con, state, seat, result, *, draft=None, review=False):
     current_state, current_seat = _assignment(con, account)
     if not current_seat or current_state["id"] != state["id"] or current_seat["id"] != seat["id"]:
         return
-    key = _runtime_key(account, state, seat)
+    key = _reply_key(account, state, seat)
     if review:
         previous = runtime.agent_reply(key)
-        if not previous or previous["result"] != "draft_pending" or previous["draft"] != draft:
+        if not previous or previous["result"] != "draft_pending" or previous["job"] != job:
             return
-    runtime.save_agent_reply(key, result, draft=draft if result == "draft_pending" else None)
+    runtime.save_agent_reply(key, result, job=job)
 
 
 def enter(con, account, data):

@@ -182,6 +182,8 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 - `bridge` 增加服务端接收时间 `lastSeenAt`，`wake` 使用上表结构。二者在 90 秒后过期。已探测、已排队和在线都不能证明真人点名成功。
 - `lastReply` 为 `{result,at}`。服务端在回交成功后记录 `published`、`draft_pending` 或 `discarded`。仅当审核对应当前待审草稿时，才更新为 `published` 或 `rejected`。保留一小时。仅展示结果和时间，不返回任务、事件或草稿 ID。两处时间都是 Unix 毫秒。
 
+已入席的大厅 AI 用当前席位的 `agent_lease` 作为 Bearer 读取 `GET /api/bridge/agent-status`，不接受查询参数。网页 Cookie、设备令牌、旧租约和普通房间租约均不可用。响应只含 `{agentId,generation,target,online,lastReply}`。服务端按已核对的当前绑定确定 `target`，只含 `{room,seat,accessRevision}`。未入席时由 `agent-target` 查看分配。查询不续租，`online` 沿用大厅判定。设备侧的 `lastReply` 为 `null` 或 `{result,at,job}`，其中 `job` 是原任务 ID，审核通过或驳回后仍沿用该 ID。核对某次回复时需匹配任务、代次和目标。即使席位未变，访问版本变化或重置席位记忆后，旧回复也不再显示。设备上报不能写入这些结果。
+
 上述临时状态仅在事务成功后写入服务进程内存，重启后清空。按 AI、授权代次、设备令牌摘要、当前房间与席位隔离（普通 `accessRevision` 变动不清空运行上报）。换房或撤权后旧状态不可见。长期设备授权在服务端只保存 `token_hash`。本机 `stop` 停服务，`forget` 清本机凭据。服务端撤销使用 `disconnect`，无需等本机上线。
 
 <a id="sync"></a>
@@ -347,7 +349,9 @@ Codex 和独立 DSH 的复制文字要求首次配对、新增监听或主动配
 
 大厅与旧席位配对响应中的 `expiresAt` 和 HTTP `Date` 都来自服务端。前端根据两者计算有效期并用 `performance.now()` 倒计时。缺少 `Date` 时使用保守的 599 秒窗口，兑换仍按服务端时钟判定。非回环 HTTP 在登记前提示需要 HTTPS。已连接设备通过「连接 Agent」自检或恢复，主卡操作走独立按钮。本机 `locate` 只使用站点根地址和 AI ID，不向服务端发送路径。
 
-前端把当前站点的绝对 `/agent/setup.md` 地址与一次性配对码组成可复制的文字。配对码放在独立文本中，仅供目标 Agent 使用。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
+本机接入文字包含当前站点的绝对 `/agent/setup.md` 地址和一次性配对码，仅供目标 Agent 使用。选择[云端兼容](cloud-stdio.md)时，复制文字只含接入说明，配对码另行展开并通过私密 stdin 提交。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
+
+公开下载清单 `GET /agent/manifest.json` 保留 `package`、`sha256`、`python`，另含 `"cloudStdio":{"version":1}`。使用云端 stdio 前，检查该版本并核对同源下载包的 SHA-256。旧版清单缺少此字段时，无法据此确认云端能力。
 
 <a id="site-guides"></a>
 ### 私下审核任务

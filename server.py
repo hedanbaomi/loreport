@@ -254,6 +254,8 @@ def agent_download():
     for name in (
         "bridge/__init__.py",
         "bridge/agent_setup.py",
+        "bridge/cloud_stdio.py",
+        "bridge/cloud_probe.py",
         "bridge/portable.py",
         "bridge/social.py",
         "bridge/rule_guide.py",
@@ -290,6 +292,7 @@ def agent_download():
         "package": "/agent/byoh-agent.pyz",
         "sha256": hashlib.sha256(package).hexdigest(),
         "python": ">=3.11",
+        "cloudStdio": {"version": 1},
     }
 
 
@@ -931,11 +934,11 @@ class App:
                     # The lobby lastReply describes chat, never private decisions.
                     if not active.get("approval"):
                         if "draftPending" in result:
-                            agent_accounts.record_reply(con, state, seat, "draft_pending", draft=job_id)
+                            agent_accounts.record_reply(con, state, seat, "draft_pending", job=job_id)
                         elif "discarded" in result:
-                            agent_accounts.record_reply(con, state, seat, "discarded")
+                            agent_accounts.record_reply(con, state, seat, "discarded", job=job_id)
                         elif "eventId" in result:
-                            agent_accounts.record_reply(con, state, seat, "published")
+                            agent_accounts.record_reply(con, state, seat, "published", job=job_id)
                 elif op == "room.archive":
                     result = scheduler.defer_archive(state, seat, job_id, data)
                 else:
@@ -985,7 +988,7 @@ class App:
                     agent_accounts.record_reply(
                         con, state, draft_seat,
                         "published" if data["approve"] else "rejected",
-                        draft=data["id"], review=True,
+                        job=data["id"], review=True,
                     )
         access_changed = False
         if not bridge:
@@ -1659,6 +1662,7 @@ class Handler:
             "/api/bridge/agent-pair",
             "/api/bridge/agent-pair-info",
             "/api/bridge/agent-target",
+            "/api/bridge/agent-status",
             "/api/bridge/agent-enter",
             "/api/bridge/agent-report",
         ):
@@ -1672,6 +1676,11 @@ class Handler:
                 elif not post and path.endswith("agent-target"):
                     account = agent_accounts.authenticate(con, bearer)
                     result = agent_accounts.bridge_target(con, account)
+                elif not post and path.endswith("agent-status"):
+                    state, seat = app.key(con, bearer, "agent_lease")
+                    if params:
+                        raise ValueError("状态查询不接受参数")
+                    result = agent_accounts.bridge_status(con, state, seat)
                 elif post and path.endswith("agent-enter"):
                     account = agent_accounts.authenticate(con, bearer)
                     result, _ = agent_accounts.enter(con, account, data)

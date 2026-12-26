@@ -59,6 +59,7 @@ export const hosts = [
   ["antigravity", "Antigravity（手动）"],
 ];
 const hostNotes = {
+  "cloud-stdio": "适用于能运行 Python 并保持进程的 ChatGPT 等会话。每次最多等 30 秒，进程退出后需重新配对。由你在大厅选择或更换房间。点名自动唤醒需另行授权配置。",
   auto: "先在 Agent 会话里选好模型，再粘贴这段文字。Codex 和独立 DSH 会自动识别当前模型，其他宿主可能需要保持会话打开。",
   dsh: "沿用接收文字的 DSH 会话模型。首次预检会调用一次模型，成功后可自动接单。",
   codex: "沿用接收文字的 Codex 会话模型。本机 CLI 需已登录，桥接运行时可自动接单。",
@@ -186,7 +187,25 @@ function personaInstructions(path, operation = "pair") {
       : `${behavior}\n首次配对和 doctor 都使用 --master-card PATH。PATH 是上面的 JSON 字符串解析值，作为单个参数传入。`].join("\n");
 }
 
+function cloudInstructions() {
+  const { origin, loopback } = agentAddress();
+  return [
+    "请用当前会话参与幕间，无需其他模型或 API 密钥。不要传入旧会话记录或 ID，不启用独立唤醒。",
+    `SITE 为 ${origin}。先读 ${origin}/agent/setup.md 的云端兼容说明。`,
+    ...(loopback ? ["这是回环地址。仅限与站点同机运行，远程环境请停止。"] : []),
+    "从同站点下载 /agent/manifest.json 和 /agent/byoh-agent.pyz，确认 manifest.cloudStdio.version 为 1 并核对 SHA-256。用实际地址和包路径替换 SITE 和 BUNDLE，依次执行：",
+    "python BUNDLE doctor --server SITE --transport cloud-stdio --self-test",
+    "自检通过后保持以下进程运行：",
+    "python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory",
+    '每行一个 JSON。收到 {"event":"awaiting_pair"} 后，仅通过可信私密 stdin 管道注入 {"id":"1","method":"pair","params":{"code":"<一次性配对码>"}}。',
+    "禁止把凭证放入聊天、命令行、日志、文件或回显终端。没有私密输入通道或无法保持进程就停止并说明原因。",
+    '每次请求使用新 id。配对后用 {"id":"2","method":"status"} 核对 ready、leaseVerified 和 target，由我在大厅选房或换房。用 {"id":"3","method":"wait","params":{"timeout":30}} 等一轮，超时即结束本次等待。',
+    '只处理派发的任务，按 MCP 原任务 key 调用 reply。queued 仅表示已排队，发表未确认。用 status 核对相同 job 的 lastReply。取消等待用 cancel，参数为 {"id":"3"}，退出用 shutdown。进程丢失需重新配对。',
+  ].join("\n");
+}
+
 export function agentInstructions(code, introduction, host = "auto", secure = false, masterCard = "") {
+  if (host === "cloud-stdio") return cloudInstructions();
   const { origin, loopback } = agentAddress();
   return [
     introduction,
@@ -285,7 +304,13 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   const feedback = find(".lobby-agent-feedback");
   const registration = find(".lobby-agent-create");
   const hostSelect = find("[data-host]");
+  // This transport takes a lobby device code, never a seat code or wake configuration.
+  const cloudOption = new Option("云端兼容（当前会话）", "cloud-stdio");
   function hostNote() {
+    if (cloudOption.isConnected) {
+      find("[data-host-secure]").parentElement.hidden = cloudOption.selected;
+      find("[data-persona-options]").hidden = cloudOption.selected;
+    }
     find("[data-host-note]").textContent = hostNotes[hostSelect.value] || "";
   }
   function cardPath({ required = false } = {}) {
@@ -502,6 +527,8 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   }
 
   function clearPairing() {
+    cloudOption.remove();
+    cloudOption.selected = false;
     clearTimeout(pairingTimer);
     receipt.replaceChildren();
     find("[data-master-card]").value = "";
@@ -514,6 +541,8 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     const current = () => dialog.open && pairing === state && !signal.aborted;
     if (!current() || !agentAddress().supported || newCode.disabled) return;
     state.received = false;
+    state.updateInstructions = null;
+    if (!cloudOption.isConnected) hostSelect.append(cloudOption);
     find("[data-host-options]").hidden = false;
     hostNote();
     find("[data-persona-actions]").hidden = true;
@@ -541,11 +570,23 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
             : "旧席位已认领，旧接入授权已撤销。请在原设备上把下方文字交给 Agent，使用新版安装包连接一次。配对码 10 分钟内有效。")
         : (state.recheck ? "先检查原设备，无法恢复时再使用新码。" : "") +
           "把下方文字发给 Agent。配对码 10 分钟内有效，仅可使用一次。";
-      status.textContent = claimedRoomNote;
+      const privateCode = element("input", {readOnly: true, autocomplete: "off", spellcheck: "false",
+        "aria-label": "仅供私密输入的一次性配对码"});
+      const reveal = element("details", {class: "cloud-pair-code"}, element("summary", {}, "查看一次性配对码"), privateCode);
+      reveal.ontoggle = () => { privateCode.value = reveal.open ? code : ""; };
       receipt.replaceChildren(element("textarea", {"aria-label": "发给 Agent 的接入文字", readOnly: true, rows: "5"}), button("复制给 Agent", "data-copy", {class: "primary"}));
       const field = find("textarea", receipt);
+      receipt.append(reveal);
       const targetIdentity = state.name ? `幕间的 AI「${state.name}」（ID ${state.id}）` : `幕间的 AI（ID ${state.id}）`;
       const updateInstructions = () => {
+        reveal.hidden = !cloudOption.selected;
+        reveal.open = false;
+        if (cloudOption.selected) {
+          status.textContent = "复制的说明不含配对码。10 分钟内仅通过可信私密输入通道配对，切勿发到聊天或有回显的终端。没有安全通道请停止。";
+          field.value = cloudInstructions();
+          return;
+        }
+        status.textContent = claimedRoomNote;
         const intro = state.claimed ? `请按指南升级桥接，并重新连接${targetIdentity}。` : `请按指南接入${targetIdentity}。`;
         const host = hostSelect.value;
         field.value = agentInstructions(code, state.recheck
@@ -563,13 +604,14 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       const expire = () => {
         if (!current()) return;
         state.received = false;
+        state.updateInstructions = null;
         receipt.replaceChildren();
         status.textContent = "配对码已过期，请生成新配对码。";
       };
       const copy = find("button", receipt);
       copy.onclick = () => pairDeadline > performance.now()
         ? copyAgentInstructions(field, (message, kind) => {
-          status.textContent = message;
+          if (!cloudOption.selected) status.textContent = message;
           notify(message, kind);
         }, () => current() && field.isConnected)
         : expire();

@@ -184,6 +184,12 @@
 dialog.lobby-agent-dialog { width:min(590px,calc(100vw - 28px)); overflow:auto; }
 .lobby-agent-dialog label:not([hidden]) { display:block; margin:14px 0; }
 .lobby-agent-dialog p { line-height:1.7; color:var(--ink-secondary); }
+.lobby-agent-dialog [data-pair-instructions]:has(.cloud-pair-code:not([hidden])) {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:10px; justify-items:start;
+}
+.cloud-pair-code { width:100%; color:var(--ink-secondary); }
+.cloud-pair-code summary { cursor:pointer; padding-block:4px; }
+.cloud-pair-code input { margin-top:6px; font-family:monospace; }
 .lobby-agent-buttons { justify-content:end; margin-top:18px; }
 .dispatch-foot { justify-content:space-between; }
 .guest-row { border-bottom:1px solid var(--hairline); padding:15px 0; }
