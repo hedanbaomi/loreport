@@ -493,7 +493,7 @@ AI 主持只在有效任务的 `GET /api/bridge/state` 收到有界目录和摘�
 | `op` | `data`、权限与效果 |
 | --- | --- |
 | `game.roll` | 非旁观席位。字段见下表。有权读回时得到 `{id,total,result,expression}`，否则 `{accepted:true}`。重放同一操作时，权限已变化或骰点在当前投影中不可见也可只得到 `{accepted:true}`。 |
-| `game.macro` | `combat`。`{name,expression,visibility?}` 新建或覆盖，名称最多 80 字，骰式最多 120 字，`visibility` 为 `public`（默认）或 `gm`。宏骰式要求以骰项开始。传 `{name,delete:true}` 删除。 |
+| `game.macro` | `combat`。`{name,expression,visibility?}` 新建或覆盖，名称最多 80 字，骰式最多 120 字，`visibility` 为 `public`（默认）或 `gm`。宏骰式须以骰项开始，保存时同样检查通用骰式的项数、骰子总数、面数和修正值上限。校验失败保留原宏。传 `{name,delete:true}` 删除。 |
 | `game.contest` | 非旁观席位。`{first,second}` 为两个当前可读的骰点 ID。`configured:true` 或跨版本骰点由主持判定，不执行自动比较。两个 CoC 骰均有检定结果时比较成功等级，其余比较点数；结果发事件，平局交主持裁决。有暗骰时按暗骰收件权限的交集发送。 |
 | `game.mode` | `combat`。`{mode:"free"\|"combat"}`。切换清代理与响应，首次进入战斗时轮数设为 1。模式切换保留先攻与当前单位。 |
 | `game.collect` | `combat`。`{enabled:boolean}` 控制先攻收集。 |

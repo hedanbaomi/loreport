@@ -1977,6 +1977,7 @@ def apply(room, seat, op, data, emit):
                 r"\s*\d*d\d+(?:\s*[+-]\s*(?:\d*d\d+|\d+))*\s*", expr.lower()
             ):
                 raise ValueError("无效宏骰式")
+            _dice_terms(expr)
             visibility = data.get("visibility", "public")
             if visibility not in ("public", "gm"):
                 raise ValueError("宏可见性无效")
