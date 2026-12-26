@@ -165,6 +165,14 @@ def acceptance(base, browser):
     expect(host.get_by_test_id("jump-unread-badge")).to_contain_text("新消息")
     assert timeline.evaluate("el => el.scrollTop") <= scroll + 2
     expect(composer).to_be_focused()
+    host.get_by_role("button", name="场外", exact=True).click()
+    send(player, "切换频道期间到达的新消息")
+    expect(host.locator('.chat-channels button[title^="场内"] .channel-badge')).to_have_text("1")
+    host.locator('.chat-channels button[title^="场内"]').click()
+    expect(composer).to_have_value("阅读历史期间保留草稿")
+    expect(jump).to_be_visible()
+    expect(host.get_by_test_id("jump-unread-badge")).to_have_text("2 条新消息")
+    assert abs(timeline.evaluate("el => el.scrollTop") - scroll) <= 2
     jump.click()
     expect(jump).to_be_hidden()
     expect(host.get_by_test_id("jump-unread-badge")).to_be_hidden()

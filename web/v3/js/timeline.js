@@ -63,6 +63,7 @@ export function createStageTimeline({
   let selectedMentions = []; // seatIds
   const draftByChannel = new Map(); // channel -> unsent textarea text
   const draftRevisionByChannel = new Map();
+  const readingPositions = new Map();
   let isNearBottom = true;
   let scrollingToBottom = false;
   let scrollSettleTimer = null;
@@ -1218,7 +1219,7 @@ export function createStageTimeline({
     }
   }
 
-  function syncMessages(view, forceScrollBottom = false) {
+  function syncMessages(view, forceScrollBottom = false, resume = null) {
     const items = getVisibleItemsForActiveChannel(view);
     const wasNearBottom = forceScrollBottom || isNearBottom;
     const canManageChat = hasPerm(view, "chat") && isRoomWritable(view);
@@ -1266,7 +1267,14 @@ export function createStageTimeline({
 
     applySearchFilter();
 
-    if (wasNearBottom) {
+    const anchor = resume && renderedEvents.get(resume.id)?.node;
+    if (anchor) {
+      cancelAutoScroll();
+      const offset = anchor.getBoundingClientRect().top - timelineList.getBoundingClientRect().top;
+      timelineList.scrollTop += offset - resume.offset;
+      unreadWhileScrolledUp = resume.unread + newlyAppendedCount;
+      updateJumpButtonVisibility();
+    } else if (wasNearBottom) {
       scrollToBottom(false);
     } else if (newlyAppendedCount > 0) {
       unreadWhileScrolledUp += newlyAppendedCount;
@@ -1364,9 +1372,26 @@ export function createStageTimeline({
     }
   }
 
-  function setChannel(nextChannel) {
+  function rememberReadingPosition() {
+    if (isNearBottom || searchFilter || activeChannel.startsWith("terminal/") || !timelineList.clientHeight) return;
+    const top = timelineList.getBoundingClientRect().top;
+    for (const row of timelineList.children) {
+      if (!row.dataset.eventId || row.hidden) continue;
+      const bounds = row.getBoundingClientRect();
+      if (bounds.bottom <= top) continue;
+      readingPositions.set(activeChannel, {
+        id: row.dataset.eventId, offset: bounds.top - top, unread: unreadWhileScrolledUp, lastSeenMaxId,
+      });
+      break;
+    }
+  }
+
+  function setChannel(nextChannel, temporary = false) {
     if (activeChannel === nextChannel || (battleHost && nextChannel !== "ic")) return;
     recap?.close();
+    if (!temporary) rememberReadingPosition();
+    const resume = temporary ? null : readingPositions.get(nextChannel);
+    if (resume) readingPositions.delete(nextChannel);
     saveStoredDraft(activeChannel, composerTextarea.value);
     activeChannel = nextChannel;
     portrayalCtrl.resetToSelf();
@@ -1383,13 +1408,13 @@ export function createStageTimeline({
     updateCharCounter();
     autoResizeTextarea();
     unreadWhileScrolledUp = 0;
-    lastSeenMaxId = 0;
+    lastSeenMaxId = resume?.lastSeenMaxId || 0;
     for (const { node } of renderedEvents.values()) node.remove();
     renderedEvents.clear();
     if (currentView) {
       updateStageHeader(currentView);
       updateComposerChrome(currentView);
-      syncMessages(currentView, true);
+      syncMessages(currentView, true, resume);
     } else {
       syncAttachmentUi();
     }
@@ -1414,7 +1439,7 @@ export function createStageTimeline({
       mentionIds: [...selectedMentions], identity: portrayalCtrl.getValue(),
       scrollTop: timelineList.scrollTop, nearBottom: isNearBottom,
     };
-    setChannel("ic");
+    setChannel("ic", true);
     battleHost = host;
     searchFilter = "";
     applySearchFilter();
@@ -1428,7 +1453,7 @@ export function createStageTimeline({
       root.append(stageComposer);
       if (destroyed || !currentView) return;
       if (prior.channel !== "ic" && allowedChannels(currentView).has(prior.channel)) {
-        setChannel(prior.channel);
+        setChannel(prior.channel, true);
         selectedMentions = prior.mentionIds.filter(id => currentView.seats.some(s => s.id === id));
         renderMentionChips();
         if (!portrayalCtrl.el.hidden) portrayalCtrl.setValue(prior.identity);
@@ -1504,6 +1529,9 @@ export function createStageTimeline({
       const allowed = allowedChannels(view);
       if (!allowed.has(activeChannel)) {
         setChannel(view.kind === "lounge" ? "ooc" : "ic");
+      }
+      for (const channel of readingPositions.keys()) {
+        if (!allowed.has(channel)) readingPositions.delete(channel);
       }
       for (const channel of new Set([...draftByChannel.keys(), ...pendingByChannel.keys()])) {
         if (allowed.has(channel)) continue;
