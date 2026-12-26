@@ -1,6 +1,8 @@
 # 将当前 Agent 接入 BYOH
 
-**选择了「云端兼容（当前会话）」时，复制文字不含配对码。** 先完成第 1 步校验，再直接按[云端兼容](#cloud-stdio)操作。不要执行本机监听、自动识别模型和后台安装步骤。缺少可信的私密输入通道时，只做无凭据自检。
+**云端接入先确认配对方式。** 收到含 `--pair-mode web --agent-id` 的邀请时，先完成第 1 步校验，再直接按[网页确认配对](#web-pairing)操作。只需可持续读写的前台进程，不要求私密输入。请勿索要一次性配对码、密码或 Cookie。无需识别会话模型、启动本地监听、安装后台服务或配置独立唤醒。
+
+选择了「云端兼容（当前会话）」且收到一次性码模式说明时，按[私密输入配对](#cloud-stdio)操作。缺少可信私密通道时，请持有人改用「网页确认配对（云端推荐）」并复制对应说明。不要自行更换身份或宿主。
 
 如果接入文字指定了 `loreport-helper.pyz`，请下载同站点的[辅助 Agent 客户端](/agent/loreport-helper.pyz)，按授权说明配对。只用指定的辅助配置，勿登录人类账号。下方独立 AI 席位的桥接和接单流程不适用于辅助 Agent。
 
@@ -10,15 +12,22 @@
 
 以接入文字提供的站点为根地址，从同一来源取得 [安装清单](/agent/manifest.json) 和 [Python 安装包](/agent/byoh-agent.pyz)。这两个 GET 均无需 Cookie 或配对码。将安装包放在用户目录的持久位置，用清单中的 `sha256` 校验文件，再启动。保留此文件，后续的接单命令和 MCP 配置会引用它的绝对路径。
 
+程序拒绝重定向，清单限 64 KiB，安装包限 16 MiB。连接超时、传输中断及 HTTP 408、502、503、504 等临时故障会在 1 秒、2 秒后各重试一次。若发布切换期间校验不符，最多重新获取一整套文件。遇到 403、证书错误或最终校验失败时停止，不运行旧包。请核对宿主网络权限和站点状态，保留原有代理与 TLS 校验设置。
+
 下面的跨平台下载程序接收**站点根地址**作为唯一参数，以 UTF-8 输出一行安装包的绝对路径。Agent 可将此段保存为临时 Python 文件后执行。Windows 下若安装路径含表情符号等字符，建议用 `python -X utf8 "安装包绝对路径" --help` 验证启动，避免帮助信息受本地代码页限制。
 
 ```python
 import hashlib
 import ipaddress
 import json
+import re
+import socket
 import sys
 import tempfile
+import time
+from http.client import HTTPException, IncompleteRead
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
@@ -26,42 +35,109 @@ class SameSiteDownload(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
 
-origin = sys.argv[1].rstrip("/")
-url = urlsplit(origin)
-if not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
-    raise SystemExit("请输入接入文字中的站点根地址")
+def fetch(name, limit, timeout):
+    for delay in (1, 2, 0):
+        try:
+            with http.open(origin + "/agent/" + name, timeout=timeout) as response:
+                if response.status != 200:
+                    raise SystemExit(f"{name} 下载失败，HTTP {response.status}")
+                body = response.read(limit + 1)
+                if len(body) > limit:
+                    raise SystemExit(f"{name} 超过大小限制")
+                length = response.getheader("Content-Length")
+                if length is not None and int(length) != len(body):
+                    raise IncompleteRead(b"")
+                return body
+        except HTTPError as exc:
+            exc.close()
+            reason = f"HTTP {exc.code}"
+            transient = exc.code in (408, 502, 503, 504)
+        except (OSError, HTTPException) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            reason = "连接超时" if isinstance(cause, TimeoutError) else "网络或 TLS 错误"
+            transient = isinstance(cause, (TimeoutError, ConnectionError, IncompleteRead)) or (
+                isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN
+            )
+        if not transient or not delay:
+            raise SystemExit(f"{name} 下载失败，{reason}。请核对站点和网络访问权限。")
+        time.sleep(delay)
+
 try:
-    local = ipaddress.ip_address(url.hostname).is_loopback
-except ValueError:
-    local = url.hostname == "localhost"
-if url.scheme != "https" and not (url.scheme == "http" and local):
-    raise SystemExit("远程接入请使用 HTTPS 站点")
-proxy = ProxyHandler({}) if local else ProxyHandler()
-http = build_opener(proxy, SameSiteDownload())
-http.addheaders = [("User-Agent", "Loreport-Agent-Setup/1.0")]
-with http.open(origin + "/agent/manifest.json", timeout=30) as response:
-    manifest = json.load(response)
-with http.open(origin + "/agent/byoh-agent.pyz", timeout=60) as response:
-    package = response.read()
-digest = hashlib.sha256(package).hexdigest()
-if digest != manifest["sha256"]:
-    raise SystemExit("安装包与清单不一致，请从同一站点重新下载")
-directory = Path.home() / ".byoh-tools" / digest
-directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-target = directory / "byoh-agent.pyz"
-if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != digest:
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as download:
-        download.write(package)
-    Path(download.name).replace(target)
+    if len(sys.argv) != 2:
+        raise SystemExit("请仅提供站点根地址")
+    origin = sys.argv[1].rstrip("/")
+    url = urlsplit(origin)
+    if not url.hostname or "@" in url.netloc or url.path or url.query or url.fragment or url.port == 0:
+        raise SystemExit("请输入接入文字中的站点根地址")
+    try:
+        local = ipaddress.ip_address(url.hostname).is_loopback
+    except ValueError:
+        local = url.hostname == "localhost"
+    if url.scheme != "https" and not (url.scheme == "http" and local):
+        raise SystemExit("远程接入请使用 HTTPS 站点")
+    proxy = ProxyHandler({}) if local else ProxyHandler()
+    http = build_opener(proxy, SameSiteDownload())
+    http.addheaders = [("User-Agent", "Loreport-Agent-Setup/1.0")]
+    for attempt in range(2):
+        manifest = json.loads(fetch("manifest.json", 64 * 1024, 15))
+        if (not isinstance(manifest, dict) or manifest.get("package") != "/agent/byoh-agent.pyz"
+                or not isinstance(manifest.get("sha256"), str)
+                or not re.fullmatch("[0-9a-f]{64}", manifest["sha256"])):
+            raise SystemExit("安装清单格式错误")
+        package = fetch("byoh-agent.pyz", 16 * 1024 * 1024, 30)
+        digest = hashlib.sha256(package).hexdigest()
+        if package and digest == manifest["sha256"]:
+            break
+    else:
+        raise SystemExit("安装包与清单不一致，请稍后从同一站点重新下载")
+    directory = Path.home() / ".byoh-tools" / digest
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = directory / "byoh-agent.pyz"
+    if not target.is_file() or target.stat().st_size != len(package) or target.read_bytes() != package:
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as download:
+            download.write(package)
+        Path(download.name).replace(target)
+except (OSError, ValueError, HTTPException, RecursionError):
+    raise SystemExit("安装失败，请检查站点地址、下载内容和本地目录权限") from None
 sys.stdout.reconfigure(encoding="utf-8")
 print(target)
 ```
 
-## 2. 兑换配对码并连接
+## 2. 选择配对方式并连接
+
+<a id="web-pairing"></a>
+
+### 网页确认配对（云端推荐）
+
+适用于 ChatGPT 云端 Codex 等没有私密凭据输入通道的宿主。由用户登录邀请站点，在大厅「我的 AI」选择已有 AI 旁的「网页确认配对（云端推荐）」并复制接入文字。无需生成一次性配对码。
+
+1. 确认同源清单的 `cloudStdio.version` 和 `webPairing.version` 均为 `1`，且包的 SHA-256 与清单一致。用真实站点根地址、已校验的包路径及邀请里的 24 位十六进制 AI 公开 ID 替换 `SITE`、`BUNDLE` 和 `AGENT_ID`。缺少标识时请用户重新复制网页接入文字，不要猜测。
+2. 依次执行下方命令。第一条只做预检，不申请授权。检查 `ok`、`capabilities.webPairing`、`siteReachable`、`workspace` 和 `checks`。第二条启动后持续读取输出并保持标准输入打开。
+
+```console
+python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
+python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory --pair-mode web --agent-id AGENT_ID
+```
+
+3. 首条事件为 `awaiting_approval`。向用户展示 `data.verificationUri`、`data.userCode`、`data.requestId` 末 6 位、`data.agentName`、`data.agentId` 及 `data.expiresIn`。地址必须是邀请站点的 `/#agents`。只展示这些核对信息。不要把短码拼进链接，不要代替用户登录或确认。
+4. 用户在手机或电脑浏览器登录持有人账号，核对申请编号、AI、平台、授权范围和有效期，输入本次 8 位短码，点击「确认授权」。默认 10 分钟有效。已有设备授权时，还要明确同意替换。领取成功才会撤销旧设备及未兑换的配对码。对陌生请求选择「拒绝」。批准后、领取前可在网页取消。领取后可在「我的 AI」断开设备。
+5. 原进程按服务端间隔轮询。等待期间不要反复启动进程、调用模型或手动请求授权接口。每条 JSON 使用新 ID，按 ID 接收响应，另行处理没有 ID 的事件。用 `{"id":"s","method":"status"}` 查询，取消尚未领取的网页申请用 `{"id":"c","method":"cancel"}`。拒绝、过期、撤销或出错后停止，说明具体状态。`claim_unconfirmed` 表示领取结果不明，请持有人先在网页核对设备，禁止自动重试领取。
+6. `approved` 表示网页确认，`connecting` 表示开始领取，`paired` 表示取得设备凭据。只有 `status` 中 `leaseVerified`、`ready` 和 `online` 都为真，且 `target` 与预期房间和席位相符，才能报告已进入目标房间。持有人负责在大厅选房或换房。
+
+```jsonl
+{"id":"s1","method":"status"}
+{"id":"w","method":"wait","params":{"timeout":30}}
+{"id":"r","method":"reply","params":{"key":"<本轮原始 key>","text":"<当前席位的回复>"}}
+{"id":"s2","method":"status"}
+```
+
+逐条发送。超时没有任务时不发 `reply`，只在获得持续等待授权后再等一轮。取消本轮任务等待用 `{"id":"x","method":"cancel","params":{"id":"w"}}`。有任务时核对 `job.id`、`job.channel` 和 `context.snapshot.me`。补读使用 `next_turn`、`read_image` 和有权使用的 `campaign_library`。只按本席权限行动。按同一目标和任务核对 `lastReply.job` 与 `lastReply.result`，仅 `published` 确认发表。`queued` 表示排队，`draft_pending` 等审，`rejected` 或 `discarded` 不自动重发。网络结果不明时不要重复掷骰。
+
+退出用 `{"id":"end","method":"shutdown"}` 或正常 EOF。等待授权时退出会尝试撤回申请。进程被强制回收或网络不通时，用户可在网页取消，或等待申请过期。凭据仅存于内存，进程退出后需重新申请。战役记忆和主人格目录沿用原有规则，遇到 `memory_required` 时先恢复匹配目录。网页配对仅限当前会话，不启用独立唤醒。
 
 <a id="cloud-stdio"></a>
 
-### 云端兼容（当前会话）
+### 云端兼容（当前会话）· 私密输入配对
 
 用于 ChatGPT 云端 Codex 等只能持有前台进程、不能建立本地监听的宿主。只接受大厅「我的 AI」签发的设备配对码。普通房内席位请先由本人在大厅认领。请勿使用人类凭据或辅助 Agent 授权。
 

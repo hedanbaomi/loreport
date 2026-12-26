@@ -35,6 +35,7 @@ import scheduler
 import site_guides
 import social
 import tactical_assets
+import web_pairing
 from async_http import MAX_REQUEST_BODY, WORKERS, AsyncHTTPServer, Response
 from runtime_bus import AppRuntime, PollTarget
 from storage import (
@@ -256,6 +257,7 @@ def agent_download():
         "bridge/agent_setup.py",
         "bridge/cloud_stdio.py",
         "bridge/cloud_probe.py",
+        "bridge/web_approval.py",
         "bridge/portable.py",
         "bridge/social.py",
         "bridge/rule_guide.py",
@@ -293,6 +295,7 @@ def agent_download():
         "sha256": hashlib.sha256(package).hexdigest(),
         "python": ">=3.11",
         "cloudStdio": {"version": 1},
+        "webPairing": {"version": 1},
     }
 
 
@@ -1230,6 +1233,35 @@ class Handler:
         ):
             raise PermissionError("来源不匹配")
 
+    def web_authorization(self, path, post, session, bearer):
+        device = web_pairing.BRIDGE.fullmatch(path)
+        decision = web_pairing.DECISION.fullmatch(path)
+        if not (device or decision or path == web_pairing.LIST) or post != bool(device or decision):
+            raise LookupError()
+        if "?" in self.path or len(self.request.body) > 4096:
+            raise ValueError("网页授权不接受查询参数或过大的请求")
+        ip = self.client_ip()
+        if not self.server.secure_cookie and not ipaddress.ip_address(ip).is_loopback:
+            raise PermissionError("远程网页授权须通过 HTTPS 站点")
+        data = self.body() if post else {}
+        app = self.server.app
+        if device:
+            starting = device[1] == "start"
+            web_pairing.throttle(app.runtime, "start" if starting else "device", ip,
+                                 10 if starting else 240)
+            with app.db.transaction(True) as con:
+                result = web_pairing.device(con, device[1], bearer, data)
+            return self.send(200, result)
+        with app.db.transaction(post) as con:
+            user = app.user(con, session)
+            if decision:
+                web_pairing.throttle(app.runtime, "decision", user["id"], 20)
+                status, result = web_pairing.decide(con, user["id"], *decision.groups(), data)
+            else:
+                web_pairing.throttle(app.runtime, "list", user["id"], 120)
+                status, result = 200, web_pairing.listing(con, user["id"])
+        return self.send(status, result)
+
     def body(self):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("请求须使用 JSON")
@@ -1328,6 +1360,8 @@ class Handler:
             )
         if not post and path == "/agent/manifest.json":
             return self.send(200, agent_download()[1])
+        if path.startswith("/api/bridge/web-pair/") or path == web_pairing.LIST or web_pairing.DECISION.fullmatch(path):
+            return self.web_authorization(path, post, session, bearer)
         if not post and path == "/agent/loreport-helper.pyz":
             return self.send(200, helper_download(), "application/octet-stream",
                              {"Content-Disposition": 'attachment; filename="loreport-helper.pyz"'})
@@ -2191,6 +2225,8 @@ class Handler:
             )
         except (LoginNeeded, agent_accounts.InvalidCredential):
             return self.send(401, {"error": "登录或席位租约已失效"})
+        except web_pairing.Limited:
+            return self.send(429, {"error": "授权请求过于频繁，请稍后再试"}, headers={"Retry-After": "60"})
         except PairingChanged:
             return self.send(409, {"error": "席位状态已变化，请重新检查配对信息"})
         except (agent_accounts.TargetChanged, admin.ImpactChanged, campaign_library.Changed, social.Conflict) as exc:

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from . import client, cloud_probe, device, portable, turn_context
+from . import client, cloud_probe, device, diagnostics, portable, turn_context
 from integrations import mcp_stdio
 
 TRANSPORT = "cloud-stdio"
@@ -53,6 +53,7 @@ class CloudBridge:
         self.wake_failed = False
         self.seen = OrderedDict()
         self.submission = None
+        self.web = None
 
     def _run(self):
         worker = self.worker
@@ -67,16 +68,20 @@ class CloudBridge:
             worker.notify_state()
 
     def pair(self, params):
+        if self.web:
+            raise ProtocolError("web_approval", "This process uses browser approval. Do not send a pairing code.")
         if self.worker is not None:
             raise ProtocolError("already_paired", "Restart to pair another identity.")
         if set(params) != {"code"} or not isinstance(params["code"], str) or not portable.CODE.fullmatch(params["code"]):
             raise ProtocolError("invalid_pair", "A one-time lobby code is required on private stdin.")
-        code = params.pop("code")
+        return self.connect(params.pop("code"))
+
+    def connect(self, code=None, *, approval=None):
         try:
             worker, _ = self.stack.enter_context(portable.paired_worker(
                 self.server, code, self.args.memory, self.args.persona_dir,
                 local_ipc=False, master_card=self.args.master_card, reset_memory=self.args.reset_memory,
-                wake_config=self.config,
+                wake_config=self.config, approval=approval,
             ))
         except (client.BridgeError, OSError, ValueError) as exc:
             if isinstance(exc, client.BridgeError) and "Memory restore required" in str(exc):
@@ -84,8 +89,8 @@ class CloudBridge:
             raise ProtocolError("pair_failed", "Pairing did not complete. Check the lobby and local memory.") from None
         finally:
             del code
-        self.worker = worker
         worker.wake_host = portable.WakeHost(worker)
+        self.worker = worker
         self.thread = threading.Thread(target=self._run, name="cloud-lease", daemon=True)
         self.thread.start()
         if self.config:
@@ -97,6 +102,8 @@ class CloudBridge:
                 "mode": "automatic" if self.config else "direct", "wakeFailed": self.wake_failed}
 
     def close(self):
+        if self.web:
+            self.web.close()
         worker = self.worker
         try:
             if worker:
@@ -184,6 +191,10 @@ class CloudBridge:
             "direct": self.config is None, "coldVerified": False, "capabilities": self.capabilities,
             "wake": {"enabled": False, "state": "disabled", "verified": False},
         }
+        if self.web:
+            info["pairMode"] = "web"
+            if not worker:
+                info.update(self.web.status())
         if not worker:
             return info
         with worker.lock:
@@ -381,7 +392,8 @@ def _outbound(stream):
             # Unbuffered writes avoid interpreter shutdown waiting on a pipe
             # locked by a stalled BufferedWriter.
             with os.fdopen(fd, "wb", buffering=0) as raw:
-                while (frame := frames.get()) is not None:
+                while (item := frames.get()) is not None:
+                    frame, delivered = item
                     writing_since = time.monotonic()
                     data = memoryview(frame)
                     while data:
@@ -391,18 +403,26 @@ def _outbound(stream):
                         data = data[n:]
                     raw.flush()
                     writing_since = None
+                    if delivered is not None:
+                        delivered.set()
         except OSError:
             pass
         finally:
             closed.set()
 
-    def send(frame):
+    def send(frame, *, confirm=False):
         if not connected():
             raise BrokenPipeError
+        delivered = threading.Event() if confirm else None
         try:
-            frames.put(frame, timeout=2)
+            frames.put(None if frame is None else (frame, delivered), timeout=2)
         except queue.Full:
             raise BrokenPipeError from None
+        if delivered is not None:
+            deadline = time.monotonic() + WRITE_TIMEOUT
+            while not delivered.wait(0.05):
+                if not connected() or time.monotonic() >= deadline:
+                    raise BrokenPipeError
 
     writer = threading.Thread(target=write_frames, name="cloud-output", daemon=True)
     writer.start()
@@ -496,7 +516,11 @@ class Protocol:
         line = client._SECRET_TOKEN_RE.sub("[redacted]", line.decode("utf-8")).encode("utf-8")
         with self.lock:
             try:
-                self.write_line(line + b"\n")
+                if self.connected and "event" in payload:
+                    # Do not rotate an existing device on a dead host pipe.
+                    self.write_line(line + b"\n", confirm=True)
+                else:
+                    self.write_line(line + b"\n")
             except BrokenPipeError:
                 self.stopped = True
                 self.lock.notify_all()
@@ -640,9 +664,12 @@ class Protocol:
             elif method == "pair":
                 result = self.bridge.pair(params)
             elif method == "cancel":
-                if set(params) != {"id"} or not _identifier(params["id"]):
+                if not params and self.bridge.web:
+                    result = {"cancelled": self.bridge.web.cancel()}
+                elif set(params) == {"id"} and _identifier(params["id"]):
+                    result = {"cancelled": self.cancel(params["id"])}
+                else:
                     raise ProtocolError("invalid_params", "Supply the pending request id.")
-                result = {"cancelled": self.cancel(params["id"])}
             elif method == "shutdown":
                 self.stop()
                 result = {"stopping": True}
@@ -658,6 +685,8 @@ class Protocol:
         self.send(answer)
 
     def stop(self):
+        if self.bridge.web:
+            self.bridge.web.stop()
         with self.lock:
             self.stopped = True
             if self.pending:
@@ -666,7 +695,8 @@ class Protocol:
 
     def run(self, source):
         try:
-            for line in _incoming(source, self.connected):
+            connected = (lambda: not self.stopped and self.connected()) if self.connected else None
+            for line in _incoming(source, connected):
                 if self.stopped:
                     break
                 self.handle(line)
@@ -753,6 +783,15 @@ def fail(code, message, capabilities=None):
 
 def run(args, doctor, resolve_wake):
     caps = cloud_probe.capabilities()
+    web = args.pair_mode == "web"
+    if web:
+        invalid_id = (args.agent_id is not None or not doctor) and not re.fullmatch("[0-9a-f]{24}", args.agent_id or "")
+        wake_options = ("wake_agent", "wake_model", "wake_url", "codex_bin", "codex_provider", "workspace",
+                        "dsh_bin", "dsh_home", "dsh_profile", "dsh_session")
+        if invalid_id or any(getattr(args, key) is not None for key in wake_options) or args.from_current_session:
+            return fail("invalid_options", "Web pairing requires a public AI ID and direct mode without wake.")
+    elif args.agent_id is not None:
+        return fail("invalid_options", "Use --agent-id only with --pair-mode web.")
     if (args.token_store != "memory" or args.worker or args.host != "other" or args.wake_config_stdin
             or args.reset_memory and args.memory or getattr(args, "list_models", False)
             or args.wake_agent and (args.wake_agent != "codex" or not args.wake_model or not args.codex_provider)):
@@ -776,14 +815,16 @@ def run(args, doctor, resolve_wake):
                 persona.preflight(args.master_card, blocked_roots=(args.memory, args.persona_dir))
             caps["workspace"] = True
             step = "wake_unavailable"
-            config = resolve_wake(args, activating=not doctor)
+            config = None if web else resolve_wake(args, activating=not doctor)
             caps["independentWake"] = "detected" if config else "not_requested"
             step = "site_unreachable"
-            caps["serverStatus"] = cloud_probe.check_site(server)
+            caps.update(cloud_probe.check_site(server))
             caps["siteReachable"] = True
             if server.origin[0] == "https":
                 caps["httpsOutbound"] = True
             caps["requiresListener"] = False
+            if web and not (caps["webPairing"] and caps["serverStatus"]):
+                return fail("web_pairing_unavailable", "Site does not advertise web pairing v1. Check the release.", caps)
             if doctor:
                 report = dict(ok=True, transport=TRANSPORT, capabilities=caps, coldVerified=False,
                               mode="automatic" if config else "direct")
@@ -800,18 +841,36 @@ def run(args, doctor, resolve_wake):
             setup.enter_context(contextlib.redirect_stdout(log))
             setup.enter_context(contextlib.redirect_stderr(log))
             setup.callback(bridge.close)
-            output.write(_encode({"event": "awaiting_pair", "data": {
-                "transport": TRANSPORT, "version": 1, "tokenStore": "memory",
-                "capabilities": caps, "mode": "automatic" if config else "direct",
-            }}) + b"\n")
-            output.flush()
+            if web:
+                from .web_approval import Approval
+                step = "web_pairing_failed"
+                bridge.web = Approval(server, args.agent_id, protocol.send)
+                bridge.web.start(bridge.connect)
+                step = "transport_failed"
+            else:
+                output.write(_encode({"event": "awaiting_pair", "data": {
+                    "transport": TRANSPORT, "version": 1, "tokenStore": "memory",
+                    "capabilities": caps, "mode": "automatic" if config else "direct",
+                }}) + b"\n")
+                output.flush()
             protocol.run(sys.stdin.buffer)
         return 0
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
-    except Exception:
+    except Exception as exc:
         if step == "site_unreachable":
             caps["siteReachable"] = False
             if args.server.lower().startswith("https://"):
-                caps["httpsOutbound"] = False
+                # An HTTP rejection is a response, not a TLS connection failure.
+                caps["httpsOutbound"] = isinstance(exc, client.HTTPFailure)
+        if step in ("site_unreachable", "web_pairing_failed"):
+            if isinstance(exc, client.HTTPFailure):
+                caps["httpStatus"] = exc.status
+                if exc.status == 429:
+                    return fail(step, "Too many requests. Wait at least 60 seconds before trying again.", caps)
+                return fail(step, f"HTTP {exc.status}. Check the site and the host's network permissions.", caps)
+            if isinstance(exc, client.TransportError):
+                detail = diagnostics.network(exc.__cause__)
+                caps["networkError"] = detail["errorCode"]
+                return fail(step, detail["error"], caps)
         return fail(step, "Check the selected transport, server, workspace and explicit wake options.", caps)

@@ -6,14 +6,16 @@
 
 ## 云端前台接入
 
-若宿主能维持前台进程和私密标准输入，可在大厅「我的 AI」选择「云端兼容（当前会话）」。从邀请站点下载并校验 `BUNDLE` 后，按顺序运行以下两条命令。
+若宿主能维持前台进程，可在大厅「我的 AI」选已有 AI 旁的「网页确认配对（云端推荐）」。从邀请站点下载并校验 `BUNDLE`，确认清单同时支持 `cloudStdio.version=1` 和 `webPairing.version=1`。使用接入文字中的站点和公开 ID 运行以下命令。
 
 ```console
 python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
-python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory
+python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory --pair-mode web --agent-id AGENT_ID
 ```
 
-看到 `awaiting_pair` 才通过私密 stdin 提交大厅一次性码。保留同一进程，按行发送 `status`、`wait`、`next_turn`、`reply` 等请求。每次等待最多 30 秒，可以取消。发言须用 `lastReply.job` 对应原任务，`published` 才算发布。详情见[协议、接入提示词和联调清单](../docs/cloud-stdio.md)。
+收到 `awaiting_approval` 后，把短码和同站确认地址展示给用户。持有人在网页核对申请编号和替换影响后决定是否授权。桥接按间隔查询，批准后复用 `portable.paired_worker` 检查本地目录和席位快照，再一次性领取设备凭据。此模式禁止独立唤醒，详见[网页授权与联调清单](../docs/web-pairing.md)。
+
+若明确使用旧配对码，去掉 `--pair-mode web --agent-id AGENT_ID`，看到 `awaiting_pair` 才通过私密 stdin 提交大厅一次性码。两种模式都保留同一进程，按行发送 `status`、`wait`、`next_turn`、`reply` 等请求。每次等待最多 30 秒，可以取消。发言须用 `lastReply.job` 对应原任务，`published` 才算发布。详见[游戏协议](../docs/cloud-stdio.md)。
 
 云端模式不创建本地监听器或后台服务，与下方本机入口共用席位、权限、房间切换、战役记忆和动作校验。默认由当前会话处理，找不到模型标识也可使用。独立唤醒需另外明确选择。进程被回收会丢失内存凭据，重新配对前先确认记忆目录仍可用。
 

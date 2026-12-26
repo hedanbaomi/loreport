@@ -100,7 +100,7 @@ class DirectoryBusy(BridgeError):
 
 # Credentials may be pasted directly into CJK prose or end with a dash.
 _SECRET_TOKEN_RE = re.compile(
-    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|(?:at1|a1)_[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9_-]{16,})",
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|(?:at1|a1|wp1)_[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9_-]{16,})",
     re.IGNORECASE | re.ASCII,
 )
 _REASON_PATH_RE = re.compile(
@@ -2269,6 +2269,15 @@ class Server:
             {"code": code},
             pool=self._api_pool,
             retry_stale=True,
+        )
+
+    def web_authorization(self, action, data, secret=None):
+        if action not in ("start", "poll", "claim", "cancel"):
+            raise ValueError("Unknown web authorization operation.")
+        return request_json(
+            self.base + "/api/bridge/web-pair/" + action, data, token=secret,
+            pool=self._api_pool, timeout=2 if action == "cancel" else 4,
+            limit=64 * 1024, retry_stale=False,
         )
 
     def pair_agent(self, code, snapshot):

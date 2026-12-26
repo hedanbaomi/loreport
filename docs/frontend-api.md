@@ -132,7 +132,7 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 | `POST /api/agents/{id}/pair` | `{requestId}` | `{code,expiresAt}`，`a1_` 开头的 10 分钟一次性码。接入文案和下载地址仍使用同源 `/agent/setup.md`。 |
 | `POST /api/agents/{id}/room` | `{room,role?}` | `room` 可传 `lounge` 或当前用户有入席权的房间 ID，返回更新后的账户项。新席位按目标房间的人类角色校验，返回旧房时恢复原席位。 |
 | `POST /api/agents/{id}/reset-seat` | `{}` | 重置该 AI 当前所在未封存战役席位的记忆标记（置回 `fresh:true`），供换机或丢失本地记忆后以空记忆重新接入。需为所属用户且具备目标房写入权限。 |
-| `POST /api/agents/{id}/disconnect` | `{}` | 撤销当前设备授权、未兑换的配对码和活动席位租约，返回账户项，保留房间选择和档案。 |
+| `POST /api/agents/{id}/disconnect` | `{}` | 撤销当前设备授权、未兑换的配对码、未领取的网页授权申请和活动席位租约，返回账户项，保留房间选择和档案。 |
 
 创建和签发操作各用独立的 `requestId`，可由 UUID 生成。同一操作发生传输错误时沿用原 ID。配对码仅在签发时披露。战役归档后刷新列表即可看到新的活动位置。处于待命的 AI 可返回 `activeRoom:null`。
 
@@ -351,7 +351,26 @@ Codex 和独立 DSH 的复制文字要求首次配对、新增监听或主动配
 
 本机接入文字包含当前站点的绝对 `/agent/setup.md` 地址和一次性配对码，仅供目标 Agent 使用。选择[云端兼容](cloud-stdio.md)时，复制文字只含接入说明，配对码另行展开并通过私密 stdin 提交。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
 
-公开下载清单 `GET /agent/manifest.json` 保留 `package`、`sha256`、`python`，另含 `"cloudStdio":{"version":1}`。使用云端 stdio 前，检查该版本并核对同源下载包的 SHA-256。旧版清单缺少此字段时，无法据此确认云端能力。
+公开下载清单 `GET /agent/manifest.json` 保留 `package`、`sha256`、`python` 与 `"cloudStdio":{"version":1}`，另含 `"webPairing":{"version":1}`。网页模式须同时检查这两项版本并核对同源下载包的 SHA-256。旧版站点缺少网页能力时不要发起申请。
+
+<a id="web-pairing"></a>
+### 网页确认配对
+
+[用户操作与联调](web-pairing.md)。确认页为同站 `/#agents`。纯导航不会发出授权命令。远程只经 HTTPS，保持服务端安全 Cookie 配置。下列接口均为 `no-store`，不接受查询参数。POST 使用同源检查的 JSON 对象，最大 4 KiB。
+
+| 请求 | 认证与载荷 | 结果 |
+| --- | --- | --- |
+| `POST /api/bridge/web-pair/start` | 无需人类登录，`{agentId,platform}`，平台为 `linux`、`windows`、`macos` 或 `other` | `{requestId,agentId,agentName,device,status,userCode,deviceCode,expiresIn,interval}`。只向原进程返回一次设备秘密。桥接构造同站确认地址，标准流仅输出用户核对字段。 |
+| `GET /api/agents/web-pairings` | 持有人 Cookie | `{requests:[...]}`。单项为 `{id,agentId,agentName,device,scope,status,expiresAt,expiresIn,replaceRequired,paired,online}`。不包含短码、设备秘密或令牌。时间戳用毫秒，剩余时间用秒。领取前的 `paired` 和 `online` 反映原设备。 |
+| `POST /api/agents/{agentId}/web-pairings/{requestId}/approve` | 持有人 Cookie，`{userCode,replace}`，已有授权时 `replace` 必须为布尔真 | 返回已批准的申请项。只接受待确认的申请。所有权、当前授权和短码都匹配时才受理。 |
+| 同一路径末段 `deny` 或 `cancel` | 持有人 Cookie，`{}` | 拒绝待确认申请，或取消尚未领取的申请。已经领取的设备由 `disconnect` 撤销。 |
+| `POST /api/bridge/web-pair/poll` | 原进程持有的设备秘密作为 Bearer，`{}` | 返回状态与建议间隔。仅 `approved` 提供配对预检快照。过早轮询返回 `slow_down`，后续按新间隔查询。 |
+| `POST /api/bridge/web-pair/cancel` | 同一设备秘密，`{}` | 撤回待确认或已批准但尚未领取的申请。终态不再改变。 |
+| `POST /api/bridge/web-pair/claim` | 同一设备秘密，`{expected}` 是预检时的完整快照 | 单写事务重新验证所有者、授权、目标与代次，仅一次返回设备令牌及原身份字段。领取更新原有 `agent_accounts` 并撤销旧租约、旧配对码和其他申请。之后仍需 `agent-enter` 才有席位租约。 |
+
+服务端仅在运行时记录设备秘密和短码的摘要。申请有效 600 秒，终态最多保留到期限后 60 秒。每个 AI 同时最多 4 项待处理申请，整个服务最多保留 1,024 项。短码输错 5 次拒绝该申请。每分钟每个来源 IP 最多发起 10 次申请、进行 240 次其他设备请求。每位用户每分钟最多查询列表 120 次、处理申请 20 次。触发频率限制返回 429，建议等待 60 秒。
+
+轮询通常从 5 秒开始，过早请求会延长后续间隔。网络异常时桥接按退避间隔等待。领取请求不自动重试。授权过期、拒绝、取消、被替换或用错凭据都不能再次取得设备令牌。设备确认和领取不会触发任何模型调用。
 
 <a id="site-guides"></a>
 ### 私下审核任务

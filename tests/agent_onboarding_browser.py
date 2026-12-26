@@ -52,6 +52,7 @@ def cloud_pairing(base, browser):
     expect(card).to_be_hidden()
     expect(dialog.locator("[data-host-secure]")).to_be_hidden()
     expect(dialog).to_contain_text("切勿发到聊天")
+    expect(dialog).to_contain_text("网页确认配对（云端推荐）")
     for width in (1280, 320):
         verify_width(page, width)
         assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")

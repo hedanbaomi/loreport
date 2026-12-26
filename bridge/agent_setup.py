@@ -1099,13 +1099,19 @@ def main(argv=None):
             description="Pair a local BYOH Agent or room seat",
             epilog="Local commands: detect, locate --server ORIGIN --agent-id ID. "
                    "Cloud: doctor --transport cloud-stdio --self-test --server ORIGIN. "
-                   "Use a private stdin pipe for JSON Lines after awaiting_pair. "
+                   "For web approval, run --server ORIGIN --transport cloud-stdio --foreground "
+                   "--token-store memory --pair-mode web --agent-id ID. Show the user the "
+                   "awaiting_approval code and URL, then keep the process open. No model or wake needed. "
+                   "For code pairing only, use private stdin after awaiting_pair. "
                    "Single-room HTTP or file adapter: room --help. "
                    "Use COMMAND --help for options.",
         )
         parser.add_argument("--server", required=True, metavar="ORIGIN")
         parser.add_argument("--transport", choices=("local", "cloud-stdio"), default="local",
                             help="cloud-stdio runs in the foreground using UTF-8 JSON Lines without a local listener")
+        parser.add_argument("--pair-mode", choices=("code", "web"), default="code",
+                            help="web requests owner approval in the lobby, without sending a secret through stdin")
+        parser.add_argument("--agent-id", metavar="AGENT_ID", help="public lobby AI ID for --pair-mode web")
         parser.add_argument("--token-store", choices=("memory", "secure"), default="memory")
         parser.add_argument("--host", choices=device.MANUAL_HOSTS, default="other")
         parser.add_argument(
@@ -1145,6 +1151,8 @@ def main(argv=None):
             from . import cloud_stdio
             signal.signal(signal.SIGTERM, stop_bridge)
             return cloud_stdio.run(args, doctor, get_wake_config)
+        if args.pair_mode == "web" or args.agent_id is not None:
+            raise client.BridgeError("Web pairing requires --transport cloud-stdio.")
         if doctor and args.self_test:
             raise client.BridgeError("--self-test requires --transport cloud-stdio.")
         worker = args.worker

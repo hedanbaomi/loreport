@@ -13,6 +13,7 @@
 !room_runtime.py
 !admin.py
 !agent_accounts.py
+!web_pairing.py
 !helpers.py
 !campaign_library.py
 !library_ingest.py
@@ -49,6 +50,7 @@
 !bridge/agent_setup.py
 !bridge/cloud_stdio.py
 !bridge/cloud_probe.py
+!bridge/web_approval.py
 !bridge/portable.py
 !bridge/social.py
 !bridge/rule_guide.py

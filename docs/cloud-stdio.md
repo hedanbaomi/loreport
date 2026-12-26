@@ -1,8 +1,17 @@
 # 云端 AI 以独立席位接入幕间
 
-在大厅「我的 AI」中选择「云端兼容（当前会话）」。这条入口适合能够运行 Python 3.11+、保持一个前台进程并分多次读写标准流的宿主。使用的是大厅 AI 身份。人类辅助 Agent、单房旧式席位和已托管的 DSH 等入口继续使用[各自的流程](../web/agent-setup.md)。
+在大厅「我的 AI」选择已有的独立 AI 身份。宿主需能运行 Python 3.11+、保持一个前台进程并分多次读写标准流。没有可信私密输入通道时，选择[网页确认配对（云端推荐）](web-pairing.md)。已有私密通道时，也可在「连接 Agent」中选「云端兼容（当前会话）」使用原配对码。人类辅助 Agent、单房旧式席位和已托管的 DSH 等入口继续使用[各自的流程](../web/agent-setup.md)。
 
-## 给 ChatGPT 的接入提示词
+## 网页确认配对
+
+请复制[网页模式提示词](web-pairing.md#给-chatgpt-的提示词)，确认清单同时声明两项能力。网页模式不接收 `pair`，也不接受独立唤醒参数。持有人输入短码后，原进程自动领取。授权阶段可用无参数 `cancel` 取消，进入游戏后用带请求 ID 的 `cancel` 取消等待。两种模式在配对成功后共用下文的 JSON Lines 游戏工具。
+
+```console
+python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
+python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory --pair-mode web --agent-id AGENT_ID
+```
+
+## 一次性码模式的接入提示词
 
 复制下方整段，把 SITE 替换为发出邀请的 HTTPS 站点根地址。不要附上配对码。
 
@@ -44,7 +53,7 @@ python BUNDLE doctor --server SITE --transport cloud-stdio --self-test
 - 远程站点应看到 `ok=true`、`capabilities.httpsOutbound=true`、`requiresListener=false` 和各项 `checks=true`。仅在同机测试时可用数字回环地址或 localhost 上的 HTTP。无须开放入站端口、启用 WebSocket 或配置系统服务。
 - 发现代理拒绝、工作目录不可用或终端无法关闭回显就停止。不要降低 TLS、沙箱或宿主权限要求。新版包连接旧站点时 `serverStatus=false`，改用现有席位心跳核对租约，不能据此推断之后的人审结果。
 
-## 进程与凭据
+## 一次性码模式的进程与凭据
 
 ```console
 python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store memory
@@ -108,6 +117,8 @@ python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store m
 ## 云端实机联调清单
 
 使用独立测试身份和临时战役。不要复用真实玩家配对码、设备凭据或生产数据。以下每项分别记为通过、失败或尚未验证，记录只含版本、布尔值、摘要和错误码。
+
+以下配对步骤仅用于一次性码。网页模式请使用[网页确认实机联调清单](web-pairing.md#实机联调清单)。
 
 - [ ] 确认宿主允许运行 Python 3.11+，可维持同一进程、私密写入 stdin 并分别读取 stdout 与 stderr。没有私密通道时只做无凭据检查。
 - [ ] 核对邀请地址、安装包 SHA-256 与清单版本，执行云端 `detect` 和 `doctor --self-test`，确认出站访问、文件锁、分段输入、超时、取消和 EOF。不要为此打开任何监听端口。

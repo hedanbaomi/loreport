@@ -25,7 +25,7 @@ class UnavailableRoom(PermissionError):
 
 
 _SECRET_RE = re.compile(
-    r"(?:at1_[A-Za-z0-9_-]+|a1_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]+|(?i:bearer)\s+\S+)"
+    r"(?:(?:at1|a1|wp1)_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]+|(?i:bearer)\s+\S+)"
 )
 _PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\[^\s\"'<>|]+|/(?:Users|home|root|var|tmp|etc)/[^\s\"'<>|]+)"
@@ -527,6 +527,8 @@ def _revoke_lease(con, account):
 def _disconnect(con, account):
     import social
 
+    if getattr(con, "runtime", None):
+        con.runtime.revoke_web_pairings(account["id"])
     social.revoke_agent(con, account["id"])
     con.execute(
         "UPDATE agent_pairs SET code_hash=NULL WHERE agent=? AND code_hash IS NOT NULL",
@@ -658,22 +660,31 @@ def redeem(con, data):
         raise ValueError("参数不完整或包含不支持的字段")
     account, key = _pair_account(con, data["code"])
     if "expected" in data:
-        expected = data["expected"]
-        snapshot = _pair_snapshot(con, account)
-        if (
-            expected != snapshot
-            or type(expected["generation"]) is not int
-            or (
-                expected["target"] is not None
-                and (
-                    type(expected["target"]["generation"]) is not int
-                    or type(expected["target"]["fresh"]) is not bool
-                    or type(expected["target"]["accessRevision"]) is not int
-                )
-            )
-        ):
-            raise TargetChanged("AI 活动席位已变化，请重新检查配对信息")
+        check_pair_snapshot(con, account, data["expected"])
     con.execute("UPDATE agent_pairs SET code_hash=NULL WHERE code_hash=?", (key,))
+    return issue_device(con, account)
+
+
+def check_pair_snapshot(con, account, expected):
+    if (
+        expected != _pair_snapshot(con, account)
+        or type(expected["generation"]) is not int
+        or (
+            expected["target"] is not None
+            and (
+                type(expected["target"]["generation"]) is not int
+                or type(expected["target"]["fresh"]) is not bool
+                or type(expected["target"]["accessRevision"]) is not int
+            )
+        )
+    ):
+        raise TargetChanged("AI 活动席位已变化，请重新检查配对信息")
+
+
+def issue_device(con, account):
+    """Rotate a device and its lease only after the selected grant is proven."""
+    if getattr(con, "runtime", None):
+        con.runtime.revoke_web_pairings(account["id"])
     if account["token_hash"]:
         import social
 
