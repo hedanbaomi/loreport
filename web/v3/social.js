@@ -103,8 +103,11 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
   container.classList.add("social-page");
   container.replaceChildren(root);
   const bar = document.getElementById("bar");
-  const observer = new ResizeObserver(() => {
-    container.style.setProperty("--social-bar", bar.offsetHeight + "px");
+  const observer = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      if (target === bar) container.style.setProperty("--social-bar", bar.offsetHeight + "px");
+      else if (target === conversation?.log) conversation.resize();
+    }
   });
   observer.observe(bar);
 
@@ -280,6 +283,7 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
 
   function close() {
     const key = conversation.key;
+    observer.unobserve(conversation.log);
     conversation = null;
     root.classList.remove("is-open");
     panel.replaceChildren(welcome);
@@ -295,8 +299,7 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
     if (conversation?.key === key) return conversation.focus();
     opener = trigger;
     const target = address(peer);
-    const state = { key, focus, load, updateComposer, sent };
-    conversation = state;
+    if (conversation) observer.unobserve(conversation.log);
     const selected = () => active() && conversation === state;
     const draft = drafts.get(key) || { text: "" };
     drafts.set(key, draft);
@@ -317,6 +320,14 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
       older, empty, messages);
     const jump = action("跳到最新", jumpToBottom, "solid social-jump", "down");
     jump.hidden = true;
+    const state = { key, focus, load, updateComposer, sent, log, resize };
+    conversation = state;
+    observer.observe(log);
+    function resize() {
+      // The jump button records whether we were following the tail before reflow.
+      if (jump.hidden) jumpToBottom();
+      else checkBottom();
+    }
     const chatError = el("div", { class: "social-error", role: "status" });
     const reason = el("div", { class: "social-reason" });
     const sendError = el("div", { class: "social-error", role: "alert" });
