@@ -153,7 +153,9 @@ export function workshop(view, editor, theme, signal) {
     }
     cells = next;
     model = data;
+    const focused = grid.contains(document.activeElement) && document.activeElement.dataset.editCell;
     grid.replaceChildren(...nodes);
+    cells.get(focused)?.node.focus({ preventScroll: true });
     details.textContent = w + " × " + h + " 格 · " + scene.tokens.length + " 枚棋子";
     info.textContent = "左上角为 A1。拖动绘制，橡皮只清除所选图层。";
   }
