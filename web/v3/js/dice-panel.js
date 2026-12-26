@@ -22,6 +22,7 @@ const COC_SUCCESS_BADGES = {
 export function createDicePanel({ act }) {
   let currentView = null;
   let customSubMode = "generic"; // only used in "custom" ruleset rooms
+  const customDrafts = new Map();
   let cocBonus = 0;
   let dndAdv = "normal";
   let selectedCardId = "";
@@ -119,9 +120,13 @@ export function createDicePanel({ act }) {
     }
   }
 
+  function resetCardOverrides() {
+    if (activeRollSystem() === "dnd" || customDrafts.get("dnd")?.attribute) resetDndOverrides();
+  }
+
   cardSelect.addEventListener("change", () => {
     pendingPrefill = null;
-    resetDndOverrides();
+    resetCardOverrides();
     selectedCardId = cardSelect.value;
     selectedAttr = "";
     syncAttributeDropdown();
@@ -129,7 +134,7 @@ export function createDicePanel({ act }) {
   });
   attrSelect.addEventListener("change", () => {
     pendingPrefill = null;
-    resetDndOverrides();
+    if (activeRollSystem() === "dnd") resetDndOverrides();
     selectedAttr = attrSelect.value;
     syncDndHint();
     if (selectedAttr && activeRollSystem() === "coc") targetInput.value = "";
@@ -301,6 +306,28 @@ export function createDicePanel({ act }) {
     return customSubMode;
   }
 
+  function switchCustomMode(mode) {
+    if (customSubMode === mode) return;
+    customDrafts.set(customSubMode, {
+      expression: exprInput.value, target: targetInput.value,
+      card: selectedCardId, attribute: selectedAttr, pendingPrefill,
+      label: labelInput.value, sheetLabel,
+    });
+    customSubMode = mode;
+    initCheckbox.checked = false;
+    const draft = customDrafts.get(mode);
+    exprInput.value = draft?.expression ?? "1d20";
+    targetInput.value = draft?.target ?? "";
+    labelInput.value = draft?.label ?? "";
+    sheetLabel = draft?.sheetLabel ?? false;
+    const sameCard = draft?.card === selectedCardId;
+    selectedAttr = sameCard ? draft.attribute : "";
+    pendingPrefill = sameCard ? draft.pendingPrefill : null;
+    syncAttributeDropdown();
+    lastStructureKey = "";
+    rebuildRollerStructure(currentView);
+  }
+
   function buildVisibilityPayload(payload) {
     const vis = visibilitySelect.value;
     if (vis === "kp_only") {
@@ -359,9 +386,6 @@ export function createDicePanel({ act }) {
         if (!data.attribute && targetInput.value !== "") {
           data.target = Number(targetInput.value);
         }
-        if (currentView.game?.collecting && initCheckbox.checked) {
-          data.initiative = true;
-        }
       } else if (sys === "dnd") {
         const extra = modInput.value.trim();
         if (dndAdv !== "normal") data.advantage = dndAdv;
@@ -376,18 +400,13 @@ export function createDicePanel({ act }) {
         if (targetInput.value !== "") {
           data.target = Number(targetInput.value);
         }
-        if (currentView.game?.collecting && initCheckbox.checked) {
-          data.initiative = true;
-        }
       } else {
         data.expression = exprInput.value.trim() || "1d20";
         if (!data.attribute && targetInput.value !== "") {
           data.target = Number(targetInput.value);
         }
-        if (currentView.game?.collecting && initCheckbox.checked) {
-          data.initiative = true;
-        }
       }
+      if (currentView.game?.collecting && initCheckbox.checked) data.initiative = true;
     }
 
     buildVisibilityPayload(data);
@@ -472,9 +491,11 @@ export function createDicePanel({ act }) {
     const sys = activeRollSystem();
     const dndDC = view?.settings?.dndDC ?? 10;
     const collecting = Boolean(view?.game?.collecting);
+    if (!collecting) initCheckbox.checked = false;
     const guide = view.ruleGuide;
     if (guideRevision !== guide?.revision) {
       if (guideRevision !== null) {
+        customDrafts.clear();
         pendingPrefill = null;
         attrSelect.value = selectedAttr = "";
         targetInput.value = "";
@@ -544,11 +565,7 @@ export function createDicePanel({ act }) {
             type: "button",
             class: customSubMode === m.id ? "active" : "",
             "data-testid": `custom-dice-mode-${m.id}`,
-            onClick: () => {
-              customSubMode = m.id;
-              lastStructureKey = "";
-              rebuildRollerStructure(currentView);
-            },
+            onClick: () => switchCustomMode(m.id),
           }, m.label)
         )
       );
@@ -960,7 +977,8 @@ export function createDicePanel({ act }) {
   return {
     el: root,
     prefillAttributeRoll(cardId, attrKey) {
-      resetDndOverrides();
+      if (cardId !== selectedCardId) resetCardOverrides();
+      else if (activeRollSystem() === "dnd") resetDndOverrides();
       pendingPrefill = { cardId, attrKey };
       selectedCardId = cardId;
       selectedAttr = attrKey;
