@@ -52,8 +52,24 @@ export function createTacticalPanel({ act, stage }) {
   const chatPlacement = {}; // Shared by maps at this table only.
   const root = el("div", { class: "tool-card", hidden: true });
   let dialog, current, digest, library;
+  let switchingFrom = null;
+
+  async function editMap(op, data, id) {
+    const previous = activeMap(current);
+    const result = await act(op, data, id);
+    // The action receipt and the snapshot showing the replacement can arrive in either order.
+    const replacing = op === "scene.tactical" ? data.activate :
+      op === "scene.activate" || (["scene.deactivate", "scene.delete"].includes(op) && data.scene === previous?.id);
+    if (previous && replacing && activeMap(current)?.id === previous.id) {
+      switchingFrom = current.revision;
+      panel.update(current);
+    }
+    return result;
+  }
+
   function open() {
     const scene = activeMap(current);
+    if (!scene || switchingFrom !== null) return;
     const modal = openModal({
       title: scene.name, wide: true, buildBody() {},
       onClose() {
@@ -65,15 +81,17 @@ export function createTacticalPanel({ act, stage }) {
     dialog = mountBattle(modal, act, scene.id, stage, chatPlacement);
     dialog.update(current, scene);
   }
-  return {
+  const panel = {
     el: root,
     update(view) {
       current = view;
+      if (switchingFrom !== view.revision) switchingFrom = null;
+      const syncing = switchingFrom !== null;
       const scene = activeMap(view);
       const create = hasPerm(view, "map") && isRoomWritable(view);
       const upload = canUploadArt(view);
       const boards = create && view.scenes?.items?.some(s => s.tactical);
-      const key = JSON.stringify([scene?.id, scene?.name, scene?.tokens.length, create, upload, boards]);
+      const key = JSON.stringify([scene?.id, scene?.name, scene?.tokens.length, create, upload, boards, syncing]);
       if (key !== digest) {
         digest = key;
         root.hidden = !scene && !create && !upload;
@@ -83,13 +101,13 @@ export function createTacticalPanel({ act, stage }) {
             el("h3", { class: "tool-card-title" }, "战棋地图"),
             upload ? button("战棋素材", () => { library = openArtLibrary(current, act); },
               { class: "btn-xs", "data-testid": "tactical-assets" }) : null,
-            boards ? button("管理地图", () => manageBattlefields(() => current, act),
+            boards ? button("管理地图", () => manageBattlefields(() => current, editMap),
               { class: "btn-xs", "data-testid": "battlefield-manage" }) : null,
-            create ? button("新建战棋", () => designMap(current, act),
+            create ? button("新建战棋", () => designMap(current, editMap),
               { class: "btn-xs", "data-testid": "tactical-design" }) : null);
           root.replaceChildren(heading, scene ?
-            button("展开战棋 · " + scene.name + "（" + scene.tokens.length + "）", open,
-              { class: "btn-room-accent btn-sm", "data-testid": "tactical-open" }) :
+            button(syncing ? "正在同步战棋地图…" : "展开战棋 · " + scene.name + "（" + scene.tokens.length + "）", open,
+              { class: "btn-room-accent btn-sm", "data-testid": "tactical-open", disabled: syncing }) :
             el("span", { class: "field-hint" }, create ? "从先攻表布阵，或粘贴 AI 生成的战棋地图。" :
               "可先上传背景、棋子和地形图片，供本团主持布图。"));
         }
@@ -98,6 +116,7 @@ export function createTacticalPanel({ act, stage }) {
       dialog?.update(view, scene);
     },
   };
+  return panel;
 }
 
 function mountBattle(modal, act, id, stage, chatPlacement) {
