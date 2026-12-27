@@ -1,7 +1,7 @@
 import { api, requestJson } from "/v3/js/api.js";
 import { mountNotices } from "./notices.js";
 import { closeModal } from "/v3/js/dom.js";
-import { guardVaultHashNavigation } from "/character-vault-ui.js";
+import { guardDialogHashNavigation } from "/character-vault-ui.js";
 import { mediaClient, sanitizeMediaUrl } from "/media-shared.js";
 import { closeAllMediaDialogs, createAvatarNode, openAvatarDialog, updateAvatarNode } from "/media-ui.js";
 import { brand, el, glyph, action, field, sheet, handleForm, toast } from "./ui.js";
@@ -436,7 +436,7 @@ document.querySelector(".skip").onclick = (e) => {
   page.focus();
 };
 window.addEventListener("hashchange", (event) => {
-  if (guardVaultHashNavigation(event)) void show();
+  if (guardDialogHashNavigation(event)) void show();
 });
 window.addEventListener("pagehide", () => {
   navigation++;

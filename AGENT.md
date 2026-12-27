@@ -163,7 +163,7 @@
 | 独立 DSH 回执与隔离 | `py -3.11 -B -m unittest discover -s tests -p "test_dsh.py" -v`，离线测试不调用真实模型。 |
 | 粘贴会话的模型选择与隔离 | `py -3.11 -B -m unittest discover -s tests -p "test_session_model.py" -v` |
 | 可选 Codex CLI 实机验收 | `py -3.11 -B -W default tests/codex_session_probe.py --entry CODEX_EXE`。Windows 临时配置和回环模拟服务，验证两条原生线程、换桌、忙碌保护、模型切换与 DPAPI 恢复。 |
-| MCP 与 Codex 上下文 | `python -B -m unittest discover -s tests -p "test_turn_context.py"`，`python -B tests/benchmark_turn_context.py` 在本机与 Git 基线对比，不调用模型。 |
+| 回合上下文与 AI 玩家前缀 | `python -B -m unittest discover -s tests -k test_turn_context. -k test_player_prompt_prefix.`，`python -B tests/benchmark_turn_context.py` 比较历史基线和相邻回合的公共前缀字节数。两项均不调用模型。 |
 | AI 玩家查卡与检定 | `py -3.11 -B -m unittest discover -s tests -p "test_player_card*.py" -v` 验证文本导入、长卡分页、回执重投影、旧卡失效和私有范围。 |
 | 主人格、资料护栏与八入口 | `python -B -m unittest discover -s tests -p "test_persona*.py"`、`test_dsh_persona.py`、`test_harness_memory.py`。本地复制与不上传检查用 `python -B tests/persona_browser.py`。 |
 | 可选 DSH 实机只读验收 | `python -B -W default tests/dsh_readonly_probe.py --entry DSH_ENTRY --scratch-root SCRATCH_DIR`。指定已核验安装的官方 JS 入口和可写的普通目录，需要 Node 和 OpenSSL。探针使用临时 HOME 与本地 HTTPS 模拟模型，不使用玩家凭据。 |

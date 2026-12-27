@@ -98,24 +98,24 @@ function resolveDialogHost(explicitHost, fallbackContainer) {
   return document.body;
 }
 
-const vaultNavigationGuards = new Map();
+const dialogNavigationGuards = new Map();
 
-function trackVaultDialogNavigation(dialog, canLeave, shouldWarnBeforeUnload) {
+export function trackDialogNavigation(dialog, canLeave, shouldWarnBeforeUnload) {
   const warnBeforeUnload = (event) => {
     if (!dialog.open || !shouldWarnBeforeUnload()) return;
     event.preventDefault();
     event.returnValue = "";
   };
-  vaultNavigationGuards.set(dialog, canLeave);
+  dialogNavigationGuards.set(dialog, canLeave);
   window.addEventListener("beforeunload", warnBeforeUnload);
   dialog.addEventListener("close", () => {
-    vaultNavigationGuards.delete(dialog);
+    dialogNavigationGuards.delete(dialog);
     window.removeEventListener("beforeunload", warnBeforeUnload);
   }, { once: true });
 }
 
-export function guardVaultHashNavigation(event) {
-  for (const [dialog, canLeave] of vaultNavigationGuards) {
+export function guardDialogHashNavigation(event) {
+  for (const [dialog, canLeave] of dialogNavigationGuards) {
     if (dialog.open && dialog.isConnected && !canLeave()) {
       history.pushState(null, "", event.oldURL);
       return false;
@@ -159,9 +159,20 @@ function statusBadge(status) {
   );
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function clonePlainObject(obj) {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
-  return { ...obj };
+  return isRecord(obj) ? { ...obj } : {};
+}
+
+function isNewerCardDetail(card, id, version) {
+  return card?.id === id && Number.isSafeInteger(card.version) && card.version > (version ?? 0)
+    && CARD_RULESET_LIST.some((tpl) => tpl.id === card.ruleset)
+    && ["draft", "ready"].includes(card.status)
+    && [card.name, card.rule, card.appearance, card.rawText].every((value) => typeof value === "string")
+    && [card.core, card.archive, card.resourceKeys].every(isRecord);
 }
 
 function emitNotify(notify, message, kind = "info") {
@@ -776,11 +787,16 @@ export function mountPersonalCards(
         hidden: true,
         onClick: async () => {
           if (!cardId || operation) return;
+          if ((dirty || hasUnappliedInput()) &&
+              !window.confirm("重新加载会丢弃本页尚未保存的角色卡修改，确定继续吗？")) return;
           setOperation("reload");
           try {
             const res = await client.getCard(cardId, { signal });
-            if (!res?.card || signal.aborted || !dialog.open) return;
-            const fresh = res.card;
+            if (signal.aborted || !dialog.open) return;
+            const fresh = res?.card;
+            if (!isNewerCardDetail(fresh, cardId, version)) {
+              throw new Error("未收到最新角色卡，请重试");
+            }
             version = fresh.version;
             state = {
               name: String(fresh.name || ""),
@@ -794,6 +810,10 @@ export function mountPersonalCards(
               rawText: String(fresh.rawText || ""),
             };
             dirty = false;
+            for (const field of [stInput, textInput, addStatKeyInput, addStatValInput]) field.value = "";
+            appliedStText = appliedCardText = "";
+            parseNotice.hidden = suggestedAppBar.hidden = true;
+            headingEl.textContent = `编辑角色卡 · ${state.name || "未命名草稿"}`;
             clearEditorError();
             syncAllEditorControls();
             emitNotify(notify, "已重新载入最新角色卡版本", "info");
@@ -804,7 +824,7 @@ export function mountPersonalCards(
               onAuthInvalid?.(err);
               return;
             }
-            showEditorError(err?.message || "重新加载失败");
+            showEditorError(err?.message || "重新加载失败", { conflict: true });
           } finally {
             setOperation("");
           }
@@ -1830,7 +1850,7 @@ export function mountPersonalCards(
       },
       { once: true },
     );
-    trackVaultDialogNavigation(dialog, canLeave, () => Boolean(dirty || hasUnappliedInput() || operation));
+    trackDialogNavigation(dialog, canLeave, () => Boolean(dirty || hasUnappliedInput() || operation));
     dialog.showModal();
     setTimeout(() => nameInput.focus(), 20);
   }
@@ -2851,7 +2871,7 @@ export function openImportFromVaultDialog({
   );
 
   renderStepPick();
-  trackVaultDialogNavigation(dialog, () => !submitting, () => submitting);
+  trackDialogNavigation(dialog, () => !submitting, () => submitting);
   dialog.showModal();
   void loadCardList();
 

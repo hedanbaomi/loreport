@@ -206,8 +206,39 @@ def exercise(browser, base, out):
     log.click()
     expect(channels).to_be_hidden()
     action(host, "npc.save", name="马车行的守夜人")
-    host.set_viewport_size(dict(width=360, height=740))
+    host.set_viewport_size(dict(width=1366, height=768))
     host.goto(base + "#room/" + rid)
+    draft = host.get_by_test_id("composer-input")
+    draft.fill("开场白草稿")
+    draft.press("ArrowLeft")
+    host.set_viewport_size(dict(width=820, height=720))
+    expect(host.get_by_test_id("table-channel-toggle")).to_be_visible()
+    expect(draft).to_be_focused()
+    expect(draft).to_have_value("开场白草稿")
+    assert draft.evaluate("e => e.selectionStart") == 4
+    host.set_viewport_size(dict(width=1100, height=740))
+    choose_tool(host, "同桌")
+    invite = host.locator(".party").get_by_role("button", name="邀请团友")
+    draft.click()
+    invite.focus()
+    expect(invite).to_be_focused()
+    host.set_viewport_size(dict(width=820, height=720))
+    expect(draft).to_be_hidden()
+    expect(invite).to_be_visible()
+    expect(invite).to_be_focused()
+    host.set_viewport_size(dict(width=1100, height=740))
+    expect(draft).to_be_visible()
+    expect(invite).to_be_focused()
+    choose_tool(host, "掷骰")
+    roll = host.get_by_test_id("dice-roll-submit")
+    expect(roll).to_be_visible()
+    host.set_viewport_size(dict(width=360, height=740))
+    expect(draft).to_be_hidden()
+    expect(roll).to_be_visible()
+    choose_tool(host, "记录")
+    expect(draft).to_have_value("开场白草稿")
+    draft.fill("")
+    print("PASS compact transition retains composer focus, caret, draft and explicit tool")
     ids = host.get_by_test_id("composer-portrayal-select")
     expect(ids).to_be_visible()
     ids.select_option(
@@ -237,6 +268,23 @@ def exercise(browser, base, out):
     )
 
 
+def empty_table(browser, base):
+    page = browser.new_page(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    api(page, base, "register", dict(name="船长", password=token_hex(16)))
+    rid = api(page, base, "rooms", dict(name="初次出港"))["id"]
+    page.goto(base + "#room/" + rid)
+    title = page.get_by_role("heading", name="初次出港")
+    expect(title).to_be_visible()
+    page.evaluate("document.fonts.ready")
+    assert title.evaluate("e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight + 1")
+    expect(page.get_by_role("link", name="GitHub 仓库")).to_be_in_viewport(ratio=1)
+    page.set_viewport_size(dict(width=667, height=320))
+    expect(page.locator(".first-line strong")).to_be_in_viewport(ratio=1)
+    expect(page.get_by_role("button", name="写入剧本", exact=True)).to_be_in_viewport(ratio=1)
+    page.close()
+    print("PASS small-screen room title and landscape welcome")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path)
@@ -247,5 +295,6 @@ if __name__ == "__main__":
         browser = launch_browser(pw)
         try:
             exercise(browser, site, args.out)
+            empty_table(browser, site)
         finally:
             browser.close()

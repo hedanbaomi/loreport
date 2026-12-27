@@ -72,6 +72,19 @@ class LiveRoom(unittest.TestCase):
         for p in (self.pl, self.other):
             p.api("/api/join", {"invite": invite})
 
+    def test_chat_retry_is_bound_to_the_original_seat(self):
+        seat = self.view(self.pl)["me"]["id"]
+        message = {"id": "retry-at-table", "op": "chat.send", "data": {"text": "还在这里。"},
+                   "expectedSeat": seat}
+        route = self.path + "/action"
+        sent = self.pl.api(route, message)
+        self.assertEqual(self.pl.api(route, message), sent)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.other.api(route, message)
+        self.assertEqual(error.exception.code, 403)
+        rows = [e for e in self.view(self.kp)["events"] if e.get("text") == "还在这里。"]
+        self.assertEqual([(e["id"], e["seat"]) for e in rows], [(sent["id"], seat)])
+
     def test_human_mention_is_bound_to_recipient_and_visible_version(self):
         kp, pl, other = (self.view(p)["me"]["id"] for p in (self.kp, self.pl, self.other))
 

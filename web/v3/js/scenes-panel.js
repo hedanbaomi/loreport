@@ -403,13 +403,13 @@ export function createScenesPanel({ roomId, act }) {
     });
     const visCtrl = createVisibilityControl(currentView, "all");
     openModal({
+      initialFocus: nameInput,
       title: kind === "map" ? "新建战术地图" : "新建推理白板",
       buildBody: (body) => {
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "场景名称"), nameInput),
           visCtrl.el
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -469,6 +469,7 @@ export function createScenesPanel({ roomId, act }) {
     const visCtrl = createVisibilityControl(currentView, existing?.visibility ?? "all", "棋子可见范围");
 
     openModal({
+      initialFocus: nameInput,
       title: existing ? `编辑棋子 · ${existing.name}` : `添加棋子 · ${scene.name}`,
       buildBody: (body) => {
         body.append(
@@ -492,7 +493,6 @@ export function createScenesPanel({ roomId, act }) {
           el("label", { class: "field" }, el("span", { class: "field-label" }, "棋子状态标签"), statusInput),
           visCtrl.el
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         if (existing) {
@@ -567,6 +567,7 @@ export function createScenesPanel({ roomId, act }) {
     const visCtrl = admin ? createVisibilityControl(currentView, "all", "标记可见范围") : null;
 
     openModal({
+      initialFocus: markInput,
       title: `放置地图标记 (${pt.x}, ${pt.y})`,
       buildBody: (b) => {
         b.append(
@@ -574,7 +575,6 @@ export function createScenesPanel({ roomId, act }) {
           el("label", { class: "field" }, el("span", { class: "field-label" }, "标记类型"), kindSel),
           visCtrl ? visCtrl.el : null
         );
-        setTimeout(() => markInput.focus(), 20);
       },
       buildFooter: (f, close) => {
         const submitBtn = el("button", {
@@ -812,6 +812,7 @@ export function createScenesPanel({ roomId, act }) {
     const visCtrl = admin ? createVisibilityControl(currentView, existingNode?.visibility ?? "all", "卡片可见范围") : null;
 
     openModal({
+      initialFocus: titleInput,
       title: existingNode ? `编辑白板卡片 · ${existingNode.title}` : "添加白板卡片",
       buildBody: (body) => {
         body.append(
@@ -824,7 +825,6 @@ export function createScenesPanel({ roomId, act }) {
           ),
           visCtrl ? visCtrl.el : null
         );
-        setTimeout(() => titleInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         if (existingNode) {
@@ -889,6 +889,7 @@ export function createScenesPanel({ roomId, act }) {
     const visCtrl = admin ? createVisibilityControl(currentView, existingEdge?.visibility ?? "all", "连线可见范围") : null;
 
     openModal({
+      initialFocus: textInput,
       title: existingEdge ? "编辑 / 删除卡片连线" : "添加卡片连线",
       buildBody: (body) => {
         body.append(
@@ -899,7 +900,6 @@ export function createScenesPanel({ roomId, act }) {
           el("label", { class: "field" }, el("span", { class: "field-label" }, "关系标注"), textInput),
           visCtrl ? visCtrl.el : null
         );
-        setTimeout(() => textInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         if (existingEdge) {

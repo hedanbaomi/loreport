@@ -284,6 +284,7 @@ export function createStudioPanel({
     }
 
     openModal({
+      initialFocus: nameInput,
       title: "添加 AI 席位 · 仅本桌",
       buildBody: (body) => {
         body.append(
@@ -314,7 +315,6 @@ export function createStudioPanel({
             ),
           )
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -560,6 +560,7 @@ export function createStudioPanel({
     syncStructured();
 
     openModal({
+      initialFocus: nameInput,
       title: existing ? `编辑资料 · ${existing.name}` : "新建模组 / 模板",
       wide: true,
       buildBody: (body) => {
@@ -571,7 +572,6 @@ export function createStudioPanel({
           el("label", { class: "field" }, el("span", { class: "field-label" }, "正文 / 模板备注"), textInput),
           structuredWrap
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const saveBtn = el("button", {

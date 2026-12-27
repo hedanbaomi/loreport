@@ -156,8 +156,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   };
   const refreshRoomView = () => {
     if (!current()) return;
-    poller.needFullSnapshot = true;
-    poller.poke();
+    poller.poke(true);
   };
   let activeBackdropDialog = null;
 
@@ -165,6 +164,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   let unreadSeeded = false;
   let unreadMentions = 0;
   const lastReadEventByChannel = new Map();
+  const pendingEvents = new Map();
   const lastReadCtrlByChannel = new Map();
 
   async function act(op, data = {}, id = uid("play")) {
@@ -172,7 +172,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     const isLeave = op === "room.leave";
     if (isLeave) poller.stop();
     try {
-      const response = await api.sendRoomAction(roomId, op, data, id);
+      const response = await api.sendRoomAction(roomId, op, data, id, { expectedSeat: view.me.id, current });
       if (!current()) throw new Error("已经离开这张桌子。");
       if (!isLeave) poller.poke();
       return response;
@@ -453,6 +453,13 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   const work = el("section", { class: "work-pane", "aria-label": "跑团工具" });
   const dock = el("nav", { class: "tool-dock", "aria-label": "桌上工具" });
   const desk = el("div", { class: "play-table" }, party.root, journal, work, dock);
+  // Desktop shows chat and a tool together. Keep the last pane used when only one fits.
+  let preferJournal = true;
+  for (const event of ["pointerdown", "focusin"]) {
+    journal.addEventListener(event, () => { preferJournal = true; });
+    work.addEventListener(event, () => { preferJournal = false; });
+    party.root.addEventListener(event, () => { if (tool === "party") preferJournal = false; });
+  }
   page.replaceChildren(desk);
 
   const dice = createDicePanel({ act });
@@ -471,7 +478,16 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       },
     }),
     scenes: createScenesPanel({ act, roomId }),
-    combat: createCombatPanel({ act, stage }),
+    combat: createCombatPanel({
+      act, stage,
+      reloadMap() {
+        if (!current() || poller.stopped) return null;
+        // Discard even an immediate poll that started before the map receipt.
+        poller.stop();
+        poller.start();
+        return view;
+      },
+    }),
     studio: createStudioPanel({
       act,
       roomId,
@@ -491,10 +507,20 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   };
 
   // ---- Unread helpers ----
-  function getEventsForChannel(snap, ch) {
-    const events = snap?.events || [];
-    if (ch === "ic") return events.filter((ev) => ev.channel === "ic" || ev.channel === "system" || !ev.channel);
-    return events.filter((ev) => ev.channel === ch);
+  // One pass over the current projection for all channel and dock badges.
+  function countPendingEvents(snap) {
+    pendingEvents.clear();
+    for (const ev of snap.events || []) {
+      const ch = !ev.channel || ev.channel === "system" ? "ic" : ev.channel;
+      if (typeof ev.id !== "number" || ev.id <= (lastReadEventByChannel.get(ch) ?? 0)) continue;
+      let pending = pendingEvents.get(ch);
+      if (!pending) {
+        pending = { latest: ev.id, count: 0 };
+        pendingEvents.set(ch, pending);
+      }
+      pending.latest = Math.max(pending.latest, ev.id);
+      if (ev.seat !== snap.me.id) pending.count++;
+    }
   }
 
   function getControlsForTerminal(snap, ch) {
@@ -511,11 +537,11 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       }
       lastReadCtrlByChannel.set(ch, seenSet);
     } else {
-      let maxId = lastReadEventByChannel.get(ch) || 0;
-      for (const ev of getEventsForChannel(snap, ch)) {
-        if (typeof ev.id === "number" && ev.id > maxId) maxId = ev.id;
+      const pending = pendingEvents.get(ch);
+      if (pending) {
+        lastReadEventByChannel.set(ch, pending.latest);
+        pendingEvents.delete(ch);
       }
-      lastReadEventByChannel.set(ch, maxId);
     }
   }
 
@@ -530,8 +556,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       if (!seenSet) return items.filter((c) => c.speaker !== meId).length;
       return items.filter((c) => c.id && !seenSet.has(String(c.id)) && c.speaker !== meId).length;
     }
-    const lastId = lastReadEventByChannel.get(ch) ?? 0;
-    return getEventsForChannel(snap, ch).filter((ev) => typeof ev.id === "number" && ev.id > lastId && ev.seat !== meId).length;
+    return pendingEvents.get(ch)?.count ?? 0;
   }
 
   function readingMessages() {
@@ -711,6 +736,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     if (!view || !modes.includes(next)) return;
     if (journal.contains(document.activeElement) && (compact.matches || next === "scenes"))
       dock.querySelector('[data-tool="' + next + '"]')?.focus({ preventScroll: true });
+    preferJournal = next === "messages";
     tool = next;
     layout();
     if (next === "sheet" && view.game?.requests?.some(r => r.status === "pending")) {
@@ -734,7 +760,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
         }),
       );
     }
-    if (!modes.includes(tool)) tool = "messages";
+    if (!modes.includes(tool) || (compact.matches && preferJournal)) tool = "messages";
     layout();
   }
 
@@ -765,6 +791,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       } catch {}
     }
     view = snapshot;
+    countPendingEvents(view);
     if (heading.textContent !== view.name) {
       heading.textContent = heading.title = view.name;
       document.title = view.name + " · 幕间";
@@ -795,8 +822,8 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       alert.hidden = online;
     },
   });
-  const onAvatarUpdated = () => refreshRoomView();
-  window.addEventListener("loreport:avatar-updated", onAvatarUpdated);
+  window.addEventListener("online", refreshRoomView);
+  window.addEventListener("loreport:avatar-updated", refreshRoomView);
   compact.addEventListener("change", resizeChannels);
   function resizeChannels() {
     foldChannels(true);
@@ -807,7 +834,8 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   poller.start();
   return () => {
     poller.stop();
-    window.removeEventListener("loreport:avatar-updated", onAvatarUpdated);
+    window.removeEventListener("online", refreshRoomView);
+    window.removeEventListener("loreport:avatar-updated", refreshRoomView);
     if (activeBackdropDialog?.open) activeBackdropDialog.close();
     activeBackdropDialog = null;
     closeAllMediaDialogs();

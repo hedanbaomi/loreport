@@ -63,11 +63,13 @@ export function createStageTimeline({
   let selectedMentions = []; // seatIds
   const draftByChannel = new Map(); // channel -> unsent textarea text
   const draftRevisionByChannel = new Map();
+  const readingPositions = new Map();
   let isNearBottom = true;
   let scrollingToBottom = false;
   let scrollSettleTimer = null;
   let unreadWhileScrolledUp = 0;
   let lastSeenMaxId = 0;
+  let lastReadId = 0;
 
   const resolveRoomId = () => roomId || currentView?.id || currentView?.room?.id || "";
   const media = createMediaClient({ onAuthInvalid });
@@ -248,6 +250,7 @@ export function createStageTimeline({
     }
     isNearBottom = dist <= NEAR_BOTTOM_THRESHOLD;
     if (isNearBottom) {
+      lastReadId = lastSeenMaxId;
       unreadWhileScrolledUp = 0;
     }
     const shouldShow = dist > JUMP_SHOW_THRESHOLD || unreadWhileScrolledUp > 0;
@@ -261,6 +264,7 @@ export function createStageTimeline({
   }
 
   function scrollToBottom(smooth = false) {
+    lastReadId = lastSeenMaxId;
     unreadWhileScrolledUp = 0;
     isNearBottom = true;
     jumpBottomBtn.hidden = true;
@@ -552,6 +556,9 @@ export function createStageTimeline({
 
   function openRecap() {
     if (destroyed || battleHost || recapButton.hidden) return;
+    const query = el("input", {
+      type: "search", maxlength: 160, "aria-label": "搜索回顾", placeholder: "搜索发言人或正文", onInput: reset,
+    });
     const date = el("select", { "aria-label": "回顾日期", onChange: reset },
       el("option", { value: "" }, "全部日期"));
     const type = el("select", { "aria-label": "记录类型", onChange: reset },
@@ -568,7 +575,7 @@ export function createStageTimeline({
       buildBody(body) {
         body.classList.add("recap-body");
         body.append(
-          el("div", { class: "recap-filters" }, date, type),
+          el("div", { class: "recap-filters" }, query, date, type),
           el("div", { class: "recap-guide" }, "按本地时间从新到旧排列。点选记录回到原文。"),
           list,
           el("div", { class: "recap-nav" }, newer, status, older)
@@ -606,8 +613,8 @@ export function createStageTimeline({
         const kind = ev.channel === "ic" ? "story" : rolls.has(ev.id) ? "roll" : "system";
         dates.add(day);
         const text = ev.text || (ev.attachments?.length ? "〔图片〕" : "（无正文）");
-        const preview = text.slice(0, 240).replace(/[\uD800-\uDBFF]$/, "");
-        entries.push({ ev, day, kind, preview, time: valid ? formatTime(ev.at).slice(0, 5) : "" });
+        const who = kind === "story" ? ev.identity || ev.name || "场内" : kind === "roll" ? "公开骰点" : "系统";
+        entries.push({ ev, day, kind, who, text, time: valid ? formatTime(ev.at).slice(0, 5) : "" });
       }
       entries.reverse();
       const nextDays = [...dates].reverse();
@@ -622,8 +629,12 @@ export function createStageTimeline({
     }
 
     function showPage(step) {
+      const term = query.value.trim();
+      const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
       const matches = entries.filter(row => (!date.value || row.day === date.value) &&
-        (!type.value || row.kind === type.value));
+        (!type.value || row.kind === type.value) &&
+        (!pattern || pattern.test(row.who) || pattern.test(row.text) ||
+          (row.kind === "story" && row.ev.name && pattern.test(row.ev.name))));
       const total = matches.length;
       const last = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
       offset = Math.max(0, Math.min(last, offset + (step || 0) * pageSize));
@@ -631,24 +642,34 @@ export function createStageTimeline({
       older.disabled = offset === last;
       status.textContent = total ? `${offset + 1}–${Math.min(offset + pageSize, total)} / ${total} 条` : "0 条";
       const page = matches.slice(offset, offset + pageSize);
-      const signature = JSON.stringify(page.map(({ ev, day, time, kind, preview }) =>
-        [ev.id, ev.version, day, time, kind, ev.identity, ev.name, preview]));
+      const signature = JSON.stringify(page.map(({ ev, day, time, kind, who }) =>
+        [ev.id, ev.version, day, time, kind, who, ev.name]));
       if (step === undefined && signature === lastPage) return;
       lastPage = signature;
       const focusId = document.activeElement?.dataset.eventId;
       const top = step === undefined ? list.scrollTop : 0;
       list.replaceChildren();
-      for (const { ev, day, kind, time, preview } of page) {
-        const who = kind === "story" ? ev.identity || ev.name || "场内" : kind === "roll" ? "公开骰点" : "系统";
+      for (const { ev, day, kind, time, who, text } of page) {
+        const hit = pattern && pattern.exec(text);
+        const start = hit ? Math.max(0, hit.index - 12) : 0;
+        const snippet = text.slice(start, start + 240).replace(/[\uD800-\uDBFF]$/, "");
+        const preview = el("span", { class: "recap-preview" });
+        if (hit) {
+          const before = snippet.slice(0, hit.index - start).replace(/^[\uDC00-\uDFFF]/, "");
+          preview.append(start ? "…" : "", before, el("mark", null, hit[0]),
+            snippet.slice(hit.index - start + hit[0].length));
+        } else preview.textContent = snippet;
+        const byName = pattern && kind === "story" && ev.name && who !== ev.name && pattern.test(ev.name);
+        const speaker = byName ? ev.name + " · " + who : who;
         list.append(el("button", {
           type: "button", class: "recap-entry", dataset: { eventId: ev.id, kind },
-          onClick: () => jump(ev.id),
+          onClick: (e) => { if (e.currentTarget.isConnected) jump(ev.id, hit); },
         },
-        el("span", { class: "recap-meta" }, el("strong", null, who), el("span", null, day, " ", time)),
-        el("span", { class: "recap-preview" }, preview)));
+        el("span", { class: "recap-meta" }, el("strong", null, speaker), el("span", null, day, " ", time)),
+        preview));
       }
       if (!total) list.append(el("div", { class: "empty-state" },
-        entries.length ? "没有符合条件的记录，试试其他日期或类型。" : "还没有可回顾的公开场内记录。"));
+        entries.length ? "没有符合条件的记录，试试其他关键词、日期或类型。" : "还没有可回顾的公开场内记录。"));
       list.scrollTop = top;
       if (focusId) {
         const row = [...list.children].find(node => node.dataset.eventId === focusId);
@@ -656,7 +677,7 @@ export function createStageTimeline({
       }
     }
 
-    function jump(id) {
+    function jump(id, hit) {
       const row = renderedEvents.get(String(id))?.node;
       if (!modal.card.isConnected || !row?.isConnected || !entries.some(entry => entry.ev.id === id)) return;
       modal.close();
@@ -669,6 +690,15 @@ export function createStageTimeline({
       queueMicrotask(() => {
         if (!row.isConnected) return;
         row.scrollIntoView({ block: "center", behavior: "instant" });
+        const text = row.querySelector(".msg-body")?.firstChild;
+        if (hit && text?.nodeType === Node.TEXT_NODE && text.data.startsWith(hit[0], hit.index)) {
+          const range = document.createRange();
+          range.setStart(text, hit.index);
+          range.setEnd(text, hit.index + hit[0].length);
+          const box = range.getBoundingClientRect();
+          const viewport = timelineList.getBoundingClientRect();
+          timelineList.scrollTop += box.top - viewport.top - (viewport.height - box.height) / 2;
+        }
         row.tabIndex = -1;
         row.focus({ preventScroll: true });
         updateJumpButtonVisibility();
@@ -679,12 +709,12 @@ export function createStageTimeline({
   function openEditEventModal(ev) {
     const input = el("textarea", { rows: "5", value: ev.text || "" });
     openModal({
+      initialFocus: input,
       title: `修订消息 #${ev.id}`,
       buildBody: (body) => {
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "消息正文"), input)
         );
-        setTimeout(() => input.focus(), 20);
       },
       buildFooter: (footer, close) => {
         footer.append(
@@ -1218,7 +1248,7 @@ export function createStageTimeline({
     }
   }
 
-  function syncMessages(view, forceScrollBottom = false) {
+  function syncMessages(view, forceScrollBottom = false, resume = null) {
     const items = getVisibleItemsForActiveChannel(view);
     const wasNearBottom = forceScrollBottom || isNearBottom;
     const canManageChat = hasPerm(view, "chat") && isRoomWritable(view);
@@ -1234,6 +1264,7 @@ export function createStageTimeline({
 
     emptyPlaceholder.hidden = items.length > 0;
     let newlyAppendedCount = 0;
+    let previous = noMatchPlaceholder;
 
     for (const item of items) {
       const key = String(item.id);
@@ -1243,37 +1274,46 @@ export function createStageTimeline({
 
       const existing = renderedEvents.get(key);
       if (existing) {
+        previous = existing.node;
         if (existing.digest !== digest) {
           populateEventNode(existing.node, item, canManageChat);
           existing.digest = digest;
         }
       } else {
         const node = buildEventNode(item);
-        timelineList.appendChild(node);
+        // A full snapshot can restore an old event between two unchanged messages.
+        previous.after(node);
+        previous = node;
         renderedEvents.set(key, { node, digest });
-        if (typeof item.id === "number" && item.id > lastSeenMaxId) {
-          newlyAppendedCount += 1;
-        } else if (item._isControl) {
-          newlyAppendedCount += 1;
-        }
+        if (item._isControl || item.id > lastSeenMaxId) newlyAppendedCount += 1;
       }
-    }
-
-    const numericIds = items.filter((i) => typeof i.id === "number").map((i) => i.id);
-    if (numericIds.length) {
-      lastSeenMaxId = Math.max(lastSeenMaxId, ...numericIds);
+      if (typeof item.id === "number" && item.id > lastSeenMaxId) lastSeenMaxId = item.id;
     }
 
     applySearchFilter();
 
-    if (wasNearBottom) {
+    const anchor = resume && renderedEvents.get(resume.id)?.node;
+    if (anchor) {
+      cancelAutoScroll();
+      const offset = anchor.getBoundingClientRect().top - timelineList.getBoundingClientRect().top;
+      timelineList.scrollTop += offset - resume.offset;
+    } else if (wasNearBottom) {
       scrollToBottom(false);
-    } else if (newlyAppendedCount > 0) {
-      unreadWhileScrolledUp += newlyAppendedCount;
-      updateJumpButtonVisibility();
-    } else {
-      updateJumpButtonVisibility();
+      return;
     }
+
+    // Rebuild from the current projection so a revoked roll cannot survive in the badge.
+    if (activeChannel.startsWith("terminal/")) {
+      unreadWhileScrolledUp += newlyAppendedCount;
+    } else {
+      unreadWhileScrolledUp = 0;
+      for (const item of items) {
+        if (typeof item.id === "number" && item.id > lastReadId && item.seat !== view.me?.id) {
+          unreadWhileScrolledUp += 1;
+        }
+      }
+    }
+    updateJumpButtonVisibility();
   }
 
   async function submitMessage() {
@@ -1364,9 +1404,26 @@ export function createStageTimeline({
     }
   }
 
-  function setChannel(nextChannel) {
+  function rememberReadingPosition() {
+    if (isNearBottom || searchFilter || activeChannel.startsWith("terminal/") || !timelineList.clientHeight) return;
+    const top = timelineList.getBoundingClientRect().top;
+    for (const row of timelineList.children) {
+      if (!row.dataset.eventId || row.hidden) continue;
+      const bounds = row.getBoundingClientRect();
+      if (bounds.bottom <= top) continue;
+      readingPositions.set(activeChannel, {
+        id: row.dataset.eventId, offset: bounds.top - top, lastReadId, lastSeenMaxId,
+      });
+      break;
+    }
+  }
+
+  function setChannel(nextChannel, temporary = false) {
     if (activeChannel === nextChannel || (battleHost && nextChannel !== "ic")) return;
     recap?.close();
+    if (!temporary) rememberReadingPosition();
+    const resume = temporary ? null : readingPositions.get(nextChannel);
+    if (resume) readingPositions.delete(nextChannel);
     saveStoredDraft(activeChannel, composerTextarea.value);
     activeChannel = nextChannel;
     portrayalCtrl.resetToSelf();
@@ -1383,13 +1440,14 @@ export function createStageTimeline({
     updateCharCounter();
     autoResizeTextarea();
     unreadWhileScrolledUp = 0;
-    lastSeenMaxId = 0;
+    lastReadId = resume?.lastReadId || 0;
+    lastSeenMaxId = resume?.lastSeenMaxId || 0;
     for (const { node } of renderedEvents.values()) node.remove();
     renderedEvents.clear();
     if (currentView) {
       updateStageHeader(currentView);
       updateComposerChrome(currentView);
-      syncMessages(currentView, true);
+      syncMessages(currentView, true, resume);
     } else {
       syncAttachmentUi();
     }
@@ -1414,7 +1472,7 @@ export function createStageTimeline({
       mentionIds: [...selectedMentions], identity: portrayalCtrl.getValue(),
       scrollTop: timelineList.scrollTop, nearBottom: isNearBottom,
     };
-    setChannel("ic");
+    setChannel("ic", true);
     battleHost = host;
     searchFilter = "";
     applySearchFilter();
@@ -1428,7 +1486,7 @@ export function createStageTimeline({
       root.append(stageComposer);
       if (destroyed || !currentView) return;
       if (prior.channel !== "ic" && allowedChannels(currentView).has(prior.channel)) {
-        setChannel(prior.channel);
+        setChannel(prior.channel, true);
         selectedMentions = prior.mentionIds.filter(id => currentView.seats.some(s => s.id === id));
         renderMentionChips();
         if (!portrayalCtrl.el.hidden) portrayalCtrl.setValue(prior.identity);
@@ -1504,6 +1562,9 @@ export function createStageTimeline({
       const allowed = allowedChannels(view);
       if (!allowed.has(activeChannel)) {
         setChannel(view.kind === "lounge" ? "ooc" : "ic");
+      }
+      for (const channel of readingPositions.keys()) {
+        if (!allowed.has(channel)) readingPositions.delete(channel);
       }
       for (const channel of new Set([...draftByChannel.keys(), ...pendingByChannel.keys()])) {
         if (allowed.has(channel)) continue;

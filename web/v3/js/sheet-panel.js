@@ -287,12 +287,12 @@ export function createSheetPanel({
     });
 
     openModal({
+      initialFocus: nameInput,
       title: isNpc ? "创建 NPC 角色卡" : "创建我的角色卡",
       buildBody: (body) => {
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "角色名称"), nameInput)
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -322,10 +322,10 @@ export function createSheetPanel({
   function openRenameCardModal(card) {
     const nameInput = el("input", { type: "text", value: card.name || "", maxlength: "100", placeholder: "新的角色卡名称" });
     openModal({
+      initialFocus: nameInput,
       title: `重命名角色卡 · ${card.name}`,
       buildBody: (body) => {
         body.append(el("label", { class: "field" }, el("span", { class: "field-label" }, "角色名称"), nameInput));
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -362,13 +362,13 @@ export function createSheetPanel({
         : ".st HP12 力量60 敏捷50";
     const input = el("textarea", { rows: "4", placeholder });
     openModal({
+      initialFocus: input,
       title: `批量录入属性 (.st) · ${card.name}`,
       buildBody: (body) => {
         body.append(
           el("div", { class: "field-hint" }, "支持标准 .st 文本，单次最多 100 项数值。"),
           input
         );
-        setTimeout(() => input.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -396,11 +396,11 @@ export function createSheetPanel({
       placeholder: "粘贴完整角色卡文本（含属性、技能、HP: 10/12、背包、背景、法术等栏目）…",
     });
     openModal({
+      initialFocus: input,
       title: `文本导入角色卡 · ${card.name}`,
       wide: true,
       buildBody: (body) => {
         body.append(input);
-        setTimeout(() => input.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -437,6 +437,7 @@ export function createSheetPanel({
     });
 
     openModal({
+      initialFocus: key ? valInput : keyInput,
       title: key ? `修改数值 · ${key}` : "新增数值项",
       buildBody: (body) => {
         body.append(
@@ -446,7 +447,6 @@ export function createSheetPanel({
             el("label", { class: "field" }, el("span", { class: "field-label" }, "数值"), valInput)
           )
         );
-        setTimeout(() => (key ? valInput : keyInput).focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -476,6 +476,7 @@ export function createSheetPanel({
     const roundsInput = el("input", { type: "number", value: "0", min: "0", max: "10000" });
     const pubCheck = el("input", { type: "checkbox" });
     openModal({
+      initialFocus: nameInput,
       title: `添加状态 · ${card.name}`,
       buildBody: (body) => {
         body.append(
@@ -483,7 +484,6 @@ export function createSheetPanel({
           el("label", { class: "field" }, el("span", { class: "field-label" }, "持续轮数（0 表示持续）"), roundsInput),
           el("label", { class: "checkbox-row" }, pubCheck, "对其他席位公开此状态")
         );
-        setTimeout(() => nameInput.focus(), 20);
       },
       buildFooter: (footer, close) => {
         const submitBtn = el("button", {
@@ -518,6 +518,7 @@ export function createSheetPanel({
     const keyInput = el("input", { type: "text", value: sectionKey, placeholder: "栏目名（如 背景 / 背包 / 法术 / 秘密）", maxlength: "80" });
     const textInput = el("textarea", { rows: "7", value: initialText, placeholder: "填写档案正文…" });
     openModal({
+      initialFocus: sectionKey ? textInput : keyInput,
       title: sectionKey ? `编辑档案 · ${sectionKey}` : `新增档案栏目 · ${card.name}`,
       wide: true,
       buildBody: (body) => {
@@ -525,7 +526,6 @@ export function createSheetPanel({
           el("label", { class: "field" }, el("span", { class: "field-label" }, "栏目名"), keyInput),
           el("label", { class: "field" }, el("span", { class: "field-label" }, "正文"), textInput)
         );
-        setTimeout(() => (sectionKey ? textInput : keyInput).focus(), 20);
       },
       buildFooter: (footer, close) => {
         if (sectionKey) {
