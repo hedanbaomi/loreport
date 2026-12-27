@@ -453,6 +453,13 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   const work = el("section", { class: "work-pane", "aria-label": "跑团工具" });
   const dock = el("nav", { class: "tool-dock", "aria-label": "桌上工具" });
   const desk = el("div", { class: "play-table" }, party.root, journal, work, dock);
+  // Desktop shows chat and a tool together. Keep the last pane used when only one fits.
+  let preferJournal = true;
+  for (const event of ["pointerdown", "focusin"]) {
+    journal.addEventListener(event, () => { preferJournal = true; });
+    work.addEventListener(event, () => { preferJournal = false; });
+    party.root.addEventListener(event, () => { if (tool === "party") preferJournal = false; });
+  }
   page.replaceChildren(desk);
 
   const dice = createDicePanel({ act });
@@ -729,6 +736,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     if (!view || !modes.includes(next)) return;
     if (journal.contains(document.activeElement) && (compact.matches || next === "scenes"))
       dock.querySelector('[data-tool="' + next + '"]')?.focus({ preventScroll: true });
+    preferJournal = next === "messages";
     tool = next;
     layout();
     if (next === "sheet" && view.game?.requests?.some(r => r.status === "pending")) {
@@ -752,7 +760,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
         }),
       );
     }
-    if (!modes.includes(tool)) tool = "messages";
+    if (!modes.includes(tool) || (compact.matches && preferJournal)) tool = "messages";
     layout();
   }
 
