@@ -552,6 +552,9 @@ export function createStageTimeline({
 
   function openRecap() {
     if (destroyed || battleHost || recapButton.hidden) return;
+    const query = el("input", {
+      type: "search", maxlength: 160, "aria-label": "搜索回顾", placeholder: "搜索发言人或正文", onInput: reset,
+    });
     const date = el("select", { "aria-label": "回顾日期", onChange: reset },
       el("option", { value: "" }, "全部日期"));
     const type = el("select", { "aria-label": "记录类型", onChange: reset },
@@ -568,7 +571,7 @@ export function createStageTimeline({
       buildBody(body) {
         body.classList.add("recap-body");
         body.append(
-          el("div", { class: "recap-filters" }, date, type),
+          el("div", { class: "recap-filters" }, query, date, type),
           el("div", { class: "recap-guide" }, "按本地时间从新到旧排列。点选记录回到原文。"),
           list,
           el("div", { class: "recap-nav" }, newer, status, older)
@@ -606,8 +609,8 @@ export function createStageTimeline({
         const kind = ev.channel === "ic" ? "story" : rolls.has(ev.id) ? "roll" : "system";
         dates.add(day);
         const text = ev.text || (ev.attachments?.length ? "〔图片〕" : "（无正文）");
-        const preview = text.slice(0, 240).replace(/[\uD800-\uDBFF]$/, "");
-        entries.push({ ev, day, kind, preview, time: valid ? formatTime(ev.at).slice(0, 5) : "" });
+        const who = kind === "story" ? ev.identity || ev.name || "场内" : kind === "roll" ? "公开骰点" : "系统";
+        entries.push({ ev, day, kind, who, text, time: valid ? formatTime(ev.at).slice(0, 5) : "" });
       }
       entries.reverse();
       const nextDays = [...dates].reverse();
@@ -622,8 +625,12 @@ export function createStageTimeline({
     }
 
     function showPage(step) {
+      const term = query.value.trim();
+      const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
       const matches = entries.filter(row => (!date.value || row.day === date.value) &&
-        (!type.value || row.kind === type.value));
+        (!type.value || row.kind === type.value) &&
+        (!pattern || pattern.test(row.who) || pattern.test(row.text) ||
+          (row.kind === "story" && row.ev.name && pattern.test(row.ev.name))));
       const total = matches.length;
       const last = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
       offset = Math.max(0, Math.min(last, offset + (step || 0) * pageSize));
@@ -631,24 +638,34 @@ export function createStageTimeline({
       older.disabled = offset === last;
       status.textContent = total ? `${offset + 1}–${Math.min(offset + pageSize, total)} / ${total} 条` : "0 条";
       const page = matches.slice(offset, offset + pageSize);
-      const signature = JSON.stringify(page.map(({ ev, day, time, kind, preview }) =>
-        [ev.id, ev.version, day, time, kind, ev.identity, ev.name, preview]));
+      const signature = JSON.stringify(page.map(({ ev, day, time, kind, who }) =>
+        [ev.id, ev.version, day, time, kind, who, ev.name]));
       if (step === undefined && signature === lastPage) return;
       lastPage = signature;
       const focusId = document.activeElement?.dataset.eventId;
       const top = step === undefined ? list.scrollTop : 0;
       list.replaceChildren();
-      for (const { ev, day, kind, time, preview } of page) {
-        const who = kind === "story" ? ev.identity || ev.name || "场内" : kind === "roll" ? "公开骰点" : "系统";
+      for (const { ev, day, kind, time, who, text } of page) {
+        const hit = pattern && pattern.exec(text);
+        const start = hit ? Math.max(0, hit.index - 12) : 0;
+        const snippet = text.slice(start, start + 240).replace(/[\uD800-\uDBFF]$/, "");
+        const preview = el("span", { class: "recap-preview" });
+        if (hit) {
+          const before = snippet.slice(0, hit.index - start).replace(/^[\uDC00-\uDFFF]/, "");
+          preview.append(start ? "…" : "", before, el("mark", null, hit[0]),
+            snippet.slice(hit.index - start + hit[0].length));
+        } else preview.textContent = snippet;
+        const byName = pattern && kind === "story" && ev.name && who !== ev.name && pattern.test(ev.name);
+        const speaker = byName ? ev.name + " · " + who : who;
         list.append(el("button", {
           type: "button", class: "recap-entry", dataset: { eventId: ev.id, kind },
-          onClick: () => jump(ev.id),
+          onClick: (e) => { if (e.currentTarget.isConnected) jump(ev.id, hit); },
         },
-        el("span", { class: "recap-meta" }, el("strong", null, who), el("span", null, day, " ", time)),
-        el("span", { class: "recap-preview" }, preview)));
+        el("span", { class: "recap-meta" }, el("strong", null, speaker), el("span", null, day, " ", time)),
+        preview));
       }
       if (!total) list.append(el("div", { class: "empty-state" },
-        entries.length ? "没有符合条件的记录，试试其他日期或类型。" : "还没有可回顾的公开场内记录。"));
+        entries.length ? "没有符合条件的记录，试试其他关键词、日期或类型。" : "还没有可回顾的公开场内记录。"));
       list.scrollTop = top;
       if (focusId) {
         const row = [...list.children].find(node => node.dataset.eventId === focusId);
@@ -656,7 +673,7 @@ export function createStageTimeline({
       }
     }
 
-    function jump(id) {
+    function jump(id, hit) {
       const row = renderedEvents.get(String(id))?.node;
       if (!modal.card.isConnected || !row?.isConnected || !entries.some(entry => entry.ev.id === id)) return;
       modal.close();
@@ -669,6 +686,15 @@ export function createStageTimeline({
       queueMicrotask(() => {
         if (!row.isConnected) return;
         row.scrollIntoView({ block: "center", behavior: "instant" });
+        const text = row.querySelector(".msg-body")?.firstChild;
+        if (hit && text?.nodeType === Node.TEXT_NODE && text.data.startsWith(hit[0], hit.index)) {
+          const range = document.createRange();
+          range.setStart(text, hit.index);
+          range.setEnd(text, hit.index + hit[0].length);
+          const box = range.getBoundingClientRect();
+          const viewport = timelineList.getBoundingClientRect();
+          timelineList.scrollTop += box.top - viewport.top - (viewport.height - box.height) / 2;
+        }
         row.tabIndex = -1;
         row.focus({ preventScroll: true });
         updateJumpButtonVisibility();
