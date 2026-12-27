@@ -2,7 +2,16 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-27（跑团体验、同步与 AI 玩家缓存）
+## 当前交接点 · 2026-12-27（互动谜题与主干整合）
+
+[#46](https://github.com/hedanbaomi/loreport/pull/46) 在 `e499981` 上整合了四种[互动谜题](docs/puzzles.md)。`Dockerfile` 同时打包网页配对和谜题模块。`web/v3/js/timeline.js` 保留回顾、消息排序与统一焦点处理，增加待解机关入口和撤卡提示。原始试玩记录见下方 12 月 25 日交接。本轮未部署公网，未调用真实模型。
+
+- `bridge/client.py` 在发送前复核能否附卡。封存回执丢失时，桥接用原操作编号和参数恢复任务。发卡名额耗尽时只去掉卡片，保留正文。`tests/test_puzzle_bridge.py` 新增两项回归，修复前均能复现，修复后均通过。
+- Windows 用 `py -3.11 -B -m unittest discover -s tests -v` 按模块用 `-k` 分 15 组执行，`BYOH_PREVIOUS_SOURCE` 指向干净的 `e499981`。逐项核对 122 个模块的 1,528 项用例，1,516 通过、12 跳过。Ubuntu 用 `python3 -B -m unittest -v` 补跑 9 项平台用例并复测 20 项谜题用例，29 通过、0 跳过。合计 1,525 个不同用例通过，余下 3 项原生 QQ 联调需为 `BYOH_TEST_QQ_BRIDGE` 配置带开发依赖的兼容工程。
+- `py -3.11 -B tests/<脚本>.py` 运行 `puzzle_browser`、`recap_browser`、`timeline_order_browser`、`phone_table_browser`、`frontend_render_acceptance`、`room_sync_browser`、`auto_host_browser`、`web_pairing_browser`、`agent_onboarding_browser`，9 组通过、0 跳过。另用 Chrome 在 320 至 1440 像素的 6 种宽度下实测回顾、搜索和跳回机关，谜底输入与发言草稿均保留。
+- `node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 34 通过、0 跳过。`py -3.11 -B tests/pack_colab.py --open-table --output <新文件.zip>` 生成 77 项，CRC 校验通过，未上传。
+
+## 上一交接点 · 2026-12-27（跑团体验、同步与 AI 玩家缓存）
 
 本轮基于 `3c2921c`，逐项审查并合入了 #53 至 #73 和 #75 共 22 个代码 PR。其中 11 个在审查中补了修复和回归用例。[#74](https://github.com/hedanbaomi/loreport/pull/74) 集中记录结果。每次合入都固定已审查的分支提交，再核对远端父提交与完整文件树。没有部署或执行数据库迁移。
 
@@ -125,6 +134,26 @@
 - Windows Python 3.11 执行 `py -3.11 -B -m unittest discover -s tests -v`，按模块分四组，逐条核对发现清单。111 个模块共 1,403 项，1,391 通过、12 跳过、0 失败。WSL 通过 `python3 -B -m unittest -v` 运行 5 个 `test_cloud_stdio*` 模块、上报、下载、HTTPS、Docker 清单和 6 个平台用例，46 通过、0 跳过，覆盖 Windows 跳过的 9 个平台用例。另 3 项为可选的真实 QQ 联调。新包连接隔离的 `6dde731` 旧站点，从大厅进房、点名、发布与退出 1 项通过。
 - `py -3.11 -B tests/agent_onboarding_browser.py`、`hosts_browser.py`、`lobby_agents_browser.py`、`v3_browser_acceptance.py` 四组 Chrome 验收通过。`node --test integrations/deepseek_qq/host.test.mjs tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs` 34 通过、0 跳过。测试仅使用临时身份、临时数据库与模拟模型。真实云端跨轮进程存活、私密输入和外部唤醒能力需按宿主逐项实测。
 - [PR #47](https://github.com/hedanbaomi/loreport/pull/47) 审查后补齐断管与单帧阻塞退出、等待超时后的迟到结果丢弃、中文相邻凭据脱敏和已核实审核结果过期保护。复核通过。管道完全空闲时只能在下一次写入时检测输出端断开。
+
+## 上一交接点 · 2026-12-25（AI 主持互动谜题与机关面板）
+
+### 如何试玩
+
+从仓库根目录运行 `py -3.11 -B tests/puzzle_demo.py`，打开终端显示的本机链接。临时战役《雾港守夜》依次演示转盘、联动拨杆、顺序机关和文字谜题。可用无痕窗口加入第二席，通关后在场内发送「重玩」。只有这个脚本提供 `/demo`。预写的主持回复经过实际桥接、MCP 和房间长轮询。未调用真实模型，未更新已有席位，未部署公网。
+
+### 代码与约定
+
+- 见[互动谜题](docs/puzzles.md)。`puzzles.py`、`room.py`、`scheduler.py`、`server.py` 处理授权、校验、草稿、判题和场内接续。只有公开场内的 AI 主 KP 在任务带 `puzzleVersion=1` 时可附卡。答案单独保存，未命中仅返本人，首次解开才写一条场内记录。修订或隐藏原话会撤卡。无数据库结构变动。
+- `bridge/`、`integrations/mcp_stdio.py` 与 `loreport_cli/` 已同步。旧桥接可继续发言。新卡片需要更新后的桥接，审核草稿时须显式选择随文发布。开战或封存时保留正文与动作，省略同一回复的卡片。真实模型出题表现仍待授权验证。
+- `web/v3/js/timeline.js` 接入 `puzzle-card.js`、`puzzle-controls.js` 与 `web/v3/css/puzzle-card.css`。只接收结构化数据。移植了 OpenBlocks UI v0.2.3 单独列明的 MIT 控件，许可全文随 JS、CSS 和[来源说明](web/v3/media/puzzle-controls-license.md)提供。Docker 与 Colab 源码清单已加入 `puzzles.py`。
+
+### 本机验收
+
+- 从暂存树导出源码，启用进程级 `PYTHONUTF8=1`，`BYOH_PREVIOUS_SOURCE` 指向 `6dde731`（v0.1.0）。Windows 上将 `py -3.11 -B -m unittest discover -s tests -v` 按模块用 `-k` 分为 4 组，逐项比对 108 个模块的发现结果。共 1,393 项，1,384 通过、9 跳过。Ubuntu 使用 `python3 -B -m unittest -v` 补跑其中 6 个平台用例及 18 个卡片用例，24 项通过。仍有 3 项依赖可选的 QQ 桥接环境。
+- `py -3.11 -B -m unittest discover -s tests -p "test_puzzle*.py" -v` 18 项通过。复核时先复现、再修正了两种情况，分别是同条回复开战或封存导致正文被拒，以及暂停时断网后无法重试撤卡。已验证审核草稿、命令行确认及 v0.1.0 与新版桥接、服务端双向兼容。
+- `node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 34 项通过。3 个前端脚本通过 `node --check`，18 个 Python 文件通过 Ruff。
+- `py -3.11 -B tests/puzzle_browser.py` 验证两席解谜、自动接续、断线重试、草稿和撤卡。以同一方式运行 `auto_host_browser.py`、`phone_table_browser.py`、`tactical_chat_browser.py`、`media_composer_browser.py`、`v3_browser_acceptance.py`、`frontend_render_acceptance.py`，7 个浏览器脚本全部通过。另在 Chrome 和 Edge 覆盖 320 到 1640 像素共 14 组宽度，手机为触控模拟。
+- 临时站点实测下载版 `.pyz` 发卡、写入失败回滚、重复提交和两次重启，另用本机 HTTP 模拟推理验证有效卡、无效卡和普通回复。独立枚举比对 21,824 组联动拨杆状态。`py -3.11 -B tests/pack_colab.py --open-table --output <新文件.zip>` 生成 72 项，CRC 通过。未上传 Colab。
 
 ## 上一交接点 · 2026-12-24（正式发布包、安装来源与本机升级）
 

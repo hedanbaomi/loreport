@@ -5,6 +5,7 @@ import { createMentionInbox, decorateMention } from "/mentions.js";
  */
 
 import { hasPerm, isRoomWritable, isSeatThinking } from "./contract.js";
+import { createPuzzleDeck, draftPuzzle } from "./puzzle-card.js";
 import { mentionNotice } from "/agents.js";
 import {
   buildChatIdempotencyKey,
@@ -179,11 +180,15 @@ export function createStageTimeline({
     onClick: () => openControlRequestModal(),
   }, "⌘ 控制请求");
 
+  const puzzles = createPuzzleDeck(act, () => {
+    searchInput.value = searchFilter = "";
+    applySearchFilter();
+  });
   const stageHeader = el(
     "div",
     { class: "stage-header" },
     el("div", { class: "stage-channel-info" }, channelDot, channelTitleEl, channelDescEl),
-    el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, thinkingStrip, terminalReqBtn, recapButton, searchInput, searchToggleBtn)
+    el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, thinkingStrip, puzzles.index, terminalReqBtn, recapButton, searchInput, searchToggleBtn)
   );
 
   // 2. Scrollable Timeline Viewport + Floating Jump-to-Bottom
@@ -715,6 +720,7 @@ export function createStageTimeline({
         body.append(
           el("label", { class: "field" }, el("span", { class: "field-label" }, "消息正文"), input)
         );
+        if (ev.puzzle) body.append(el("p", { class: "field-hint" }, "修订后会永久撤下这条消息的互动卡片。"));
       },
       buildFooter: (footer, close) => {
         footer.append(
@@ -919,6 +925,7 @@ export function createStageTimeline({
             type: "button",
             class: "btn-ghost btn-xs",
             onClick: async () => {
+              if (ev.puzzle && !window.confirm("隐藏这条消息会永久撤下互动卡片。继续隐藏吗？")) return;
               try {
                 await act("timeline.edit", { event: ev.id, hide: true });
                 toast("已隐藏该消息", "info");
@@ -970,6 +977,7 @@ export function createStageTimeline({
       }
     }
     card.dataset.searchText = `${identity} ${ev.name || ""} ${bodyEl.textContent} ${attNames}`;
+    if (!ev.hidden && ev.puzzle) card.dataset.searchText += " " + ev.puzzle.title + " " + ev.puzzle.prompt;
   }
 
   function getVisibleItemsForActiveChannel(view) {
@@ -1023,6 +1031,7 @@ export function createStageTimeline({
         continue;
       }
       const textarea = el("textarea", { rows: "2", value: draft.text || "", style: { fontSize: "13px" } });
+      const attachment = draftPuzzle(draft.puzzle);
       let inFlight = false;
       const approveBtn = el("button", { type: "button", class: "btn-primary btn-sm" }, "批准发送");
       const rejectBtn = el("button", { type: "button", class: "btn-danger btn-sm" }, "驳回");
@@ -1031,12 +1040,15 @@ export function createStageTimeline({
         approveBtn.disabled = busy;
         rejectBtn.disabled = busy;
         textarea.disabled = busy;
+        if (attachment) attachment.include.disabled = busy;
       };
       approveBtn.addEventListener("click", async () => {
         if (inFlight) return;
         setBusy(true);
         try {
-          await act("ai.draft", { id: draft.id, approve: true, text: textarea.value });
+          const data = { id: draft.id, approve: true, text: textarea.value };
+          if (attachment) data.includePuzzle = attachment.include.checked;
+          await act("ai.draft", data);
           toast("已批准 AI 草稿发言", "ok");
         } catch (err) {
           toast(err.message || "审批失败", "error");
@@ -1076,7 +1088,7 @@ export function createStageTimeline({
           ),
           el("div", { style: { display: "flex", gap: "6px" } }, rejectBtn, approveBtn)
         ),
-        textarea
+        textarea, attachment?.node
       );
       draftDock.appendChild(card);
       renderedDrafts.set(draft.id, { node: card, textarea, channelBadge });
@@ -1290,6 +1302,7 @@ export function createStageTimeline({
       if (typeof item.id === "number" && item.id > lastSeenMaxId) lastSeenMaxId = item.id;
     }
 
+    puzzles.sync(view, renderedEvents, activeChannel);
     applySearchFilter();
 
     const anchor = resume && renderedEvents.get(resume.id)?.node;
@@ -1524,6 +1537,7 @@ export function createStageTimeline({
     },
     destroy() {
       destroyed = true;
+      puzzles.clear();
       recap?.close();
       inbox.destroy();
       resizeObserver?.disconnect();

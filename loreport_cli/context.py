@@ -14,6 +14,7 @@ GROUPS = {
     "chat": "send",
     "thread": "create",
     "timeline": "edit",
+    "puzzle": "try close",
     "seat": "add update key pair remove",
     "ai": "wake draft",
     "npc": "save delete",
@@ -28,7 +29,7 @@ GROUPS = {
 }
 OPS = {f"{category}.{op}" for category, names in GROUPS.items() for op in names.split()}
 SENSITIVE = {"room.archive", "room.leave", "invite.rotate", "module.delete", "npc.delete", "timeline.edit",
-             "scene.delete", "scene.remove", "scene.undo_draw", "scene.fog_reset",
+             "puzzle.close", "scene.delete", "scene.remove", "scene.undo_draw", "scene.fog_reset",
              "game.unit_remove", "game.initiative_clear", "game.card_delete", "seat.key", "seat.pair", "seat.remove"}
 CONTROL_WRITES = {"memory.write", "persona.rollback", "host.write", "host.delete"}
 

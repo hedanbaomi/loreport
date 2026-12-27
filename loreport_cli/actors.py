@@ -20,6 +20,8 @@ def seats(ctx, a):
         data = {"id": a.draft, "approve": cmd == "approve"}
         if getattr(a, "text", None) is not None:
             data["text"] = a.text
+        if getattr(a, "include_puzzle", False):
+            data["includePuzzle"] = True
         return ctx.action(rid, "ai.draft", data)
     if cmd in ("freeze", "unfreeze"):
         return ctx.action(rid, "room.settings", {"frozen": cmd == "freeze"})
@@ -157,6 +159,7 @@ def register(add):
                 p.add_argument("draft", metavar="DRAFT_ID")
                 if cmd == "approve":
                     p.add_argument("--text")
+                    p.add_argument("--include-puzzle", action="store_true", help="同时发布已核对的互动卡片")
             if cmd == "add":
                 p.add_argument("name")
                 p.add_argument("--role", choices=ROLES, default="pl")

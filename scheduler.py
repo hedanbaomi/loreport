@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 
+import puzzles
 from storage import combat_state
 
 
@@ -1799,7 +1800,7 @@ def refresh_access_jobs(room):
                 _fresh_turn_cue(job, finish_only=True)
             # A staged command has not run. Drop its payload and reservations,
             # never the input that prompted the draft.
-            for field in ("intents", "intentBytes", "settlements", "finishTurn", "finishArchive"):
+            for field in ("intents", "intentBytes", "settlements", "finishTurn", "finishArchive", "_puzzle"):
                 job.pop(field, None)
             _renew_job(room, jobs, key, job)
             continue
@@ -1972,7 +1973,7 @@ def defer_archive(room, seat, job_id, data):
     return {"staged": True}
 
 
-def _send(room, state, seat, work, text, emit_chat):
+def _send(room, state, seat, work, text, emit_chat, puzzle=None):
     if work.get("approval"):
         return {"reviewed": True}  # private receipt only
     channel = work["channel"]
@@ -1982,13 +1983,19 @@ def _send(room, state, seat, work, text, emit_chat):
     coordinated = "hostBatch" in work or bool(work.get("beforeHost")) or _player_input(room, work)
     state["sending"] = (seat["id"], channel, coordinated)
     try:
+        if puzzle is not None:
+            if not puzzles.can_attach(room, seat, work):
+                raise PermissionError("当前无法发出互动卡片，请核对主持身份和战役状态")
+            return emit_chat(seat, channel, text, puzzle=puzzle)
         return emit_chat(seat, channel, text)
     finally:
         state.pop("sending", None)
 
 
-def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
+def reply(room, seat, job_id, text, emit_chat, commit_intent=None, *, puzzle=None):
     state, job = _job(room, seat, job_id)
+    if puzzle is not None and not puzzles.can_attach(room, seat, job):
+        raise PermissionError("本次回复不支持互动卡片")
     if not isinstance(text, str) or not text.strip() or len(text) > 16000:
         raise ValueError("回复无效")
     text = job.get("encounterPause") or text.strip()
@@ -2031,6 +2038,8 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
             "intents": intents,
             "intentBytes": job.get("intentBytes", 0),
         }
+        if puzzle is not None:
+            draft["_puzzle"] = puzzle
         if job.get("approval"):
             draft.update(approval=job["approval"], requesterOwner=job["requesterOwner"])
             event["seat"] = job["event"]["seat"]
@@ -2069,7 +2078,7 @@ def reply(room, seat, job_id, text, emit_chat, commit_intent=None):
         raise ValueError("当前无法结束本回合")
     if finish_archive and commit_intent is None:
         raise ValueError("当前无法封存战役")
-    result = _send(room, state, seat, job, text, emit_chat)
+    result = _send(room, state, seat, job, text, emit_chat, puzzle)
     if finish_turn:
         commit_intent(seat, "game.end_turn", {})
     if finish_archive:
@@ -2101,7 +2110,7 @@ def _has_reviewer(room, seat, draft):
     return any(_reviewer(room, actor, seat, draft) for actor in room["seats"].values())
 
 
-def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
+def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None, *, include_puzzle=False):
     if type(approve) is not bool:
         raise ValueError("草稿审核标识无效")
     state = _clean(room)
@@ -2143,7 +2152,8 @@ def review(room, actor, draft_id, approve, text, emit_chat, commit_intent=None):
         if paused := pause_encounter(room,intent["op"],receipt):
             content, rest = paused, []
             break
-    result = _send(room, state, seat, draft, content.strip(), emit_chat)
+    puzzle = draft.get("_puzzle") if include_puzzle and not draft.get("encounterPause") else None
+    result = _send(room, state, seat, draft, content.strip(), emit_chat, puzzle)
     for intent in rest[until:]:
         receipt = commit_intent(seat, intent["op"], copy.deepcopy(intent["data"]))
         if pause_encounter(room,intent["op"],receipt):
@@ -2178,6 +2188,7 @@ def project(room, actor):
         {
             **{key: draft[key] for key in ("id", "seat", "name", "channel", "text")},
             "intents": [item["op"] for item in draft.get("intents", [])],
+            **({"puzzle": puzzles.public(draft["_puzzle"])} if "_puzzle" in draft else {}),
         }
         for draft in _clean(room)["drafts"].values()
         if _reviewer(room, actor, room["seats"][draft["seat"]], draft)
