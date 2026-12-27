@@ -303,6 +303,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   let legacy = [];
   let busy = false;
   let loading = false;
+  let stale = false;
   let revision = 0;
   let pairing = null;
   let activeAvatarDialog = null;
@@ -544,6 +545,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
         agents.length === result.agents.length &&
         agents.every((item, index) => item.id === result.agents[index].id && item.name === result.agents[index].name);
       const sameLegacy = JSON.stringify(legacy) === JSON.stringify(result.legacy);
+      stale = false;
       agents = result.agents;
       legacy = result.legacy;
       if (pairing?.received && !agents.some((agent) => agent.id === pairing.id && agent.pairingPending))
@@ -558,6 +560,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       if (agentAddress().supported) await refreshWebRequests(current);
     } catch (error) {
       if (signal.aborted || current !== revision) return;
+      stale = true;
       if (error.status === 401 || error.status === 403) {
         refreshNote.textContent = "";
         clearInterval(pollTimer);
@@ -741,6 +744,10 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       copy.onclick = () => copyAgentInstructions(field, notify, () => dialog.open && field.isConnected);
       return;
     }
+    if (stale && !claimed) {
+      find("[data-pair-status]").textContent = "无法确认设备的最新状态。请等列表刷新后重新打开，或确认需要更换配对码后点击「生成新配对码」。旧码将失效。";
+      return;
+    }
     pairing.recheck = agent.paired && !claimed;
     void issuePairing(pairing);
   }
@@ -860,6 +867,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       for (const row of previous.values()) row.remove();
       webList.hidden = !requests.length;
     } catch (error) {
+      if (error.status === 401 || error.status === 403) throw error;
       if (current === revision && !signal.aborted)
         webError.textContent = error.name === "AbortError"
           ? "网页配对请求刷新超时，正在自动重试。"

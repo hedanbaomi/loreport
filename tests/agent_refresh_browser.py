@@ -52,6 +52,37 @@ def exercise(page, base):
     assert len(calls) == 6
     calls[4].abort()
 
+    agent.update(online=False, directReady=False, bridge=None)
+    with page.expect_response(url + "/web-pairings"):
+        page.clock.fast_forward(4000)
+    page.route(url, lambda route: route.fulfill(status=503, json={}), times=1)
+    with page.expect_response(url):
+        page.clock.fast_forward(4000)
+    expect(warning).to_be_visible()
+    pair_url = url + "/" + agent["id"] + "/pair"
+    issued = []
+
+    def issue(route):
+        issued.append(route.request.method)
+        route.fulfill(status=409, json={"error": "测试已拦截"})
+
+    page.route(pair_url, issue)
+    connect = panel.locator("[data-agent-pair]")
+    connect.click()
+    expect(panel.locator("[data-pair-status]")).to_contain_text("无法确认", timeout=1500)
+    assert not issued
+    with page.expect_response(pair_url):
+        panel.locator("[data-pair-new]").click()
+    assert issued == ["POST"]
+    panel.locator("[data-pair-close]").click()
+    with page.expect_response(url + "/web-pairings"):
+        page.clock.fast_forward(4000)
+    expect(warning).to_have_count(0)
+    with page.expect_response(pair_url):
+        connect.click()
+    assert issued == ["POST", "POST"]
+    panel.locator("[data-pair-close]").click()
+
     pending = []
     page.route(url + "/web-pairings", lambda route: pending.append(route), times=1)
     with page.expect_request(url + "/web-pairings"):
@@ -65,6 +96,15 @@ def exercise(page, base):
         page.clock.fast_forward(4000)
     expect(pairing_warning).to_have_count(0)
     expect(field).to_have_value("尚未提交")
+
+    def expire(route):
+        page.context.clear_cookies()
+        route.fulfill(status=401, json={})
+
+    page.route(url + "/web-pairings", expire, times=1)
+    with page.expect_response(url + "/web-pairings"):
+        page.clock.fast_forward(4000)
+    expect(page.locator("#bar").get_by_role("button", name="登录")).to_be_visible()
 
 
 if __name__ == "__main__":
