@@ -641,6 +641,9 @@ class App:
         if not isinstance(body.get("data", {}), dict):
             raise ValueError("操作参数必须是对象")
         op = rooms.string(body.get("op"), "操作", 80)
+        # A delayed retry may arrive after the browser switched accounts.
+        if op == "chat.send" and body.get("expectedSeat", seat["id"]) != seat["id"]:
+            raise PermissionError("当前席位已变化，请重新入桌后发言。")
         cid = rooms.string(body.get("id"), "操作 ID", 200)
         data = body.get("data", {})
         # Sensitive relay payloads and returned values never enter SQLite or request logs.
