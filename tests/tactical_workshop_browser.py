@@ -260,6 +260,21 @@ def exercise(browser, base, mobile, out):
     expect(edge).to_have_attribute("data-symbol", "#")
     press(control("edit-undo"))
     expect(edge).to_have_attribute("data-symbol", ".")
+    if not mobile:
+        edge.focus()
+        page.keyboard.press("Enter")
+        expect(edge).to_be_focused()
+        page.keyboard.press("Shift+Tab")
+        adjacent = page.locator('[data-edit-cell="AI36"]')
+        expect(adjacent).to_be_focused()
+        page.keyboard.press("Space")
+        expect(adjacent).to_have_attribute("data-symbol", "#")
+        expect(adjacent).to_be_focused()
+        press(control("edit-undo"))
+        expect(adjacent).to_have_attribute("data-symbol", ".")
+        expect(edge).to_have_attribute("data-symbol", "#")
+        press(control("edit-undo"))
+        expect(edge).to_have_attribute("data-symbol", ".")
     large = json.loads(editor.input_value())
     large["tokens"] = [{"at": "Z36", "art": "knight", "name": "守卫", "stride": 12}]
     large["environment"] = {"doors": [{"at": "AA36", "open": True}]}
