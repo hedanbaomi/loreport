@@ -1,3 +1,5 @@
+import { trackDialogNavigation } from "/character-vault-ui.js";
+
 // Per-mounted-room state only. No private file data goes into the room DOM or storage.
 const categories = { story: "剧情", world: "世界观", npc: "NPC", rules: "规则", chapter: "章节", other: "其他" };
 const MiB = 1024 * 1024;
@@ -331,6 +333,7 @@ function openLibrary(roomId, roomName) {
   dialog.append(bar, status);
   document.body.append(dialog);
   dialog.showModal();
+  trackDialogNavigation(dialog, canDiscard, () => hasChanges?.());
   reload();
   return dialog;
 }

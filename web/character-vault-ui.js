@@ -98,24 +98,24 @@ function resolveDialogHost(explicitHost, fallbackContainer) {
   return document.body;
 }
 
-const vaultNavigationGuards = new Map();
+const dialogNavigationGuards = new Map();
 
-function trackVaultDialogNavigation(dialog, canLeave, shouldWarnBeforeUnload) {
+export function trackDialogNavigation(dialog, canLeave, shouldWarnBeforeUnload) {
   const warnBeforeUnload = (event) => {
     if (!dialog.open || !shouldWarnBeforeUnload()) return;
     event.preventDefault();
     event.returnValue = "";
   };
-  vaultNavigationGuards.set(dialog, canLeave);
+  dialogNavigationGuards.set(dialog, canLeave);
   window.addEventListener("beforeunload", warnBeforeUnload);
   dialog.addEventListener("close", () => {
-    vaultNavigationGuards.delete(dialog);
+    dialogNavigationGuards.delete(dialog);
     window.removeEventListener("beforeunload", warnBeforeUnload);
   }, { once: true });
 }
 
-export function guardVaultHashNavigation(event) {
-  for (const [dialog, canLeave] of vaultNavigationGuards) {
+export function guardDialogHashNavigation(event) {
+  for (const [dialog, canLeave] of dialogNavigationGuards) {
     if (dialog.open && dialog.isConnected && !canLeave()) {
       history.pushState(null, "", event.oldURL);
       return false;
@@ -1830,7 +1830,7 @@ export function mountPersonalCards(
       },
       { once: true },
     );
-    trackVaultDialogNavigation(dialog, canLeave, () => Boolean(dirty || hasUnappliedInput() || operation));
+    trackDialogNavigation(dialog, canLeave, () => Boolean(dirty || hasUnappliedInput() || operation));
     dialog.showModal();
     setTimeout(() => nameInput.focus(), 20);
   }
@@ -2851,7 +2851,7 @@ export function openImportFromVaultDialog({
   );
 
   renderStepPick();
-  trackVaultDialogNavigation(dialog, () => !submitting, () => submitting);
+  trackDialogNavigation(dialog, () => !submitting, () => submitting);
   dialog.showModal();
   void loadCardList();
 
