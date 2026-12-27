@@ -27,7 +27,7 @@ def payload(args):
     if getattr(args, "data_file", None):
         raw = read_text(args.data_file)
     if getattr(args, "data_stdin", False):
-        raw = sys.stdin.read()
+        raw = sys.stdin.read().removeprefix("\ufeff")
     if raw is None:
         return {}
     try:
