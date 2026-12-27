@@ -198,6 +198,7 @@ class SeatMapAcceptance(unittest.TestCase):
         field = dialog.get_by_test_id("seat-add-body-identity")
         expect(field).to_have_count(1)
         self.assertEqual(field.get_attribute("maxlength"), "120")
+        expect(dialog.get_by_test_id("seat-add-name")).to_be_focused()
         # Blank is acceptable: submit with the identity empty.
         dialog.get_by_test_id("seat-add-name").fill("空白标识")
         dialog.get_by_test_id("seat-add-submit").click()
@@ -205,9 +206,16 @@ class SeatMapAcceptance(unittest.TestCase):
             timeout=3000
         )
         self.assertNotIn("persona", self.page.evaluate("sent")[0])
-        # A real identifier is trimmed, capped at 120 chars and sent as persona.
-        self.page.get_by_role("button", name="+ 添加 AI").click()
+        # Focus moved immediately by keyboard or assistive software must stay put.
+        self.page.clock.install()
+        self.page.get_by_role("button", name="+ 添加 AI").evaluate("""button => {
+            button.click();
+            document.querySelector('[data-testid=seat-add-body-identity]').focus();
+        }""")
+        self.page.clock.fast_forward(100)
         dialog = self.page.get_by_role("dialog")
+        expect(dialog.get_by_test_id("seat-add-body-identity")).to_be_focused(timeout=700)
+        # A real identifier is trimmed, capped at 120 chars and sent as persona.
         dialog.get_by_test_id("seat-add-name").fill("长标识")
         dialog.get_by_test_id("seat-add-body-identity").fill("标" * 140)
         dialog.get_by_test_id("seat-add-submit").click()
