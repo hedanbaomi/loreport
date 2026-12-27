@@ -44,7 +44,19 @@ def run_cases(browser, base, device, scenario):
         image = make_avatar_png((30, 40, 50), (100, 120, 140))
         action_url = f"**/api/rooms/{room}/action"
         room_url = f"{base}api/rooms/{room}"
-        if scenario == "missing_receipt":
+        if scenario == "leave_before_retry":
+            pending = []
+            page.route(action_url, lambda route: pending.append(route))
+            text.fill("先回大厅")
+            send.click()
+            expect(send).to_be_disabled()
+            page.get_by_role("link", name="返回战役大厅").click()
+            expect(page.get_by_role("heading", name="我的战役")).to_be_visible()
+            assert len(pending) == 1
+            pending[0].fulfill(json={"ok": True})
+            page.wait_for_timeout(650)  # Allow the automatic retry delay to elapse.
+            assert len(pending) == 1, "A detached table retried a chat request"
+        elif scenario == "missing_receipt":
             requests = []
 
             def obscure_receipt(route):
@@ -69,7 +81,9 @@ def run_cases(browser, base, device, scenario):
             expect(text).to_have_value("")
             expect(page.get_by_test_id("composer-attach-item")).to_have_count(0)
             assert len(requests) == 3 and requests[0] == requests[1] == requests[2]
-            events = page.request.get(room_url).json()["events"]
+            view = page.request.get(room_url).json()
+            assert requests[0]["expectedSeat"] == view["me"]["id"]
+            events = view["events"]
             assert sum(ev.get("text") == "等雾散了再走" for ev in events) == 1
         elif scenario == "retry":
             sent_text = "" if device == "mobile" else "Sent once with a clue"
@@ -223,7 +237,10 @@ def run_cases(browser, base, device, scenario):
 
 
 def main():
-    cases = [("desktop", "readonly"), ("mobile", "edit_text_only"), ("mobile", "missing_receipt")]
+    cases = [
+        ("desktop", "readonly"), ("mobile", "edit_text_only"),
+        ("mobile", "missing_receipt"), ("desktop", "leave_before_retry"),
+    ]
     for device in ("desktop", "mobile"):
         cases.extend((device, scenario) for scenario in ("retry", "edit", "validate", "combat", "discard"))
     failures = []

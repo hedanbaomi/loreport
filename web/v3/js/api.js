@@ -119,19 +119,22 @@ export const api = {
     return requestJson(`/api/rooms/${encodeURIComponent(rid)}${suffix}`, { signal });
   },
 
-  sendRoomAction: async (rid, op, data = {}, actionId = uid("act")) => {
+  sendRoomAction: async (rid, op, data = {}, actionId = uid("act"), { expectedSeat, current } = {}) => {
     const url = `/api/rooms/${encodeURIComponent(rid)}/action`;
     const body = { id: actionId, op, data };
+    if (op === "chat.send" && expectedSeat) body.expectedSeat = expectedSeat;
     async function send() {
       if (op !== "chat.send") return requestJson(url, { method: "POST", body });
+      const signal = AbortSignal.timeout(15000);
       try {
-        const result = await requestJson(url, { method: "POST", body, signal: AbortSignal.timeout(15000) });
+        const result = await requestJson(url, { method: "POST", body, signal });
         const delivered = data.channel?.startsWith("terminal/")
           ? result.accepted === true || (typeof result.id === "string" && result.id.startsWith("local-"))
           : Number.isSafeInteger(result.id) && result.id > 0;
         if (delivered) return result;
       } catch (err) {
-        if (err.status !== 0 && err.name !== "TimeoutError") throw err;
+        // A timeout during body consumption may surface as AbortError.
+        if (err.status !== 0 && !(signal.aborted && !err.status)) throw err;
       }
       throw new ApiError("未收到发言回执，已保留输入。请按原内容重试。", 0);
     }
@@ -140,6 +143,7 @@ export const api = {
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 0) throw err;
       await new Promise((resolve) => setTimeout(resolve, 250));
+      if (current && !current()) throw err;
       return send();
     }
   },

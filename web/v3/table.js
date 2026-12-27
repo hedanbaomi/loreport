@@ -172,7 +172,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
     const isLeave = op === "room.leave";
     if (isLeave) poller.stop();
     try {
-      const response = await api.sendRoomAction(roomId, op, data, id);
+      const response = await api.sendRoomAction(roomId, op, data, id, { expectedSeat: view.me.id, current });
       if (!current()) throw new Error("已经离开这张桌子。");
       if (!isLeave) poller.poke();
       return response;
