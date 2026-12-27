@@ -320,13 +320,44 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
       older, empty, messages);
     const jump = action("跳到最新", jumpToBottom, "solid social-jump", "down");
     jump.hidden = true;
-    const state = { key, focus, load, updateComposer, sent, log, resize };
+    const state = { key, focus, load, updateComposer, sent, log, resize: checkBottom };
     conversation = state;
     observer.observe(log);
-    function resize() {
-      // The jump button records whether we were following the tail before reflow.
-      if (jump.hidden) jumpToBottom();
-      else checkBottom();
+    let width, height, anchor, offset, anchorHeight, restoredTop;
+
+    // A scroll event or a poll response can precede ResizeObserver after reflow.
+    function restorePosition() {
+      if (width === log.clientWidth && height === log.clientHeight) return;
+      width = log.clientWidth;
+      height = log.clientHeight;
+      if (jump.hidden) log.scrollTop = log.scrollHeight;
+      else if (anchor) {
+        const rect = anchor.getBoundingClientRect();
+        // If wrapping made the row shorter than the old offset, keep the
+        // same fraction of the message in view until the reader scrolls.
+        const target = -offset < rect.height ? offset : offset * rect.height / anchorHeight;
+        log.scrollTop += rect.top - log.getBoundingClientRect().top - target;
+        restoredTop = log.scrollTop;
+      }
+    }
+
+    function rememberPosition() {
+      if (log.scrollTop === restoredTop) return;
+      restoredTop = null;
+      const top = log.getBoundingClientRect().top;
+      const rows = messages.children;
+      let start = 0, end = rows.length;
+      while (start < end) {
+        const mid = Math.floor((start + end) / 2);
+        if (rows[mid].getBoundingClientRect().bottom <= top) start = mid + 1;
+        else end = mid;
+      }
+      anchor = rows[start];
+      if (anchor) {
+        const rect = anchor.getBoundingClientRect();
+        anchorHeight = rect.height;
+        offset = rect.top - top;
+      }
     }
     const chatError = el("div", { class: "social-error", role: "status" });
     const reason = el("div", { class: "social-reason" });
@@ -432,22 +463,26 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
     }
 
     function jumpToBottom() {
+      jump.hidden = true;
       log.scrollTop = log.scrollHeight;
       checkBottom();
     }
 
     function checkBottom() {
       if (!selected()) return;
+      restorePosition();
       const atBottom = nearBottom();
       jump.hidden = atBottom;
       if (atBottom) {
         newCount = 0;
+        restoredTop = null;
         const through = Number(messages.lastElementChild?.dataset.messageId);
         if (through > queuedThrough && !document.hidden && document.hasFocus()) {
           readQueue.push({ from: Number(messages.firstElementChild.dataset.messageId), through });
           queuedThrough = through;
         }
       } else {
+        rememberPosition();
         jump.textContent = newCount ? newCount + " 条新消息 ↓" : "跳到最新 ↓";
       }
       flushReads();
@@ -497,6 +532,7 @@ export function mountSocial(container, { user, onAuthInvalid, onCounts, current,
     }
 
     function append(batch) {
+      restorePosition();
       const stick = nearBottom() || !nodes.size;
       for (const message of batch) {
         const existing = nodes.get(message.id);
