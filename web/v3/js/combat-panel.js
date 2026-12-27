@@ -10,8 +10,8 @@ import { reviewInitiative } from "./battlefield-controls.js";
 import { createEncounterPanel } from "./encounter.js";
 import { confirmUnitRemoval, createTacticalPanel } from "./tactical.js";
 
-export function createCombatPanel({ act, stage }) {
-  const tactical = createTacticalPanel({ act, stage });
+export function createCombatPanel({ act, stage, reloadMap }) {
+  const tactical = createTacticalPanel({ act, stage, reloadMap });
   const encounters = createEncounterPanel(act);
   let currentView = null;
   let lastDigest = "";

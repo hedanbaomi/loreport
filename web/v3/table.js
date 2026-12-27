@@ -470,7 +470,16 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
       },
     }),
     scenes: createScenesPanel({ act, roomId }),
-    combat: createCombatPanel({ act, stage }),
+    combat: createCombatPanel({
+      act, stage,
+      reloadMap() {
+        if (!current() || poller.stopped) return null;
+        // Discard even an immediate poll that started before the map receipt.
+        poller.stop();
+        poller.start();
+        return view;
+      },
+    }),
     studio: createStudioPanel({
       act,
       roomId,
