@@ -159,9 +159,20 @@ function statusBadge(status) {
   );
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function clonePlainObject(obj) {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
-  return { ...obj };
+  return isRecord(obj) ? { ...obj } : {};
+}
+
+function isNewerCardDetail(card, id, version) {
+  return card?.id === id && Number.isSafeInteger(card.version) && card.version > (version ?? 0)
+    && CARD_RULESET_LIST.some((tpl) => tpl.id === card.ruleset)
+    && ["draft", "ready"].includes(card.status)
+    && [card.name, card.rule, card.appearance, card.rawText].every((value) => typeof value === "string")
+    && [card.core, card.archive, card.resourceKeys].every(isRecord);
 }
 
 function emitNotify(notify, message, kind = "info") {
@@ -783,7 +794,7 @@ export function mountPersonalCards(
             const res = await client.getCard(cardId, { signal });
             if (signal.aborted || !dialog.open) return;
             const fresh = res?.card;
-            if (fresh?.id !== cardId || !Number.isSafeInteger(fresh.version)) {
+            if (!isNewerCardDetail(fresh, cardId, version)) {
               throw new Error("未收到最新角色卡，请重试");
             }
             version = fresh.version;

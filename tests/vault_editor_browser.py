@@ -255,7 +255,15 @@ def check_conflict_reload(page, base, card):
     expect(name).to_have_value("本地未保存")
     expect(reload_btn).to_be_visible()
 
-    for fail in (lambda route: route.abort(), lambda route: route.fulfill(json={"card": {}})):
+    latest = update.json()["card"]
+    summary = page.request.get(base + "api/characters").json()["cards"][0]
+    for response in (None, {}, {**latest, "version": 0}, card, summary, {**latest, "archive": []}):
+        def fail(route):
+            if response is None:
+                route.abort()
+            else:
+                route.fulfill(json={"card": response})
+
         page.route(url, fail, times=1)
         page.once("dialog", lambda dialog: dialog.accept())
         reload_btn.click()
@@ -271,6 +279,18 @@ def check_conflict_reload(page, base, card):
     expect(pending).to_have_value("")
     expect(key).to_have_value("")
     expect(editor.get_by_role("heading", name="编辑角色卡 · 另一页已保存")).to_be_visible()
+
+    blank = api_post(page, url, {
+        "expectedVersion": latest["version"], "status": "draft", "name": "", "appearance": "",
+        "core": {}, "archive": {}, "resourceKeys": {}, "rawText": "",
+    })
+    assert blank.ok, blank.text()
+    name.fill("再次编辑")
+    editor.get_by_test_id("vault-save-draft-btn").click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    reload_btn.click()
+    expect(name).to_have_value("")
+    expect(editor.get_by_role("heading", name="编辑角色卡 · 未命名草稿")).to_be_visible()
     editor.get_by_role("button", name="取消", exact=True).click()
     expect(editor).to_be_hidden()
 
