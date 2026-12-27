@@ -458,6 +458,7 @@ export function mountTable({ page, bar, nav, roomId, user, rooms, current, leave
   for (const event of ["pointerdown", "focusin"]) {
     journal.addEventListener(event, () => { preferJournal = true; });
     work.addEventListener(event, () => { preferJournal = false; });
+    party.root.addEventListener(event, () => { if (tool === "party") preferJournal = false; });
   }
   page.replaceChildren(desk);
 
