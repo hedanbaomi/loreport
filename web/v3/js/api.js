@@ -42,13 +42,14 @@ export async function requestJson(url, { method = "GET", body = undefined, signa
     throw new ApiError("网络连接异常，请检查服务是否在线", 0);
   }
 
+  // If the error body stalls, retain the HTTP status already received.
   let payload = null;
   const contentType = res.headers.get("content-type") || "";
   if (contentType.includes("application/json")) {
     try {
       payload = await res.json();
     } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") throw err;
+      if (res.ok && (signal?.aborted || err?.name === "AbortError")) throw err;
       if (res.ok) throw new ApiError("响应解析异常，正在重试", 0);
       payload = null;
     }
@@ -57,7 +58,7 @@ export async function requestJson(url, { method = "GET", body = undefined, signa
     try {
       text = await res.text();
     } catch (err) {
-      if (signal?.aborted || err?.name === "AbortError") throw err;
+      if (res.ok && (signal?.aborted || err?.name === "AbortError")) throw err;
       text = "";
     }
     if (text) {

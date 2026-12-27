@@ -70,6 +70,34 @@ def exercise(page, base):
     assert len(calls) == count
 
 
+def stalled_denial(page):
+    # A stalled error body must not turn a known access denial into an offline retry.
+    page.evaluate("""async () => {
+        const { RoomPoller } = await import('/v3/js/api.js');
+        const fetch = window.fetch;
+        window.denials = [];
+        window.fetch = (url, init) => {
+            if (!url.startsWith('/api/rooms/denied-')) return fetch(url, init);
+            const status = Number(url.split('-').pop());
+            const body = new ReadableStream({
+                start(c) { init.signal.addEventListener('abort', () => c.error(init.signal.reason)); }
+            });
+            return Promise.resolve(new Response(body, {
+                status, headers: {'Content-Type': status === 403 ? 'text/plain' : 'application/json'}
+            }));
+        };
+        for (const code of [401, 403, 404]) {
+            new RoomPoller('denied-' + code, {
+                onFatal: error => denials.push(error.status),
+                onConnectionChange: () => denials.push('retry')
+            }).start();
+        }
+    }""")
+    page.clock.fast_forward(16_000)
+    outcomes = page.evaluate("denials.slice().sort()")
+    assert outcomes == [401, 403, 404], outcomes
+
+
 if __name__ == "__main__":
     with local_server() as base, sync_playwright() as pw:
         browser = launch_browser(pw)
@@ -78,6 +106,7 @@ if __name__ == "__main__":
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             exercise(page, base)
+            stalled_denial(page)
             assert not errors, errors
             print("PASS invalid snapshot, reconnect, timeout, draft retention and leaving the room")
         finally:
