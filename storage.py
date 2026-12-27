@@ -1153,6 +1153,7 @@ def _cached_sqlite_campaign_projection(con, room, seat, build):
         rid,
         versions.get("game"),
         versions.get("scenes"),
+        bool(room.get("archived")),
         room.get("accessRevision", 0),
         encode(seat),
         encode(room["settings"]),
