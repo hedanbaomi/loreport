@@ -71,6 +71,21 @@ def main():
         verify_width(player, 320)
         player.get_by_role("link", name="打开战役 雾港调查").click()
         expect(player.get_by_test_id("main-timeline")).to_be_visible()
+        # A refresh from a different account must trigger a fresh session lookup.
+        other = player.request.get(base + "api/me").json()
+        host.route(base + "api/me", lambda route: route.fulfill(json=other), times=1)
+        create("重新核对账号")
+        expect(host.get_by_role("link", name="打开战役 重新核对账号")).to_be_visible()
+        expect(host.get_by_text("示例主持 的跑团桌")).to_be_visible()
+
+        def expire_session(route):
+            host.context.clear_cookies()
+            route.continue_()
+
+        host.route(base + "api/me", expire_session, times=1)
+        create("登录过期")
+        expect(host.locator("#bar").get_by_role("button", name="登录")).to_be_visible()
+        expect(host.get_by_text("示例主持 的跑团桌")).to_have_count(0)
         browser.close()
 
 

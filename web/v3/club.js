@@ -175,6 +175,7 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
     try {
       const session = await api.getMe();
       if (!current() || revision !== refreshRevision) return;
+      if (!session.user || session.user.id !== user.id) return safeAuthInvalid();
       if (!Array.isArray(session.rooms)) throw new Error("战役列表不完整");
       allRooms = session.rooms;
       campaigns = allRooms.filter((r) => r.type !== "lounge");
