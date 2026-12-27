@@ -69,6 +69,7 @@ export function createStageTimeline({
   let scrollSettleTimer = null;
   let unreadWhileScrolledUp = 0;
   let lastSeenMaxId = 0;
+  let lastReadId = 0;
 
   const resolveRoomId = () => roomId || currentView?.id || currentView?.room?.id || "";
   const media = createMediaClient({ onAuthInvalid });
@@ -249,6 +250,7 @@ export function createStageTimeline({
     }
     isNearBottom = dist <= NEAR_BOTTOM_THRESHOLD;
     if (isNearBottom) {
+      lastReadId = lastSeenMaxId;
       unreadWhileScrolledUp = 0;
     }
     const shouldShow = dist > JUMP_SHOW_THRESHOLD || unreadWhileScrolledUp > 0;
@@ -262,6 +264,7 @@ export function createStageTimeline({
   }
 
   function scrollToBottom(smooth = false) {
+    lastReadId = lastSeenMaxId;
     unreadWhileScrolledUp = 0;
     isNearBottom = true;
     jumpBottomBtn.hidden = true;
@@ -1272,16 +1275,23 @@ export function createStageTimeline({
       cancelAutoScroll();
       const offset = anchor.getBoundingClientRect().top - timelineList.getBoundingClientRect().top;
       timelineList.scrollTop += offset - resume.offset;
-      unreadWhileScrolledUp = resume.unread + newlyAppendedCount;
-      updateJumpButtonVisibility();
     } else if (wasNearBottom) {
       scrollToBottom(false);
-    } else if (newlyAppendedCount > 0) {
-      unreadWhileScrolledUp += newlyAppendedCount;
-      updateJumpButtonVisibility();
-    } else {
-      updateJumpButtonVisibility();
+      return;
     }
+
+    // Rebuild from the current projection so a revoked roll cannot survive in the badge.
+    if (activeChannel.startsWith("terminal/")) {
+      unreadWhileScrolledUp += newlyAppendedCount;
+    } else {
+      unreadWhileScrolledUp = 0;
+      for (const item of items) {
+        if (typeof item.id === "number" && item.id > lastReadId && item.seat !== view.me?.id) {
+          unreadWhileScrolledUp += 1;
+        }
+      }
+    }
+    updateJumpButtonVisibility();
   }
 
   async function submitMessage() {
@@ -1380,7 +1390,7 @@ export function createStageTimeline({
       const bounds = row.getBoundingClientRect();
       if (bounds.bottom <= top) continue;
       readingPositions.set(activeChannel, {
-        id: row.dataset.eventId, offset: bounds.top - top, unread: unreadWhileScrolledUp, lastSeenMaxId,
+        id: row.dataset.eventId, offset: bounds.top - top, lastReadId, lastSeenMaxId,
       });
       break;
     }
@@ -1408,6 +1418,7 @@ export function createStageTimeline({
     updateCharCounter();
     autoResizeTextarea();
     unreadWhileScrolledUp = 0;
+    lastReadId = resume?.lastReadId || 0;
     lastSeenMaxId = resume?.lastSeenMaxId || 0;
     for (const { node } of renderedEvents.values()) node.remove();
     renderedEvents.clear();
