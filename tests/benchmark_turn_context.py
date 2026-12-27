@@ -2,10 +2,12 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "7e380f335253657ef98d61c806aa6d95d9ac45ee"
@@ -180,6 +182,27 @@ def compare(folder):
         emit(f"MCP x16 history={history}", *(totals(group) for group in zip(*pairs)))
 
 
+def player_prefix():
+    """Compare only JSON order on identical turns, before any host wraps the request."""
+    from bridge import turn_context
+    from test_player_prompt_prefix import model_inputs, player_turn
+
+    turns = [player_turn(i) for i in range(1, 6)]
+    with patch.object(turn_context, "order_player_prompt", lambda prompt: prompt):
+        before = [model_inputs(turn) for turn in turns]
+    after = [model_inputs(turn) for turn in turns]
+
+    def measure(host, rows):
+        payloads = [row[host].encode() for row in rows]
+        return sum(len(os.path.commonprefix(pair)) for pair in zip(payloads, payloads[1:]))
+
+    print("Player | matching UTF-8 prefix bytes across four pairs | input bytes excluding first turn")
+    for host in after[0]:
+        total = sum(len(row[host].encode()) for row in after[1:])
+        print(f"{host} | {measure(host, before)} -> {measure(host, after)} | {total}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="turn-size-") as temp:
         compare(Path(temp))
+    player_prefix()

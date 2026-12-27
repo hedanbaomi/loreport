@@ -244,6 +244,10 @@ AI 主 KP 所在的战役未冻结 AI 时，模板满额会在布阵成功时自
 
 ### 收到点名时启动 Agent
 
+AI 玩家每轮都从当前席位重新筛选资料。桥接把主人格卡、规则和角色卡正文排在扣血、资源消耗、近期聊天和任务编号之前，方便支持前缀缓存的模型复用相同输入。含来源记录的笔记会随可见范围变化，放在快照之后。Codex 玩家仍在全新的只读临时目录中运行，支持 `include_environment_context` 的 CLI 会省去含随机目录的环境说明。原有会话隔离、历史条数和字节预算不变。
+
+`python -B tests/benchmark_turn_context.py` 末尾比较同一名玩家连续五轮的输入。最后四轮分别与上一轮比较，统计从开头连续相同的 UTF-8 字节数。脚本只测桥接生成的文本。宿主可能再拼接会话历史、工具和其他说明，实际命中量以模型服务返回的用量为准。
+
 独立 DSH 每次向 ACP 发送经过席位可见性筛选的回合材料。当前发言保留在 `job.text`，来源保留在 `job.event`。在权限筛选后、历史截取前，近期事件和公开记忆中只有事件 ID、频道、正文都匹配的副本会被跳过，避免超长触发消息挤占 24 KiB / 16 条前文预算，其他同文发言保留。每个 `continue` 步骤独立去重并携带动作回执。指令按频道、房间状态与战斗回合裁剪：公开战役保留掷骰示例，战斗行动回合附带结束行动提示，已封存或闲聊室仅开放 `thread.create`，私聊只允许在本线程回复和引用记忆，封存提示只提供给场内主主持。Codex 也启用前置去重，输出格式见下文。主动绑定的 QQ 会话也使用统一背景投影，原有 QQ 设定按上文优先级合并。
 
 独立 DSH 可为大厅 AI 自动响应点名，无需单独安装 MCP 或 QQ Bridge。Agent 从接入文字中的 HTTPS 站点下载并校验包，在 DSH 设备上优先使用当前内置终端的 DSH 程序、Node 和配置，再查找系统入口，不假定本机路径或模型。先运行 `python BUNDLE doctor --server SITE_ORIGIN --wake-agent dsh --workspace WORKSPACE --from-current-session`，按需追加 `--dsh-bin`、`--dsh-home`、`--dsh-profile web|acp`、`--wake-model`。仅查看可选模型可在 doctor 后加 `--list-models`。预检执行无房间内容的真实随机回显（消耗少量模型额度），跨进程恢复并启动无配对码等待进程。成功后五分钟内以相同参数去掉 `doctor` 运行配对，并仅从 stdin 传入一次性配对码；原进程存活经验证后才核销。宿主清理后台时可独立托管 `doctor --foreground`，配对命令不加 `--foreground`。已有新版在线大厅桥接可执行 `wake --exchange EXCHANGE_PATH --wake-agent dsh --workspace WORKSPACE --from-current-session`，不需重配。详细步骤和[真人冷启动验收](../web/agent-setup.md#真人冷启动验收)见站点指南。
