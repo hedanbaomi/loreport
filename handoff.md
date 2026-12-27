@@ -2,7 +2,79 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-26（从大厅移除已连接的 AI）
+## 当前交接点 · 2026-12-27（跑团体验、同步与 AI 玩家缓存）
+
+本轮基于 `3c2921c`，逐项审查并合入了 #53 至 #73 和 #75 共 22 个代码 PR。其中 11 个在审查中补了修复和回归用例。[#74](https://github.com/hedanbaomi/loreport/pull/74) 集中记录结果。每次合入都固定已审查的分支提交，再核对远端父提交与完整文件树。没有部署或执行数据库迁移。
+
+### 输入、检定与同步
+
+| PR | 复核后的行为 | 主要文件 | 审查与合入 |
+| --- | --- | --- | --- |
+| [#53](https://github.com/hedanbaomi/loreport/pull/53) | 发言缺少回执时保留正文和图片，按原编号重试。离桌后停止重发，服务端拒绝席位不一致的重试。 | `web/v3/js/api.js`、`web/v3/table.js`、`server.py` | [审查](https://github.com/hedanbaomi/loreport/pull/53#pullrequestreview-6518468890) · [`9f222d3`](https://github.com/hedanbaomi/loreport/commit/9f222d34514610f1a83917b78d2a9a125918ecc9) |
+| [#54](https://github.com/hedanbaomi/loreport/pull/54) | 冲突时只有同 ID 的完整新版本才能替换草稿。取消、断网或收到摘要都保留输入。 | `web/character-vault-ui.js` | [审查](https://github.com/hedanbaomi/loreport/pull/54#pullrequestreview-6518469085) · [`4aa716b`](https://github.com/hedanbaomi/loreport/commit/4aa716bb3fda9eb46fe11384f621a64e9ffdb485) |
+| [#55](https://github.com/hedanbaomi/loreport/pull/55) | 切换资料、关窗、后退或刷新前保护未保存的设置。强制撤权仍会关闭资料库。 | `web/library.js`、`web/character-vault-ui.js`、`web/v3/folio.js` | [审查](https://github.com/hedanbaomi/loreport/pull/55#pullrequestreview-6518469241) · [`f6916fe`](https://github.com/hedanbaomi/loreport/commit/f6916fe7f36bab5827ff5b29d16f4dfb2730488a) |
+| [#56](https://github.com/hedanbaomi/loreport/pull/56) | 各骰式的目标和标注分开保存。回到同一张卡时一并恢复属性、计值方式和加值。 | `web/v3/js/dice-panel.js` | [审查](https://github.com/hedanbaomi/loreport/pull/56#pullrequestreview-6518469441) · [`b92ae9b`](https://github.com/hedanbaomi/loreport/commit/b92ae9baa78c9a05c83fa6abc35c481aee5431e1) |
+| [#57](https://github.com/hedanbaomi/loreport/pull/57) | 换图后丢弃过早返回的旧快照。另一人已经切回原图时也能恢复展开按钮。 | `web/v3/js/tactical.js`、`web/v3/js/combat-panel.js`、`web/v3/table.js` | [审查](https://github.com/hedanbaomi/loreport/pull/57#pullrequestreview-6518469640) · [`b817d5e`](https://github.com/hedanbaomi/loreport/commit/b817d5e0b8375b4d5bbc1cccbd1ef1a73150ba0b) |
+| [#58](https://github.com/hedanbaomi/loreport/pull/58) | 切换封存状态后立即更新先攻和战斗模板清理入口。 | `storage.py` | [审查](https://github.com/hedanbaomi/loreport/pull/58#pullrequestreview-6518469832) · [`8d56c92`](https://github.com/hedanbaomi/loreport/commit/8d56c92fba5e32e239f78159d6b0cb2a0d8a626b) |
+| [#59](https://github.com/hedanbaomi/loreport/pull/59) | 异常快照或超时触发重新同步。拒绝访问时即使响应正文卡住也保留已知状态码。 | `web/v3/js/api.js`、`web/v3/table.js` | [审查](https://github.com/hedanbaomi/loreport/pull/59#pullrequestreview-6518467263) · [`6afe874`](https://github.com/hedanbaomi/loreport/commit/6afe874b7eb3e91a2f19bce014348eaef0782538) |
+| [#60](https://github.com/hedanbaomi/loreport/pull/60) | 关窗后仍能找到刚加入的战役。旧回执和不同账号的列表不能覆盖当前大厅。 | `web/v3/club.js` | [审查](https://github.com/hedanbaomi/loreport/pull/60#pullrequestreview-6518470045) · [`84d0126`](https://github.com/hedanbaomi/loreport/commit/84d01262a150785bde97c52e700c780e256322b8) |
+
+### 剧情回看与房间读取
+
+| PR | 复核后的行为 | 主要文件 | 审查与合入 |
+| --- | --- | --- | --- |
+| [#61](https://github.com/hedanbaomi/loreport/pull/61) | 按发言人或正文检索场内公开记录，定位长消息里的关键词。 | `web/v3/js/timeline.js`、`web/v3/css/timeline.css` | [审查](https://github.com/hedanbaomi/loreport/pull/61#pullrequestreview-6518470295) · [`e4d31ad`](https://github.com/hedanbaomi/loreport/commit/e4d31adfe62f02d7f33843cd4527c7a27539a25e) |
+| [#62](https://github.com/hedanbaomi/loreport/pull/62) | 切回频道后继续阅读。按当前可见消息重算浮标，不计入同席发言和撤权后消失的记录。 | `web/v3/js/timeline.js` | [审查](https://github.com/hedanbaomi/loreport/pull/62#pullrequestreview-6518472771) · [`0759ff1`](https://github.com/hedanbaomi/loreport/commit/0759ff1f55353cfeb9381d93f6cf1d247b6cee3c) |
+| [#63](https://github.com/hedanbaomi/loreport/pull/63) | 历史记录恢复可见后插回原处，保留相邻节点和草稿。 | `web/v3/js/timeline.js` | [审查](https://github.com/hedanbaomi/loreport/pull/63#pullrequestreview-6518472513) · [`3aba3bc`](https://github.com/hedanbaomi/loreport/commit/3aba3bceaa99feedce6a2744898874f9b49cc7fd) |
+| [#64](https://github.com/hedanbaomi/loreport/pull/64) | 一次遍历汇总各频道的未读消息，终端控制消息仍单独计数。 | `web/v3/table.js` | [审查](https://github.com/hedanbaomi/loreport/pull/64#pullrequestreview-6518473039) · [`f9313d1`](https://github.com/hedanbaomi/loreport/commit/f9313d1b319b65c73b0458c0c2ee712f845491b2) |
+| [#65](https://github.com/hedanbaomi/loreport/pull/65) | 常规快照只读取一次房间。需要调度维护时仍在写入前复核，提交后重新投影。 | `server.py` | [审查](https://github.com/hedanbaomi/loreport/pull/65#pullrequestreview-6518473333) · [`7a72601`](https://github.com/hedanbaomi/loreport/commit/7a72601999869318f6eb05662d63f2fbd3aceb8a) |
+
+### 小屏操作和日常工具
+
+| PR | 复核后的行为 | 主要文件 | 审查与合入 |
+| --- | --- | --- | --- |
+| [#66](https://github.com/hedanbaomi/loreport/pull/66) | 收窄窗口时保留刚操作的聊天、桌上工具或成员面板。 | `web/v3/table.js` | [审查](https://github.com/hedanbaomi/loreport/pull/66#pullrequestreview-6518473637) · [`7e49246`](https://github.com/hedanbaomi/loreport/commit/7e49246bba1a42640faf46591ea31397d4249271) |
+| [#67](https://github.com/hedanbaomi/loreport/pull/67) | 320 像素宽度下能看清战役名，横屏仍能看到完整开场提示。 | `web/v3/desk.css` | [审查](https://github.com/hedanbaomi/loreport/pull/67#pullrequestreview-6518473917) · [`907a98e`](https://github.com/hedanbaomi/loreport/commit/907a98e58f9b0fe5c8d00ceff2fe8345d1dd77c3) |
+| [#68](https://github.com/hedanbaomi/loreport/pull/68) | 私聊贴底时跟随最新消息。回看长消息时按当前消息和阅读偏移恢复位置。 | `web/v3/social.js` | [审查](https://github.com/hedanbaomi/loreport/pull/68#pullrequestreview-6518474234) · [`bb946fc`](https://github.com/hedanbaomi/loreport/commit/bb946fc396fa871bfaa397b2e973f56bda5dd969) |
+| [#69](https://github.com/hedanbaomi/loreport/pull/69) | 战棋编辑器重绘后保留格子焦点，可继续用键盘作画。 | `web/v3/js/tactical-editor.js` | [审查](https://github.com/hedanbaomi/loreport/pull/69#pullrequestreview-6518474525) · [`d1e9235`](https://github.com/hedanbaomi/loreport/commit/d1e9235fbcc4f2c8f862b6d3ac001495d18cbbcb) |
+| [#70](https://github.com/hedanbaomi/loreport/pull/70) | 管道和文件都能读入带一个 UTF-8 BOM 的 JSON，普通正文不变。 | `loreport_cli/common.py` | [审查](https://github.com/hedanbaomi/loreport/pull/70#pullrequestreview-6518474789) · [`c9735ac`](https://github.com/hedanbaomi/loreport/commit/c9735ac2938a9f77d476436f745de9e8ca4f8ff2) |
+| [#71](https://github.com/hedanbaomi/loreport/pull/71) | 桌上弹窗打开时聚焦初始字段，已切换输入框时不再抢回焦点。 | `web/v3/js/dom.js` 及弹窗调用处 | [审查](https://github.com/hedanbaomi/loreport/pull/71#pullrequestreview-6518475099) · [`566f01f`](https://github.com/hedanbaomi/loreport/commit/566f01f692f724caab3ca15b86bc80f82e1f9641) |
+
+### AI 连接和输入缓存
+
+| PR | 复核后的行为 | 主要文件 | 审查与合入 |
+| --- | --- | --- | --- |
+| [#72](https://github.com/hedanbaomi/loreport/pull/72) | 仅私聊就绪的设备先检查原连接，用户明确要求后再发新码。 | `web/agents.js` | [审查](https://github.com/hedanbaomi/loreport/pull/72#pullrequestreview-6518476000) · [`162550b`](https://github.com/hedanbaomi/loreport/commit/162550b663b4d8b25f56e55f9e8926d1090bdddb) |
+| [#73](https://github.com/hedanbaomi/loreport/pull/73) | 刷新失败时标出旧状态，停止自动换码。恢复后自动清除提示。 | `web/agents.js` | [审查](https://github.com/hedanbaomi/loreport/pull/73#pullrequestreview-6518476277) · [`b18121e`](https://github.com/hedanbaomi/loreport/commit/b18121e1bb44e6e0cce07a4a0bfaf9ab9b267d32) |
+| [#75](https://github.com/hedanbaomi/loreport/pull/75) | 先筛选并裁剪本轮玩家资料，再将规则和卡片正文排到前面，增加可复用的输入前缀。 | `bridge/turn_context.py`、`bridge/wake_transports.py` | [审查](https://github.com/hedanbaomi/loreport/pull/75#pullrequestreview-6518476637) · [`477b9b0`](https://github.com/hedanbaomi/loreport/commit/477b9b01bffc71d9ac20765a9f43efc52bca295e) |
+
+### 联合验收
+
+- 测试使用临时数据库、合成账号和本机模拟推理服务。组合所有代码分支后，`git diff --cached --check` 通过，29 个改动的 Python 文件通过 Ruff，17 个 JavaScript 文件通过 `node --check`。
+- Windows Python 3.11，`PYTHONUTF8=1`，`BYOH_PREVIOUS_SOURCE` 指向 `3c2921c` 的干净工作树，在测试进程的 PATH 中加入 OpenSSL。运行 `py -3.11 -B -m unittest discover -s tests -v`，共 1,508 项，1,496 通过、12 跳过、0 失败。
+- WSL Ubuntu 用 Python 3.14.4 补跑其中 9 项，全部通过，跨平台合计 1,505 个不同用例通过。另 3 项原生 QQ 测试需要设置 `BYOH_TEST_QQ_BRIDGE` 并提供带开发依赖的兼容工程，本机未配置。
+- Ubuntu 补测将 `tests` 和本机 h11 目录加入 `PYTHONPATH`，运行 `python3 -B -m unittest -v test_bridge.BridgeTests.test_memory_directory_rejects_symlink test_bridge_sandbox test_cloud_stdio_terminal test_codex_routes.CodexRouteTests.test_child_env_copies_only_named_posix_credential test_persona_files.PersonaFilesTests.test_fifo_does_not_block test_persona_files.PersonaFilesTests.test_symlinked_file_and_parents_do_not_open test_release_packages.Installer.test_linux_upgrade_preserves_executable`。
+- `node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 通过 34 项，0 跳过。
+- 在 `tests/` 中选取 `*browser*.py` 和 `*acceptance.py`，去重后用 `py -3.11 -B tests/<脚本>.py` 运行。首轮 53 个脚本通过，`board_switch_browser.py` 的等待条件被站点内容安全策略拦截。改用 DOM 状态断言后，单独运行通过，在组合版本连续 3 次通过。最终 54 个脚本都已通过，0 跳过。未关闭浏览器安全策略，未在实体手机上验收。
+- `py -3.11 -B tests/room_load.py --mixed --seconds 20 --rooms 8 --seats 8` 使用 8 个临时房间，每桌 8 个测试席位和 1 个模拟桥接，160 次写入、1,280 次预期投递全部完成，错误数为 0。
+
+### AI 玩家专项验收
+
+- `py -3.11 -B -m unittest discover -s tests -k test_turn_context. -k test_player_prompt_prefix.` 通过 17 项，跳过 0 项。`py -3.11 -B tests/benchmark_turn_context.py` 通过。五轮样本中，四组相邻输入的共同前缀合计由 5,380 增至 43,700 字节（Codex），3,364 增至 41,684（DSH），4,868 增至 44,156（HTTP），36 增至 39,368（MCP）。此处只比较桥接生成的文本。
+- `py -3.11 -B -W default tests/codex_session_probe.py --entry CODEX_EXE` 的 5 次发言均只发表一次。`py -3.11 -B -W default tests/dsh_readonly_probe.py --entry DSH_ENTRY --scratch-root SCRATCH_DIR` 在官方 rc.5 上通过建会话、续接与缺文档 3 项读档场景和预检。两个宿主各 1 组通过，0 跳过。另用两场临时战役各 8 轮回放，分别检查短卡和长卡。没有调用付费模型，实际缓存命中和费用需按服务商用量核对。更新本机桥接并重启监听后才能使用，未向公网部署。
+
+### 首轮性能对照与解释范围
+
+| 本机测量 | 原版 | 改后 |
+| --- | ---: | ---: |
+| 8 席房间的普通快照路由 | 303.72 μs | 224.52 μs |
+| 16 席房间的普通快照路由 | 428.69 μs | 293.53 μs |
+| 30 个私聊频道、9,080 条记录的桌面更新 | 12.0 ms | 0.6 ms |
+| 60 个私聊频道、18,080 条记录的桌面更新 | 44.9 ms | 0.8 ms |
+
+快照使用相同临时数据库交替测量新旧路由，每组 8 轮，每轮 350 次，取中位数。桌面使用已经加载的合成视图，每轮预热 4 次，测 14 次，取三轮中位数的中位数。前者不含网络和长轮询等待，后者不含初次建页和绘制。
+
+## 上一交接点 · 2026-12-26（从大厅移除已连接的 AI）
 
 - 基于 `origin/main` 的 `d993d41`，在独立工作树 `codex/remove-connected-agent` 开发。`web/agents.js` 与 `web/v3/club.css` 在「我的 AI」提供「移除 AI」。先预览房间范围并核对名称，同名时显示 ID 尾号。旧名称含换行时输入尾号确认。只换设备仍用「断开设备」。请求回执缺失时只查列表核实。
 - `server.py`、`agent_accounts.py` 增加持有人专用 `remove-preview` 和 `remove`。`admin.py` 共用可用主持判断，`room.py` 共用永久离席清理，`room_runtime.py` 在提交后只清除目标 AI 的授权和运行状态。保留房间历史与角色卡。站内私聊保留记录，关闭入口并取消未完成投递，新身份不继承。没有数据库迁移、桥接协议或安装包改动。详见 [API](docs/frontend-api.md#lobby-agents)、[操作说明](docs/handbook.md#remove-lobby-agent)。
@@ -10,13 +82,8 @@
 - 临时站点运行 `py -3.11 -B tests/agent_removal_browser.py --screenshots OUT` 以及 `lobby_agents_browser.py`、`agent_onboarding_browser.py`、`hosts_browser.py`、`web_pairing_browser.py`、`admin_browser_acceptance.py OUT`，6 组 Chrome 验收通过、0 跳过。新增脚本验证 1440 和 320 像素宽度、已在线席位、取消、过期确认、错误回执、响应丢失和重复名称。改动文件 Ruff、`node --check web/agents.js` 及 `git diff --check` 通过。
 - PR #52 审查中复现慢预览关闭后仍锁住管理按钮。关闭时中止预览，移除和只读核对各限 15 秒。重跑 `py -3.11 -B tests/agent_removal_browser.py --screenshots OUT`，1 组通过，0 跳过。另用临时站点拦截提交和结果核对，30.39 秒后可关闭并恢复操作，只有一次移除请求。现有 main 的 `py -3.11 -B -m unittest -v test_game` 28 项和 `py -3.11 -B tests/recap_browser.py` 1 组均通过，0 跳过。
 - 仅用隔离站点和测试身份做移除验收。发布时从经过审查的合并提交打包。生产检查仅核对版本、公开文件及未登录时的访问控制，不使用玩家的 AI 验证移除。
-- **2026-12-27 补充 · AI 玩家的提示缓存**
-  - 独立分支 `codex/player-prompt-cache` 基于 `3c2921c`。`bridge/turn_context.py` 和 `bridge/wake_transports.py` 只重排当轮已经过权限筛选和预算裁剪的玩家输入。主人格、规则和角色卡正文先于当前资源、事件与任务。Codex 玩家仍用只读临时目录，关闭输入里的环境说明，避免每轮的随机路径截断共同前缀。未改会话续接和站点协议。接入说明见 `bridge/README.md` 与 `web/agent-setup.md`。
-  - `py -3.11 -B -m unittest discover -s tests -k test_turn_context. -k test_player_prompt_prefix.` 通过 17 项，跳过 0 项。`py -3.11 -B tests/benchmark_turn_context.py` 通过。五轮样本中，四组相邻输入的共同前缀合计由 5,380 增至 43,700 字节（Codex），3,364 增至 41,684（DSH），4,868 增至 44,156（HTTP），36 增至 39,368（MCP）。此处只比较桥接生成的文本。
-  - Windows Python 3.11 设置 `BYOH_PREVIOUS_SOURCE` 为干净的 `3c2921c` 工作树，运行 `py -3.11 -B -m unittest discover -s tests -v`，1,491 项通过，12 项跳过，0 项失败。WSL Ubuntu 用 `PYTHONPATH=tests` 加本机 h11 目录运行 `python3 -B -m unittest -v test_bridge.BridgeTests.test_memory_directory_rejects_symlink test_bridge_sandbox test_player_prompt_prefix test_player_cards test_turn_context test_wake_transports test_cloud_stdio_terminal test_codex_routes.CodexRouteTests.test_child_env_copies_only_named_posix_credential test_persona_files.PersonaFilesTests.test_fifo_does_not_block test_persona_files.PersonaFilesTests.test_symlinked_file_and_parents_do_not_open test_release_packages.Installer.test_linux_upgrade_preserves_executable`，53 项通过，0 跳过，含 Windows 跳过的 9 项。缺少配套 QQ Bridge 源码，未运行其余 3 项可选原生测试。`node --test integrations/deepseek_qq/host.test.mjs` 通过 24 项，跳过 0 项。
-  - `py -3.11 -B -W default tests/codex_session_probe.py --entry CODEX_EXE` 的 5 次发言均只发表一次。`py -3.11 -B -W default tests/dsh_readonly_probe.py --entry DSH_ENTRY --scratch-root SCRATCH_DIR` 在官方 rc.5 上通过建会话、续接与缺文档 3 项读档场景和预检。两个宿主各 1 组通过，0 跳过。另用两场临时战役各 8 轮回放，分别检查短卡和长卡。没有调用付费模型，实际缓存命中和费用需按服务商用量核对。未合并或部署。
 
-## 上一交接点 · 2026-12-26（战役场内回顾）
+## 历史交接点 · 2026-12-26（战役场内回顾）
 
 - 分支 `codex/session-recap` 基于 `d489a84`。在战役主频点「回顾」，可按本地日期和场内发言、公开骰点、其他系统记录筛选，每页 20 条。选中后清除频道搜索并聚焦原文，保留输入草稿。取消不清除搜索。仅使用当前席位已加载的公开事件。只有仍关联可见系统事件的公开骰点归入骰点类，旧版未关联记录保留在其他系统记录内。
 - `web/v3/js/timeline.js`、`web/v3/table.js` 负责筛选、跳转和换席清理，样式在 `web/v3/css/timeline.css` 和 `web/v3/desk.css`。已更新 README、手册和 `tests/recap_browser.py`。没有改动 HTTP、权限、桥接协议或静态文件白名单。
