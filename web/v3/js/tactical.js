@@ -48,7 +48,7 @@ export function confirmUnitRemoval(view, unit, token = null) {
   return window.confirm(`确定移除先攻单位「${unit.name}」和以下棋子吗？角色卡会保留。\n${names}`) ? data : null;
 }
 
-export function createTacticalPanel({ act, stage }) {
+export function createTacticalPanel({ act, stage, reloadMap }) {
   const chatPlacement = {}; // Shared by maps at this table only.
   const root = el("div", { class: "tool-card", hidden: true });
   let dialog, current, digest, library;
@@ -61,8 +61,9 @@ export function createTacticalPanel({ act, stage }) {
     const replacing = op === "scene.tactical" ? data.activate :
       op === "scene.activate" || (["scene.deactivate", "scene.delete"].includes(op) && data.scene === previous?.id);
     if (previous && replacing && activeMap(current)?.id === previous.id) {
-      switchingFrom = current.revision;
-      panel.update(current);
+      // A later switch may already have restored this map at the same revision.
+      switchingFrom = reloadMap();
+      if (switchingFrom) panel.update(switchingFrom);
     }
     return result;
   }
@@ -85,7 +86,7 @@ export function createTacticalPanel({ act, stage }) {
     el: root,
     update(view) {
       current = view;
-      if (switchingFrom !== view.revision) switchingFrom = null;
+      if (switchingFrom !== view) switchingFrom = null;
       const syncing = switchingFrom !== null;
       const scene = activeMap(view);
       const create = hasPerm(view, "map") && isRoomWritable(view);
