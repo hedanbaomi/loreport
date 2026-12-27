@@ -699,15 +699,16 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       return;
     }
     const stopped = agent.bridge?.state === "stopped";
-    if (agent.paired && !claimed && (agent.online || agent.connecting || agent.pairingPending ||
+    const directOnlyReady = !agent.activeRoom && agent.directReady;
+    if (agent.paired && !claimed && (directOnlyReady || agent.online || agent.connecting || agent.pairingPending ||
         agent.bridge?.recovery === "secure" || (agent.bridge && !stopped))) {
       find("[data-host-options]").hidden = true;
       find("[data-persona-options]").hidden = true;
-      find("[data-pair-status]").textContent = (agent.online
-        ? "此桌已在线，可让原设备检查唤醒和最近回复。"
-        : agent.bridge?.recovery === "secure"
-          ? "此桌离线。请优先在原设备恢复已保存的连接。"
-          : "正在等待设备。请先检查原桥接是否仍在运行。") + "换设备或无法恢复时，再生成新配对码。";
+      let status = "正在等待设备。请先检查原桥接是否仍在运行。";
+      if (directOnlyReady) status = "私聊设备已就绪，无需重新配对。";
+      else if (agent.online) status = "此桌已在线，可让原设备检查唤醒和最近回复。";
+      else if (agent.bridge?.recovery === "secure") status = "此桌离线。请优先在原设备恢复已保存的连接。";
+      find("[data-pair-status]").textContent = status + "换设备或无法恢复时，再生成新配对码。";
       const field = element("textarea", {"aria-label": "发给 Agent 的接入文字", readOnly: true, rows: "6"});
       const copy = button("复制给 Agent", "data-copy", {class: "primary"});
       const host = hostSelect.value;
