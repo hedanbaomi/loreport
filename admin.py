@@ -259,6 +259,38 @@ def _valid_ai_host(con, state, host):
     )
 
 
+def remaining_hosts(con, state, hosts, *, owner_leaving=False):
+    """Validate replacement KPs for account and individual AI removal."""
+    successors = []
+    remaining_host = False
+    # An AI KP cannot appoint human KPs, kick seats, rotate invites, or unarchive;
+    # only count it when the room is open and an active remaining owner can steward.
+    ai_steward_ok = None
+    for host in hosts:
+        if rooms.human(host):
+            member = con.execute(
+                """SELECT u.id,u.name,m.seat FROM members m JOIN users u ON u.id=m.user
+                   WHERE m.room=? AND m.seat=? AND m.user=?
+                   AND u.disabled=0 AND u.reset_required=0""",
+                (state["id"], host["id"], host["owner"]),
+            ).fetchone()
+            if member:
+                remaining_host = True
+                if owner_leaving:
+                    successors.append(dict(member))
+        elif not remaining_host:
+            if ai_steward_ok is None:
+                ai_steward_ok = (
+                    not owner_leaving
+                    and not state.get("archived")
+                    and not room_is_archived(con, state["id"])
+                    and _active_owner(con, state)
+                )
+            if ai_steward_ok and _valid_ai_host(con, state, host):
+                remaining_host = True
+    return remaining_host, successors
+
+
 def _room_impact(con, state, user_id):
     owner = state["owner"] == user_id
     affected = []
@@ -275,34 +307,9 @@ def _room_impact(con, state, user_id):
             removes_host |= seat["role"] == "kp"
         elif seat["role"] == "kp":
             hosts.append(seat)
-    successors = []
-    remaining_host = False
+    remaining_host, successors = (False, [])
     if owner or removes_host:
-        # An AI KP cannot appoint human KPs, kick seats, rotate invites, or unarchive;
-        # only count it when the room is open and an active remaining owner can steward.
-        ai_steward_ok = None
-        for host in hosts:
-            if rooms.human(host):
-                member = con.execute(
-                    """SELECT u.id,u.name,m.seat FROM members m JOIN users u ON u.id=m.user
-                       WHERE m.room=? AND m.seat=? AND m.user=?
-                       AND u.disabled=0 AND u.reset_required=0""",
-                    (state["id"], host["id"], host["owner"]),
-                ).fetchone()
-                if member:
-                    remaining_host = True
-                    if owner:
-                        successors.append(dict(member))
-            elif not remaining_host:
-                if ai_steward_ok is None:
-                    ai_steward_ok = (
-                        not owner
-                        and not state.get("archived")
-                        and not room_is_archived(con, state["id"])
-                        and _active_owner(con, state)
-                    )
-                if ai_steward_ok and _valid_ai_host(con, state, host):
-                    remaining_host = True
+        remaining_host, successors = remaining_hosts(con, state, hosts, owner_leaving=owner)
     blockers = []
     if owner:
         blockers.append("该账号是房主，请先交接给房内另一名可用的真人主持。")

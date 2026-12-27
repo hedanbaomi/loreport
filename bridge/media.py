@@ -497,7 +497,8 @@ def fetch_attachment(
             retryable=False,
         )
 
-    attempts = 2 if retry_transient else 1
+    # Cloud downloads already have a shared deadline and retry budget.
+    attempts = 2 if retry_transient and not getattr(server, "network", None) else 1
     last_error: MediaError | None = None
     raw = None
     content_type = None
@@ -532,7 +533,12 @@ def fetch_attachment(
         except TimeoutError:
             last_error = MediaError("下载图片超时，可重试", code="timeout", retryable=True)
         except (client.TransportError, OSError) as exc:
-            is_timeout = "timeout" in str(exc).lower()
+            if getattr(server, "network", None):
+                from bridge import network
+                reason, transient, _ = network.classify(exc, "body")
+                if not transient:
+                    raise MediaError("图片下载被拒绝或响应无效", code=reason, retryable=False) from None
+            is_timeout = isinstance(exc.__cause__, TimeoutError) or "timeout" in str(exc).lower()
             last_error = MediaError(
                 "下载图片超时，可重试" if is_timeout else "下载图片失败，可重试",
                 code="timeout" if is_timeout else "download_failed",

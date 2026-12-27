@@ -36,6 +36,62 @@ def say(page, text):
     expect(page.locator(".social-log")).to_contain_text(text)
 
 
+def resize_chat(page, sender):
+    log = page.locator(".social-log")
+    jump = page.locator(".social-jump")
+    editor = page.get_by_label("私聊内容")
+    say(page, "集合前请核对以下物品：" + "纸笔、手册、骰子。" * 40)
+    for i in range(5):
+        say(page, f"第{i}组：" + "地图、徽章、指南针。" * 35)
+    middle = log.locator(".social-message").nth(-3)
+    middle.evaluate("""el => {
+        const log = el.closest('.social-log');
+        log.scrollTop += el.getBoundingClientRect().top - log.getBoundingClientRect().top + 24;
+    }""")
+    expect(jump).to_be_visible()
+    say(sender, "我在路上。")
+    expect(jump).to_contain_text("1 条新消息", timeout=9000)
+    anchor = log.locator(".social-message").filter(has_text="第2组：")
+    for width, height in [(844, 390), (390, 844)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        offset = anchor.bounding_box()["y"] - log.bounding_box()["y"]
+        assert abs(offset + 24) <= 1, (width, offset)
+        expect(jump).to_contain_text("1 条新消息")
+
+    # Read deeper than a full landscape row, then turn the phone back.
+    depth = anchor.bounding_box()["height"] * 0.93
+    anchor.evaluate("""(el, depth) => {
+        const log = el.closest('.social-log');
+        log.scrollTop += el.getBoundingClientRect().top - log.getBoundingClientRect().top + depth;
+    }""", depth)
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    for width, height in [(1200, 500), (390, 844)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        rect = anchor.bounding_box()
+        offset = rect["y"] - log.bounding_box()["y"]
+        assert -rect["height"] < offset < 0, (width, offset, rect["height"])
+        expect(jump).to_contain_text("1 条新消息")
+    assert abs(offset + depth) <= 2, (offset, depth)
+    jump.tap()
+    editor.fill("先记下这条草稿")
+    page.set_viewport_size({"width": 390, "height": 510})
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    gap = log.evaluate("el => el.scrollHeight - el.scrollTop - el.clientHeight")
+    assert abs(gap) <= 1, f"latest message left {gap}px below viewport"
+    expect(jump).to_be_hidden()
+    log.evaluate("el => el.scrollTop = 0")
+    expect(jump).to_be_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    say(sender, "我还会带一份地图。")
+    expect(jump).to_contain_text("1 条新消息", timeout=9000)
+    assert log.evaluate("el => el.scrollTop") == 0
+    jump.tap()
+    expect(jump).to_be_hidden()
+    expect(editor).to_have_value("先记下这条草稿")
+
+
 def responsive(page):
     for width, height in [(320, 568), (375, 667), (390, 844), (540, 874), (740, 900), (741, 900),
                           (844, 390), (1024, 768), (1101, 820), (1141, 820), (1280, 880), (1440, 900)]:
@@ -94,6 +150,7 @@ def exercise(base, browser, root, out):
         pc.locator(".social-tabs [data-tab=friends]").click()
         expect(pc.locator(".social-log")).to_contain_text("提灯人")
         screen(pc, out, "friends-desktop")
+        resize_chat(phone, pc)
         phone.locator(".social-back").tap()
         phone.locator(".social-tabs [data-tab=agents]").tap()
         agent_link = phone.locator(".social-list [data-kind=agent]")

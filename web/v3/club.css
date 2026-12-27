@@ -151,6 +151,12 @@
 }
 .lobby-agent-create,.lobby-agent-move { align-items:end; }
 .lobby-agent-head { justify-content:space-between; }
+.web-request h3 { margin:0; font-size:18px; }
+.web-request p { margin:6px 0; color:var(--ink-secondary); font-size:14px; }
+.web-request [role=alert] { color:var(--ink); font-weight:600; }
+.web-request label { display:block; margin-top:14px; line-height:1.6; }
+.web-request input:not([type=checkbox]) { max-width:18em; text-transform:uppercase; letter-spacing:.1em; }
+[data-copy-web] { margin-top:12px; }
 .agent-privacy { display:flex; flex-wrap:wrap; gap:0 24px; margin-top:12px; }
 .agent-privacy label { display:inline-flex; gap:8px; align-items:center; min-height:44px; cursor:pointer; }
 .agent-privacy input[role="switch"] {
@@ -184,7 +190,22 @@
 dialog.lobby-agent-dialog { width:min(590px,calc(100vw - 28px)); overflow:auto; }
 .lobby-agent-dialog label:not([hidden]) { display:block; margin:14px 0; }
 .lobby-agent-dialog p { line-height:1.7; color:var(--ink-secondary); }
+.lobby-agent-dialog [data-pair-instructions]:has(.cloud-pair-code:not([hidden])) {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:10px; justify-items:start;
+}
+.cloud-pair-code { width:100%; color:var(--ink-secondary); }
+.cloud-pair-code summary { cursor:pointer; padding-block:4px; }
+.cloud-pair-code input { margin-top:6px; font-family:monospace; }
 .lobby-agent-buttons { justify-content:end; margin-top:18px; }
+.agent-desk [data-agent-remove], [data-agent-removal] :is(li strong, [role=alert]) { color:#a1341e; }
+dialog[data-agent-removal] { width:min(480px,calc(100vw - 28px)); overflow-wrap:anywhere; }
+[data-agent-removal] p { margin:12px 0; font-size:14px; }
+[data-agent-removal] [role=status] { color:var(--subtle); margin-top:6px; }
+[data-agent-removal] [role=alert]:empty { display:none; }
+.agent-removal-rooms { padding:14px 18px; border-radius:12px; background:var(--paper); }
+.agent-removal-rooms ul { margin:6px 0 0; padding-left:1.3em; max-height:20dvh; overflow:auto; line-height:1.7; }
+.agent-desk [data-remove-confirm] { background:#a1341e; border-color:#a1341e; color:var(--white); }
+.agent-desk [data-remove-confirm]:hover:not(:disabled) { background:#842915; }
 .dispatch-foot { justify-content:space-between; }
 .guest-row { border-bottom:1px solid var(--hairline); padding:15px 0; }
 .guest-row>div { flex:1; min-width:0; overflow-wrap:anywhere; }

@@ -528,7 +528,7 @@ def claim(con, account, data):
     return {"job": None}
 
 
-def reply(con, account, data):
+def reply(con, account, data, *, receipt_only=False):
     failed = data.get("failed") is True
     _fields(data, ("id", "claim", "failed" if failed else "text"))
     if not isinstance(data["claim"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", data["claim"]):
@@ -547,6 +547,8 @@ def reply(con, account, data):
         if signature != job["result_hash"]:
             raise Conflict("该私聊已经收到不同回执")
         return {"ok": True}
+    if receipt_only:
+        return cancelled if job["lease_until"] <= time.time() else {"ok": False, "status": "unconfirmed"}
     if job["lease_until"] <= time.time():
         _finish(con, job, "failed")
         return cancelled

@@ -208,7 +208,14 @@ class SocialTests(unittest.TestCase):
         self.message(self.a, target, "主人机密", "agent")
         mine = self.claim(token)
         self.assertEqual(mine["history"], [])
+        receipt = "/api/bridge/agent-dm-receipt"
+        probe = {"id": mine["id"], "claim": mine["claim"], "text": "主人专属回复"}
+        self.expect(401, self.site.bridge.api, receipt, probe)
+        self.assertEqual(self.site.bridge.api(receipt, probe, token=token), {"ok": False, "status": "unconfirmed"})
         self.assertTrue(self.answer(token, mine, "主人专属回复")["ok"])
+        self.assertEqual(self.site.bridge.api(receipt, probe, token=token), {"ok": True})
+        self.assertEqual(self.site.bridge.api(receipt, dict(probe, claim="a" * 43), token=token),
+                         {"ok": False, "status": "cancelled"})
         key = uid()
         with ThreadPoolExecutor(4) as pool:
             ids = list(pool.map(lambda _: self.message(self.b, target, "好友消息", "agent", key)["id"], range(4)))
@@ -238,6 +245,40 @@ class SocialTests(unittest.TestCase):
                                                 {"role": "assistant", "text": "回答"}])
         self.assertTrue(self.answer(token, following, None)["ok"])
         self.assertEqual(self.chat(self.b, target, "agent")["messages"][-1]["status"], "failed")
+
+    def test_removing_a_device_identity_preserves_history_and_other_conversations(self):
+        self.connect()
+        agent, token = self.mount()
+        target = agent["id"]
+        survivor, other_token = self.mount()
+        self.message(self.a, target, "owner message", "agent")
+        self.answer(token, self.claim(token), "owner reply")
+        self.message(self.b, target, "friend message", "agent")
+        outstanding = self.claim(token)
+        sent = self.message(self.b, survivor["id"], "different agent", "agent", rid="keep")
+        self.message(self.b, self.aid, "human chat")
+        preview = self.a.api(f"/api/agents/{target}/remove-preview")
+        self.assertNotIn("friend message", json.dumps(preview))
+        self.site.action(agent, "remove", confirmName=agent["name"], impact=preview["impact"])
+        self.expect(401, self.answer, token, outstanding)
+        for participant in (self.a, self.b):
+            self.expect(404, self.chat, participant, target, "agent")
+            self.assertNotIn(target, json.dumps(participant.api("/api/social")))
+        self.assertEqual(self.a.api("/api/social/summary")["unread"], 1)
+        self.assertEqual(self.chat(self.a, self.bid)["messages"][-1]["text"], "human chat")
+        self.assertEqual(self.message(self.b, survivor["id"], "different agent", "agent", rid="keep")["id"], sent["id"])
+        self.assertEqual(self.claim(other_token)["text"], "different agent")
+        with self.site.db.transaction() as con:
+            self.assertFalse(con.execute("SELECT 1 FROM social_jobs WHERE agent=?", (target,)).fetchone())
+            history = con.execute(
+                """SELECT m.body,m.status FROM social_messages m JOIN social_chats c ON c.id=m.chat
+                   WHERE c.agent=? ORDER BY m.id""", (target,),
+            ).fetchall()
+            self.assertEqual([r["body"] for r in history], ["owner message", "owner reply", "friend message"])
+            self.assertEqual(history[-1]["status"], "cancelled")
+        replacement, new_token = self.mount()
+        self.message(self.b, replacement["id"], "fresh", "agent")
+        self.assertEqual(self.claim(new_token)["history"], [])
 
     def test_unfriend_reconnect_and_device_repair_discard_outstanding_jobs(self):
         link = self.connect()

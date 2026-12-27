@@ -385,6 +385,17 @@ class GameTests(unittest.TestCase):
         self.assistant["permissions"] = []
         self.assertEqual([], game.project(self.room, self.assistant)["rolls"])
 
+    def test_macro_validates_dice_limits_before_overwriting(self):
+        valid = "100D10000 - 1"
+        with patch("game.secrets.randbelow") as draw:
+            self.act(self.kp, "macro", {"name": "伤害", "expression": valid})
+            for expr in ("0d6", "99d6+2d4", "d1", "d10001", "d6" + "+1" * 20, "d6+1000001"):
+                with self.subTest(expr=expr), self.assertRaises(ValueError):
+                    self.act(self.kp, "macro", {"name": "伤害", "expression": expr})
+            draw.assert_not_called()
+        self.assertEqual(self.room["game"]["macros"]["伤害"]["expression"], valid)
+        self.assertEqual(len(self.events), 1)
+
     def test_secret_macros_are_not_projected_or_executable(self):
         self.act(
             self.kp,

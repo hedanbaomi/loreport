@@ -120,6 +120,9 @@ def run(base, browser):
     expect(row.get_by_label("目标房间")).to_have_value(room_id)
     row.get_by_role("button", name="连接 Agent").click()
     dialog = page.get_by_role("dialog", name="连接 Agent · 旅伴")
+    check = dialog.get_by_label("发给 Agent 的接入文字").input_value()
+    assert check.index("cloud-stdio") < check.index("locate --server")
+    assert "leaseVerified" in check and "重新配对" in check and code not in check
     dialog.get_by_role("button", name="生成新配对码").click()
     field = dialog.get_by_label("发给 Agent 的接入文字")
     expect(field).to_be_visible()

@@ -165,6 +165,15 @@ def acceptance(base, browser):
     expect(host.get_by_test_id("jump-unread-badge")).to_contain_text("新消息")
     assert timeline.evaluate("el => el.scrollTop") <= scroll + 2
     expect(composer).to_be_focused()
+    host.get_by_role("button", name="场外", exact=True).click()
+    submit(host_ctx, "chat.send", channel="ic", text="另一页的同席发言")
+    send(player, "切换频道期间到达的新消息")
+    expect(host.locator('.chat-channels button[title^="场内"] .channel-badge')).to_have_text("1")
+    host.locator('.chat-channels button[title^="场内"]').click()
+    expect(composer).to_have_value("阅读历史期间保留草稿")
+    expect(jump).to_be_visible()
+    expect(host.get_by_test_id("jump-unread-badge")).to_have_text("2 条新消息")
+    assert abs(timeline.evaluate("el => el.scrollTop") - scroll) <= 2
     jump.click()
     expect(jump).to_be_hidden()
     expect(host.get_by_test_id("jump-unread-badge")).to_be_hidden()
@@ -180,6 +189,28 @@ def acceptance(base, browser):
     send(host, "场外闲聊测试消息")
     expect(mention).to_have_value("")
     expect(host.locator(".mention-chips")).to_be_empty()
+
+    # Losing combat permission while away removes the roll from the restored unread count.
+    player_id = player_ctx.request.get(room_url).json()["me"]["id"]
+    submit(host_ctx, "seat.update", seat=player_id, role="assistant", permissions=["combat"])
+    reader = player.get_by_test_id("main-timeline")
+    badge = player.get_by_test_id("jump-unread-badge")
+    reader.hover()
+    player.mouse.wheel(0, -1200)
+    expect(player.get_by_test_id("jump-to-bottom")).to_be_visible()
+    submit(host_ctx, "game.roll", expression="1d6", label="撤权暗骰", visibility="self_gm")
+    expect(reader).to_contain_text("增量主持 掷出 1d6")
+    expect(badge).to_have_text("1 条新消息")
+    player.get_by_role("button", name="场外", exact=True).click()
+    submit(host_ctx, "seat.update", seat=player_id, role="pl")
+    submit(host_ctx, "chat.send", channel="ic", text="撤权后的公开消息")
+    ic = player.locator('.chat-channels button[title^="场内"]')
+    expect(ic.locator(".channel-badge")).to_have_text("1")
+    ic.click()
+    expect(reader).to_contain_text("撤权后的公开消息")
+    expect(reader).not_to_contain_text("增量主持 掷出 1d6")
+    expect(badge).to_be_visible()
+    expect(badge).to_have_text("1 条新消息")
 
     # Thinking state should be visible while typing in another channel, without stealing focus.
     ai = submit(host_ctx, "seat.add", name="守夜人AI", role="pl")

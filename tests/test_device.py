@@ -143,7 +143,14 @@ class DeviceTests(unittest.TestCase):
         cli.chmod(0o700)
         self.site.env.update(PATH=str(folder), APPDATA=str(folder), LOCALAPPDATA=str(folder),
                              CODEX_HOME=str(folder), CODEX_THREAD_ID="", CODEX_SESSION_ID="")
-        self.assertEqual(self.cli("detect"), {
+        detected = self.cli("detect")
+        capabilities = detected.pop("capabilities")
+        self.assertTrue(capabilities["stdio"])
+        self.assertTrue(capabilities["cloudStdio"])
+        self.assertFalse(capabilities["coldVerified"])
+        for name in ("externalWake", "httpsOutbound", "persistentProcess"):
+            self.assertEqual(capabilities[name], "unknown")
+        self.assertEqual(detected, {
             "ok": True, "candidates": ["codex"], "coldVerified": False,
         })
         self.assertFalse(self.exchange.exists())

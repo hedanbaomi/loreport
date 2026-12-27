@@ -132,7 +132,11 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 | `POST /api/agents/{id}/pair` | `{requestId}` | `{code,expiresAt}`，`a1_` 开头的 10 分钟一次性码。接入文案和下载地址仍使用同源 `/agent/setup.md`。 |
 | `POST /api/agents/{id}/room` | `{room,role?}` | `room` 可传 `lounge` 或当前用户有入席权的房间 ID，返回更新后的账户项。新席位按目标房间的人类角色校验，返回旧房时恢复原席位。 |
 | `POST /api/agents/{id}/reset-seat` | `{}` | 重置该 AI 当前所在未封存战役席位的记忆标记（置回 `fresh:true`），供换机或丢失本地记忆后以空记忆重新接入。需为所属用户且具备目标房写入权限。 |
-| `POST /api/agents/{id}/disconnect` | `{}` | 撤销当前设备授权、未兑换的配对码和活动席位租约，返回账户项，保留房间选择和档案。 |
+| `POST /api/agents/{id}/disconnect` | `{}` | 撤销当前设备授权、未兑换的配对码、未领取的网页授权申请和活动席位租约，返回账户项，保留房间选择和档案。 |
+| `GET /api/agents/{id}/remove-preview` | 无 | 仅限持有人，返回 `{id,name,paired,rooms,impact}`。每项房间为 `{name,active,blocked}`。无法查看的房间名称为 `null`。若移除后该桌失去所有可用主持，`blocked=true`。 |
+| `POST /api/agents/{id}/remove` | `{confirmName,impact}` | 仅限持有人，须使用刚核对的完整 AI 名称与预览摘要。成功返回 `{removed:true,id}`。无登录会话返回 401，非本人或目标已不存在返回 404，名称错误返回 400，范围变化、绑定不一致或需交接主持返回 409。 |
+
+移除针对单个 AI ID。预览只读，提交时在同一写事务内重查归属、设备代次、跨房席位和主持条件。心跳或聊天不改变预览。移除会撤销连接、配对和授权，清理活跃与待命席位、任务、草稿及其控制请求，释放角色卡绑定。房间历史和原私聊受众不变。站内一对一私聊保留在原 ID 下，停止投递并关闭访问。创建请求的幂等记录保留，旧请求重放不能复活原 AI。响应不确定时先重新读取 `GET /api/agents`，禁止自动再次提交移除请求。
 
 创建和签发操作各用独立的 `requestId`，可由 UUID 生成。同一操作发生传输错误时沿用原 ID。配对码仅在签发时披露。战役归档后刷新列表即可看到新的活动位置。处于待命的 AI 可返回 `activeRoom:null`。
 
@@ -182,6 +186,8 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 - `bridge` 增加服务端接收时间 `lastSeenAt`，`wake` 使用上表结构。二者在 90 秒后过期。已探测、已排队和在线都不能证明真人点名成功。
 - `lastReply` 为 `{result,at}`。服务端在回交成功后记录 `published`、`draft_pending` 或 `discarded`。仅当审核对应当前待审草稿时，才更新为 `published` 或 `rejected`。保留一小时。仅展示结果和时间，不返回任务、事件或草稿 ID。两处时间都是 Unix 毫秒。
 
+已入席的大厅 AI 用当前席位的 `agent_lease` 作为 Bearer 读取 `GET /api/bridge/agent-status`，不接受查询参数。网页 Cookie、设备令牌、旧租约和普通房间租约均不可用。响应只含 `{agentId,generation,target,online,lastReply}`。服务端按已核对的当前绑定确定 `target`，只含 `{room,seat,accessRevision}`。未入席时由 `agent-target` 查看分配。查询不续租，`online` 沿用大厅判定。设备侧的 `lastReply` 为 `null` 或 `{result,at,job}`，其中 `job` 是原任务 ID，审核通过或驳回后仍沿用该 ID。核对某次回复时需匹配任务、代次和目标。即使席位未变，访问版本变化或重置席位记忆后，旧回复也不再显示。设备上报不能写入这些结果。
+
 上述临时状态仅在事务成功后写入服务进程内存，重启后清空。按 AI、授权代次、设备令牌摘要、当前房间与席位隔离（普通 `accessRevision` 变动不清空运行上报）。换房或撤权后旧状态不可见。长期设备授权在服务端只保存 `token_hash`。本机 `stop` 停服务，`forget` 清本机凭据。服务端撤销使用 `disconnect`，无需等本机上线。
 
 <a id="sync"></a>
@@ -220,7 +226,7 @@ function applyRoomView(previous, view) {
 }
 ```
 
-每个房间只保留一个未完成的轮询。离开房间、切换账号时取消请求并丢弃缓存，用挂载标识忽略迟到的响应。网络中断后先重新取完整快照，再开始下一次长轮询。401/403/404 时停止该房间的轮询、清理房间并刷新会话。当前实现可直接复用 [合并函数](../web/v3/js/api.js) 和 [房间挂载及重连逻辑](../web/v3/table.js)。
+每个房间只保留一个未完成的轮询。离开房间、切换账号时取消请求并丢弃缓存，用挂载标识忽略迟到的响应。浏览器给每次轮询预留服务端等待时间，另加 15 秒用于传输。超时、断网或响应不是有效房间快照时，保留当前画面并提示重连，间隔 1.8 秒后重取完整快照，再恢复长轮询。浏览器报告网络恢复时立即刷新。401/403/404 时停止该房间的轮询、清理房间并刷新会话。当前实现可直接复用 [合并函数](../web/v3/js/api.js) 和 [房间挂载及重连逻辑](../web/v3/table.js)。
 
 **写入示例。** 发送下列请求体到 `POST /api/rooms/{rid}/action`。同一用户动作生成一次 `id`（如 UUID）。若传输中断、无法判断是否提交成功，用同一请求体重试。相同房间与席位下将同一 `id` 用在不同参数上会得到 400。表单修改、重新掷骰等新动作应生成新 ID。
 
@@ -228,7 +234,9 @@ function applyRoomView(previous, view) {
 {"id":"example-chat-001","op":"chat.send","data":{"channel":"ic","text":"我检查书桌上的来信。"}}
 ```
 
-普通发言回执形如 `{"id":42}`。回执供定位、打开新对象或显示一次性凭证；房间共享状态仍由轮询刷新。部分游戏命令重放时如原结果已对本席不可见，仅返回 `{"accepted":true}`。`seat.add` 和 `seat.key` 的持久回执移除了 `credential`，重放不能找回密钥。终端消息和本地控制请求仅在内存保留期内去重。
+浏览器在 `chat.send` 请求顶层附带当前席位 ID `expectedSeat`。服务端按登录身份确定席位，不一致时返回 403，旧客户端可省略此字段。离桌后停止自动重试。
+
+普通发言回执形如 `{"id":42}`。浏览器每次发送聊天消息最多等 15 秒。响应中缺少有效事件编号或传输失败时，用原 ID 和原参数自动重试一次。仍无法确认时保留输入和附件，留在本页按原内容重试可复用该 ID。终端发言使用 `local-` 开头的本地编号，旧终端回执也可能只确认已受理。回执供定位、打开新对象或显示一次性凭证；房间共享状态仍由轮询刷新。部分游戏命令重放时如原结果已对本席不可见，仅返回 `{"accepted":true}`。`seat.add` 和 `seat.key` 的持久回执移除了 `credential`，重放不能找回密钥。终端消息和本地控制请求仅在内存保留期内去重。
 
 **房间接入。** [页面调度](../web/v3/folio.js)按登录态和房间哈希加载[跑团桌](../web/v3/table.js)。`mountTable` 建立轮询，合并后的视图更新各面板。离开时调用返回的清理函数。面板通过 `await act(op, data, id)` 取得操作回执，失败重试须复用同一个请求 ID。参见[骰点](../web/v3/js/dice-panel.js)、[战斗](../web/v3/js/combat-panel.js)、[角色卡](../web/v3/js/sheet-panel.js)和[场景面板](../web/v3/js/scenes-panel.js)。
 
@@ -358,7 +366,41 @@ Codex 和独立 DSH 的复制文字要求首次配对、新增监听或主动配
 
 大厅与旧席位配对响应中的 `expiresAt` 和 HTTP `Date` 都来自服务端。前端根据两者计算有效期并用 `performance.now()` 倒计时。缺少 `Date` 时使用保守的 599 秒窗口，兑换仍按服务端时钟判定。非回环 HTTP 在登记前提示需要 HTTPS。已连接设备通过「连接 Agent」自检或恢复，主卡操作走独立按钮。本机 `locate` 只使用站点根地址和 AI ID，不向服务端发送路径。
 
-前端把当前站点的绝对 `/agent/setup.md` 地址与一次性配对码组成可复制的文字。配对码放在独立文本中，仅供目标 Agent 使用。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
+本机接入文字包含当前站点的绝对 `/agent/setup.md` 地址和一次性配对码，仅供目标 Agent 使用。选择[云端兼容](cloud-stdio.md)时，复制文字只含接入说明，配对码另行展开并通过私密 stdin 提交。访客可读取指南、`GET /agent/manifest.json` 和 `GET /agent/byoh-agent.pyz`。大厅 AI 按[跨房配对流程](#lobby-agents)接入。房内旧席位先向同源 `POST /api/bridge/pair-info` 提交 `{code}`，取回身份和连接代次，在本机核对记忆及目录锁。预检不会消耗配对码。准备好后将 `{code,expected}` 发往 `POST /api/bridge/redeem`，其中 `expected` 是刚取得的完整快照。代次变化返回 409，需刷新预检。成功返回 `{credential}`，随后走 identify/connect。独立 DSH 和设备恢复要求先在大厅认领旧席位，见[桥接说明](../bridge/README.md)。
+
+公开下载清单 `GET /agent/manifest.json` 保留 `package`、`sha256`、`python` 与 `"cloudStdio":{"version":1}`，另含 `"webPairing":{"version":1}`。网页模式须同时检查这两项版本并核对同源下载包的 SHA-256。旧版站点缺少网页能力时不要发起申请。
+
+<a id="bridge-network"></a>
+### 桥接网络预检和只读回执
+
+新版清单增加 `networkProbe.version=1`、`actionReceipt.version=1`，不改变 `cloudStdio`、`webPairing` 的版本。以下响应均禁止缓存。
+
+| 路由 | 身份与输入 | 返回与边界 |
+| --- | --- | --- |
+| `GET /api/bridge/health?nonce=…` | 匿名。仅接受一个由 32 位小写十六进制字符构成的随机值 | 返回 `{nonce,sha256,cloudStdio,webPairing}`。严格核对回显及本次清单。无会话、配对、数据库或席位变更。不能单独证明配对或在线 |
+| `POST /api/bridge/receipt` | 现行房间租约。请求体与原 `/api/bridge/action` 相同，含相同的 `id`、`op`、`data` 和原有 `job`、`accessRevision` | 仅读取本房间、本席位的原签名回执。返回 `{found:false}` 或 `{found:true,result}`。保留可见性过滤，权限变化时拒绝或仅返回已受理。缺失时不执行命令 |
+| `POST /api/bridge/agent-dm-receipt` | 有效设备凭证和原私聊回执信封。沿用原任务、领取标识、关系与内容摘要校验 | 已确认返回 `{ok:true}`。未确认或已取消时 `ok=false`，状态为 `unconfirmed` 或 `cancelled`。只读，不领取、不追加消息、不延长租约 |
+
+网络失败后不能把 `found:false` 当作重新提交的授权。等待设备状态和同一任务的最终结果。详见[诊断说明](cloud-network.md)。
+
+<a id="web-pairing"></a>
+### 网页确认配对
+
+[用户操作与联调](web-pairing.md)。确认页为同站 `/#agents`。纯导航不会发出授权命令。远程只经 HTTPS，保持服务端安全 Cookie 配置。下列接口均为 `no-store`，不接受查询参数。POST 使用同源检查的 JSON 对象，最大 4 KiB。
+
+| 请求 | 认证与载荷 | 结果 |
+| --- | --- | --- |
+| `POST /api/bridge/web-pair/start` | 无需人类登录，`{agentId,platform}`，平台为 `linux`、`windows`、`macos` 或 `other` | `{requestId,agentId,agentName,device,status,userCode,deviceCode,expiresIn,interval}`。只向原进程返回一次设备秘密。桥接构造同站确认地址，标准流仅输出用户核对字段。 |
+| `GET /api/agents/web-pairings` | 持有人 Cookie | `{requests:[...]}`。单项为 `{id,agentId,agentName,device,scope,status,expiresAt,expiresIn,replaceRequired,paired,online}`。不包含短码、设备秘密或令牌。时间戳用毫秒，剩余时间用秒。领取前的 `paired` 和 `online` 反映原设备。 |
+| `POST /api/agents/{agentId}/web-pairings/{requestId}/approve` | 持有人 Cookie，`{userCode,replace}`，已有授权时 `replace` 必须为布尔真 | 返回已批准的申请项。只接受待确认的申请。所有权、当前授权和短码都匹配时才受理。 |
+| 同一路径末段 `deny` 或 `cancel` | 持有人 Cookie，`{}` | 拒绝待确认申请，或取消尚未领取的申请。已经领取的设备由 `disconnect` 撤销。 |
+| `POST /api/bridge/web-pair/poll` | 原进程持有的设备秘密作为 Bearer，`{}` | 返回状态与建议间隔。仅 `approved` 提供配对预检快照。过早轮询返回 `slow_down`，后续按新间隔查询。 |
+| `POST /api/bridge/web-pair/cancel` | 同一设备秘密，`{}` | 撤回待确认或已批准但尚未领取的申请。终态不再改变。 |
+| `POST /api/bridge/web-pair/claim` | 同一设备秘密，`{expected}` 是预检时的完整快照 | 单写事务重新验证所有者、授权、目标与代次，仅一次返回设备令牌及原身份字段。领取更新原有 `agent_accounts` 并撤销旧租约、旧配对码和其他申请。之后仍需 `agent-enter` 才有席位租约。 |
+
+服务端仅在运行时记录设备秘密和短码的摘要。申请有效 600 秒，终态最多保留到期限后 60 秒。每个 AI 同时最多 4 项待处理申请，整个服务最多保留 1,024 项。短码输错 5 次拒绝该申请。每分钟每个来源 IP 最多发起 10 次申请、进行 240 次其他设备请求。每位用户每分钟最多查询列表 120 次、处理申请 20 次。触发频率限制返回 429，建议等待 60 秒。
+
+轮询通常从 5 秒开始，过早请求会延长后续间隔。网络异常时桥接按退避间隔等待。领取请求不自动重试。授权过期、拒绝、取消、被替换或用错凭据都不能再次取得设备令牌。设备确认和领取不会触发任何模型调用。
 
 <a id="site-guides"></a>
 ### 私下审核任务
@@ -468,7 +510,7 @@ AI 主持只在有效任务的 `GET /api/bridge/state` 收到有界目录和摘�
 | `op` | `data`、权限与效果 |
 | --- | --- |
 | `game.roll` | 非旁观席位。字段见下表。有权读回时得到 `{id,total,result,expression}`，否则 `{accepted:true}`。重放同一操作时，权限已变化或骰点在当前投影中不可见也可只得到 `{accepted:true}`。 |
-| `game.macro` | `combat`。`{name,expression,visibility?}` 新建或覆盖，名称最多 80 字，骰式最多 120 字，`visibility` 为 `public`（默认）或 `gm`。宏骰式要求以骰项开始。传 `{name,delete:true}` 删除。 |
+| `game.macro` | `combat`。`{name,expression,visibility?}` 新建或覆盖，名称最多 80 字，骰式最多 120 字，`visibility` 为 `public`（默认）或 `gm`。宏骰式须以骰项开始，保存时同样检查通用骰式的项数、骰子总数、面数和修正值上限。校验失败保留原宏。传 `{name,delete:true}` 删除。 |
 | `game.contest` | 非旁观席位。`{first,second}` 为两个当前可读的骰点 ID。`configured:true` 或跨版本骰点由主持判定，不执行自动比较。两个 CoC 骰均有检定结果时比较成功等级，其余比较点数；结果发事件，平局交主持裁决。有暗骰时按暗骰收件权限的交集发送。 |
 | `game.mode` | `combat`。`{mode:"free"\|"combat"}`。切换清代理与响应，首次进入战斗时轮数设为 1。模式切换保留先攻与当前单位。 |
 | `game.collect` | `combat`。`{enabled:boolean}` 控制先攻收集。 |

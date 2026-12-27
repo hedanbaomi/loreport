@@ -36,6 +36,7 @@ import scheduler
 import site_guides
 import social
 import tactical_assets
+import web_pairing
 from async_http import MAX_REQUEST_BODY, WORKERS, AsyncHTTPServer, Response
 from runtime_bus import AppRuntime, PollTarget
 from storage import (
@@ -237,8 +238,9 @@ def helper_download():
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
         # The opt-in local drafting command reuses the same isolated model
         # transport as a seat. The helper still has only its scoped credential.
-        for module in ("__init__", "client", "diagnostics", "site_guide", "rule_guide", "media", "wake_transports", "player_cards",
-                       "encounter_guide", "story", "story_digest", "turn_context", "persona", "persona_files"):
+        for module in ("__init__", "client", "network", "diagnostics", "site_guide", "rule_guide", "media",
+                       "wake_transports", "player_cards", "encounter_guide", "story", "story_digest", "turn_context",
+                       "persona", "persona_files"):
             path = f"bridge/{module}.py"
             archive.writestr(ZipInfo(path), (root / path).read_bytes(), compress_type=ZIP_DEFLATED)
     return stream.getvalue()
@@ -255,6 +257,10 @@ def agent_download():
     for name in (
         "bridge/__init__.py",
         "bridge/agent_setup.py",
+        "bridge/cloud_stdio.py",
+        "bridge/cloud_probe.py",
+        "bridge/network.py",
+        "bridge/web_approval.py",
         "bridge/portable.py",
         "bridge/social.py",
         "bridge/rule_guide.py",
@@ -291,6 +297,10 @@ def agent_download():
         "package": "/agent/byoh-agent.pyz",
         "sha256": hashlib.sha256(package).hexdigest(),
         "python": ">=3.11",
+        "cloudStdio": {"version": 1},
+        "webPairing": {"version": 1},
+        "networkProbe": {"version": 1},
+        "actionReceipt": {"version": 1},
     }
 
 
@@ -423,6 +433,36 @@ class App:
         ).fetchone()
         rooms.allow(row, "该账号尚未加入房间")
         return room["seats"][row["seat"]]
+
+    def room_snapshot(self, rid, session, params):
+        def authorized_room(con):
+            user = self.user(con, session)
+            state = load_room(con, rid)
+            return state, self.seat(con, state, user), admin.room_is_archived(con, rid)
+
+        def project(con, state, seat, site_archived):
+            rooms.seen(con, state, seat)
+            after = int(params.get("after", ["-1"])[0])
+            delta = state.get("accessRevision", 0) <= after <= state["revision"]
+            result = rooms.project(con, state, seat, after if delta else None)
+            result["eventsDelta"] = delta
+            result["siteArchived"] = site_archived
+            if site_archived:
+                result["archived"] = True
+            return result
+
+        with self.db.transaction() as con:
+            state, seat, site_archived = authorized_room(con)
+            if site_archived or not scheduler.needs_clean(state):
+                return project(con, state, seat, site_archived)
+
+        # Recheck under the write lock, then project the committed state outside it.
+        with self.db.transaction(True) as con:
+            state, _, site_archived = authorized_room(con)
+            if not site_archived and scheduler.maintain(state):
+                save(con, state)
+        with self.db.transaction() as con:
+            return project(con, *authorized_room(con))
 
     def key(self, con, token, kind):
         row = con.execute(
@@ -631,12 +671,15 @@ class App:
             identity, lease=rooms.issue_key(con, state, seat, "lease"), state="ready"
         )
 
-    def action(self, con, state, seat, body, bridge=False, *, changed=None):
+    def action(self, con, state, seat, body, bridge=False, *, changed=None, receipt_only=False):
         admin.require_room_open(con, state["id"])
         was_archived = state.get("archived", False)
         if not isinstance(body.get("data", {}), dict):
             raise ValueError("操作参数必须是对象")
         op = rooms.string(body.get("op"), "操作", 80)
+        # A delayed retry may arrive after the browser switched accounts.
+        if op == "chat.send" and body.get("expectedSeat", seat["id"]) != seat["id"]:
+            raise PermissionError("当前席位已变化，请重新入桌后发言。")
         cid = rooms.string(body.get("id"), "操作 ID", 200)
         data = body.get("data", {})
         # Sensitive relay payloads and returned values never enter SQLite or request logs.
@@ -717,6 +760,8 @@ class App:
                 ):
                     return {"accepted": True}
                 return result
+        if receipt_only:
+            return None
         cmd = rooms.Commands(con, state, seat)
         access_before = None
         if not bridge:
@@ -949,11 +994,11 @@ class App:
                     # The lobby lastReply describes chat, never private decisions.
                     if not active.get("approval"):
                         if "draftPending" in result:
-                            agent_accounts.record_reply(con, state, seat, "draft_pending", draft=job_id)
+                            agent_accounts.record_reply(con, state, seat, "draft_pending", job=job_id)
                         elif "discarded" in result:
-                            agent_accounts.record_reply(con, state, seat, "discarded")
+                            agent_accounts.record_reply(con, state, seat, "discarded", job=job_id)
                         elif "eventId" in result:
-                            agent_accounts.record_reply(con, state, seat, "published")
+                            agent_accounts.record_reply(con, state, seat, "published", job=job_id)
                 elif op == "room.archive":
                     result = scheduler.defer_archive(state, seat, job_id, data)
                 else:
@@ -1003,7 +1048,7 @@ class App:
                     agent_accounts.record_reply(
                         con, state, draft_seat,
                         "published" if data["approve"] else "rejected",
-                        draft=data["id"], review=True,
+                        job=data["id"], review=True,
                     )
         access_changed = False
         if not bridge:
@@ -1248,6 +1293,35 @@ class Handler:
         ):
             raise PermissionError("来源不匹配")
 
+    def web_authorization(self, path, post, session, bearer):
+        device = web_pairing.BRIDGE.fullmatch(path)
+        decision = web_pairing.DECISION.fullmatch(path)
+        if not (device or decision or path == web_pairing.LIST) or post != bool(device or decision):
+            raise LookupError()
+        if "?" in self.path or len(self.request.body) > 4096:
+            raise ValueError("网页授权不接受查询参数或过大的请求")
+        ip = self.client_ip()
+        if not self.server.secure_cookie and not ipaddress.ip_address(ip).is_loopback:
+            raise PermissionError("远程网页授权须通过 HTTPS 站点")
+        data = self.body() if post else {}
+        app = self.server.app
+        if device:
+            starting = device[1] == "start"
+            web_pairing.throttle(app.runtime, "start" if starting else "device", ip,
+                                 10 if starting else 240)
+            with app.db.transaction(True) as con:
+                result = web_pairing.device(con, device[1], bearer, data)
+            return self.send(200, result)
+        with app.db.transaction(post) as con:
+            user = app.user(con, session)
+            if decision:
+                web_pairing.throttle(app.runtime, "decision", user["id"], 20)
+                status, result = web_pairing.decide(con, user["id"], *decision.groups(), data)
+            else:
+                web_pairing.throttle(app.runtime, "list", user["id"], 120)
+                status, result = 200, web_pairing.listing(con, user["id"])
+        return self.send(status, result)
+
     def body(self):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("请求须使用 JSON")
@@ -1338,6 +1412,15 @@ class Handler:
 
     def route(self, post, path, params, session, bearer):
         app = self.server.app
+        if path == "/api/bridge/health":
+            if self.request.method != "GET":
+                raise LookupError()
+            match = re.fullmatch(r"/api/bridge/health\?nonce=([0-9a-f]{32})", self.path)
+            if not match:
+                raise ValueError("无效的网络探测参数")
+            manifest = agent_download()[1]
+            result = {key: manifest[key] for key in ("sha256", "cloudStdio", "webPairing") if key in manifest}
+            return self.send(200, dict(result, nonce=match[1]))
         if not post and path == "/agent/setup.md":
             return self.send(
                 200,
@@ -1346,6 +1429,8 @@ class Handler:
             )
         if not post and path == "/agent/manifest.json":
             return self.send(200, agent_download()[1])
+        if path.startswith("/api/bridge/web-pair/") or path == web_pairing.LIST or web_pairing.DECISION.fullmatch(path):
+            return self.web_authorization(path, post, session, bearer)
         if not post and path == "/agent/loreport-helper.pyz":
             return self.send(200, helper_download(), "application/octet-stream",
                              {"Content-Disposition": 'attachment; filename="loreport-helper.pyz"'})
@@ -1456,13 +1541,14 @@ class Handler:
                     raise LoginNeeded()
                 result = social.request(con, user["id"], post, path, payload)
             return self.send(200, result)
-        if path in ("/api/bridge/agent-dm", "/api/bridge/agent-dm-reply"):
+        if path in ("/api/bridge/agent-dm", "/api/bridge/agent-dm-reply", "/api/bridge/agent-dm-receipt"):
             if not post:
                 raise LookupError()
-            with app.db.transaction(True) as con:
+            lookup = path.endswith("-receipt")
+            with app.db.transaction(not lookup) as con:
                 account = agent_accounts.authenticate(con, bearer)
-                if path.endswith("-reply"):
-                    result = social.reply(con, account, data)
+                if lookup or path.endswith("-reply"):
+                    result = social.reply(con, account, data, receipt_only=lookup)
                 else:
                     result = social.claim(con, account, data)
             return self.send(200, result)
@@ -1620,7 +1706,7 @@ class Handler:
                             site_guides.attach(result, state, actor, helper=True)
             return self.send(200, result)
         agent = re.fullmatch(
-            r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat|privacy)", path
+            r"/api/agents/([0-9a-f]{24})/(pair|room|disconnect|reset-seat|privacy|remove-preview|remove)", path
         )
         if path == "/api/agents" or agent:
             with app.db.transaction(post) as con:
@@ -1629,6 +1715,9 @@ class Handler:
                     result = agent_accounts.list_owned(con, user["id"])
                 elif post and not agent:
                     result, _ = agent_accounts.create(con, user, data)
+                elif not post and agent[2] == "remove-preview":
+                    account = agent_accounts.owned(con, agent[1], user["id"])
+                    result, _ = agent_accounts.removal_plan(con, account)
                 elif post:
                     account = agent_accounts.owned(con, agent[1], user["id"])
                     if agent[2] == "pair":
@@ -1639,8 +1728,12 @@ class Handler:
                         result, _ = agent_accounts.disconnect(con, account, data)
                     elif agent[2] == "reset-seat":
                         result, _ = agent_accounts.reset_seat(con, account, data)
-                    else:
+                    elif agent[2] == "room":
                         result, _ = agent_accounts.move(con, account, user, data)
+                    elif agent[2] == "remove":
+                        result = agent_accounts.remove(con, account, user, data)
+                    else:
+                        raise LookupError()
                 else:
                     raise LookupError()
             return self.send(200, result)
@@ -1680,6 +1773,7 @@ class Handler:
             "/api/bridge/agent-pair",
             "/api/bridge/agent-pair-info",
             "/api/bridge/agent-target",
+            "/api/bridge/agent-status",
             "/api/bridge/agent-enter",
             "/api/bridge/agent-report",
         ):
@@ -1693,6 +1787,11 @@ class Handler:
                 elif not post and path.endswith("agent-target"):
                     account = agent_accounts.authenticate(con, bearer)
                     result = agent_accounts.bridge_target(con, account)
+                elif not post and path.endswith("agent-status"):
+                    state, seat = app.key(con, bearer, "agent_lease")
+                    if params:
+                        raise ValueError("状态查询不接受参数")
+                    result = agent_accounts.bridge_status(con, state, seat)
                 elif post and path.endswith("agent-enter"):
                     account = agent_accounts.authenticate(con, bearer)
                     result, _ = agent_accounts.enter(con, account, data)
@@ -1733,6 +1832,17 @@ class Handler:
             return self.send(200, result)
         if path.startswith("/api/bridge/"):
             command = path.removeprefix("/api/bridge/")
+            if command == "receipt":
+                if not post:
+                    raise LookupError()
+                with app.db.transaction(False) as con:
+                    state, seat = app.key(con, bearer, "lease")
+                    if "accessRevision" in data:
+                        rooms.allow(type(data["accessRevision"]) is int
+                                    and data["accessRevision"] == state.get("accessRevision", 0),
+                                    "席位可见范围已变化")
+                    prior = app.action(con, state, seat, data, True, receipt_only=True)
+                return self.send(200, {"found": False} if prior is None else {"found": True, "result": prior})
             if post and command == "library-current":
                 with app.db.transaction() as con:
                     try:
@@ -1886,20 +1996,7 @@ class Handler:
         headers = {}
         status_code = 200
         if match and match[2] is None and not post:
-            need_room_maintain = False
-            with app.db.transaction(False) as con:
-                user = app.user(con, session, True)
-                state = load_room(con, match[1])
-                app.seat(con, state, user)
-                if not admin.room_is_archived(con, state["id"]):
-                    need_room_maintain = scheduler.needs_clean(state)
-            if need_room_maintain:
-                with app.db.transaction(True) as con:
-                    user = app.user(con, session, True)
-                    state = load_room(con, match[1])
-                    app.seat(con, state, user)
-                    if not admin.room_is_archived(con, state["id"]) and scheduler.maintain(state):
-                        save(con, state)
+            return self.send(200, app.room_snapshot(match[1], session, params))
         with app.db.transaction(
             post and not (match and match[2] == "card-import/preview")
         ) as con:
@@ -2022,20 +2119,7 @@ class Handler:
                     state = load_room(con, match[1])
                     seat = app.seat(con, state, user)
                     rooms.seen(con, state, seat)
-                    if not post and match[2] is None:
-                        site_archived = admin.room_is_archived(con, state["id"])
-                        after = int(params.get("after", ["-1"])[0])
-                        delta = (
-                            state.get("accessRevision", 0) <= after <= state["revision"]
-                        )
-                        result = rooms.project(
-                            con, state, seat, after if delta else None
-                        )
-                        result["eventsDelta"] = delta
-                        result["siteArchived"] = site_archived
-                        if result["siteArchived"]:
-                            result["archived"] = True
-                    elif post and match[2] == "action":
+                    if post and match[2] == "action":
                         result = app.action(con, state, seat, data)
                     elif post and match[2] == "card-import/preview":
                         admin.require_room_open(con, state["id"])
@@ -2203,6 +2287,8 @@ class Handler:
             )
         except (LoginNeeded, agent_accounts.InvalidCredential):
             return self.send(401, {"error": "登录或席位租约已失效"})
+        except web_pairing.Limited:
+            return self.send(429, {"error": "授权请求过于频繁，请稍后再试"}, headers={"Retry-After": "60"})
         except PairingChanged:
             return self.send(409, {"error": "席位状态已变化，请重新检查配对信息"})
         except (agent_accounts.TargetChanged, admin.ImpactChanged, campaign_library.Changed, social.Conflict) as exc:

@@ -1011,7 +1011,7 @@ def lifecycle(command, argv):
 
 def local_info(command, argv):
     """Local discovery only. No site requests, model calls or pairing code."""
-    from . import dsh, wake_transports
+    from . import cloud_probe, dsh, wake_transports
 
     parser = argparse.ArgumentParser(prog=f"byoh-agent {command}")
     if command == "locate":
@@ -1024,7 +1024,8 @@ def local_info(command, argv):
         finally:
             server.close()
     else:
-        parser.parse_args(argv)
+        parser.add_argument("--transport", choices=("local", "cloud-stdio"), default="local")
+        options = parser.parse_args(argv)
         candidates = []
         for path in wake_transports._executables(None):
             try:
@@ -1048,7 +1049,8 @@ def local_info(command, argv):
             candidates.append("dsh")
             if current := dsh.session_model(config["home"], wait=True):
                 models["dsh"] = dict(current, source="session_cache")
-        report = {"ok": True, "candidates": candidates, "coldVerified": False}
+        report = {"ok": True, "candidates": candidates, "coldVerified": False,
+                  "capabilities": cloud_probe.capabilities(probe_local=options.transport == "local")}
         if models:
             report["sessionModels"] = models
         emit(report)
@@ -1096,10 +1098,36 @@ def main(argv=None):
             prog="byoh-agent",
             description="Pair a local BYOH Agent or room seat",
             epilog="Local commands: detect, locate --server ORIGIN --agent-id ID. "
+                   "Cloud: doctor --transport cloud-stdio --self-test --server ORIGIN. "
+                   "For web approval, run --server ORIGIN --transport cloud-stdio --foreground "
+                   "--token-store memory --pair-mode web --agent-id ID. Show the user the "
+                   "awaiting_approval code and URL, then keep the process open. No model or wake needed. "
+                   "For code pairing only, use private stdin after awaiting_pair. "
                    "Single-room HTTP or file adapter: room --help. "
                    "Use COMMAND --help for options.",
         )
         parser.add_argument("--server", required=True, metavar="ORIGIN")
+        parser.add_argument("--transport", choices=("local", "cloud-stdio"), default="local",
+                            help="cloud-stdio runs in the foreground using UTF-8 JSON Lines without a local listener")
+        net = parser.add_argument_group("Cloud networking (cloud-stdio only)")
+        net.add_argument("--network-profile", choices=("cloud", "standard"),
+                         help="cloud (default) or standard; never changes the host, model or credential store")
+        net.add_argument("--connect-timeout", type=float, metavar="SECONDS",
+                         help="DNS + TCP, proxy CONNECT and TLS phase limits (cloud: 30 each)")
+        net.add_argument("--request-timeout", type=float, metavar="SECONDS",
+                         help="wall time per ordinary request or probe attempt (cloud: 60)")
+        net.add_argument("--download-timeout", type=float, metavar="SECONDS",
+                         help="per attachment or map attempt (cloud: 120)")
+        net.add_argument("--network-retries", type=int, choices=(0, 1, 2),
+                         help="extra attempts for safe reads only (cloud: 2)")
+        net.add_argument("--network-deadline", type=float, metavar="SECONDS",
+                         help="overall limit for preflight or one operation including retries (cloud: 210)")
+        if doctor:
+            net.add_argument("--network-diagnostics", action="store_true",
+                             help="include redacted per-attempt HTTPS timings and effective limits in doctor JSON")
+        parser.add_argument("--pair-mode", choices=("code", "web"), default="code",
+                            help="web requests owner approval in the lobby, without sending a secret through stdin")
+        parser.add_argument("--agent-id", metavar="AGENT_ID", help="public lobby AI ID for --pair-mode web")
         parser.add_argument("--token-store", choices=("memory", "secure"), default="memory")
         parser.add_argument("--host", choices=device.MANUAL_HOSTS, default="other")
         parser.add_argument(
@@ -1123,7 +1151,31 @@ def main(argv=None):
         add_wake_args(parser)
         if doctor:
             parser.add_argument("--list-models", action="store_true")
-        args = parser.parse_args(argv)
+            parser.add_argument("--self-test", action="store_true", help="exercise cloud-stdio framing, wait and cancel")
+        if "cloud-stdio" in argv or "--transport=cloud-stdio" in argv:
+            from . import cloud_stdio
+            def invalid_cloud_args(_message):
+                raise ValueError("invalid arguments")
+            parser.error = invalid_cloud_args
+            try:
+                args = parser.parse_args(argv)
+            except ValueError:
+                return cloud_stdio.fail("invalid_options", "See --help. Never supply a pairing code in arguments.")
+        else:
+            args = parser.parse_args(argv)
+        if args.transport == "cloud-stdio":
+            from . import cloud_stdio
+            signal.signal(signal.SIGTERM, stop_bridge)
+            return cloud_stdio.run(args, doctor, get_wake_config)
+        if any(getattr(args, name, None) is not None for name in (
+            "network_profile", "connect_timeout", "request_timeout", "download_timeout", "network_retries",
+            "network_deadline",
+        )) or getattr(args, "network_diagnostics", False):
+            raise client.BridgeError("Cloud networking options require --transport cloud-stdio.")
+        if args.pair_mode == "web" or args.agent_id is not None:
+            raise client.BridgeError("Web pairing requires --transport cloud-stdio.")
+        if doctor and args.self_test:
+            raise client.BridgeError("--self-test requires --transport cloud-stdio.")
         worker = args.worker
         if args.reset_memory and args.memory:
             raise client.BridgeError("--reset-memory cannot be combined with --memory.")
@@ -1131,6 +1183,13 @@ def main(argv=None):
         if server.origin[3]:
             raise client.BridgeError("Supply the server origin without a path.")
         info = {}
+        if doctor:
+            from . import cloud_probe
+            info["capabilities"] = cloud_probe.capabilities(probe_local=True)
+            if info["capabilities"]["unixSocket"] is False:
+                emit(dict(info, ok=False, coldVerified=False, error="Local IPC unavailable. "
+                          "Choose --transport cloud-stdio explicitly for a foreground lobby Agent."))
+                return 1
         if args.master_card is not None:
             args.master_card = persona.pasted_card_path(args.master_card)
             card_report = persona.preflight(args.master_card, blocked_roots=(args.memory, args.persona_dir))

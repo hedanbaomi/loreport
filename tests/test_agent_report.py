@@ -47,6 +47,12 @@ class AgentReportTests(unittest.TestCase):
     def send_report(self, token, payload):
         return self.bridge.api("/api/bridge/agent-report", payload, token=token)
 
+    def status(self, token):
+        return self.bridge.api("/api/bridge/agent-status", token=token)
+
+    def assert_device_reply(self, token, job):
+        self.assertEqual(self.status(token)["lastReply"], {**self.item()["lastReply"], "job": job["id"]})
+
     def item(self):
         return self.owner.api("/api/agents")["agents"][0]
 
@@ -123,6 +129,50 @@ class AgentReportTests(unittest.TestCase):
         self.expect_http(401, self.send_report, token, self.payload(first))
         self.assertIsNone(self.item()["lastReply"])
 
+    def test_live_lease_status_is_authoritative_and_bound_to_current_access(self):
+        agent, token, target = self.setup_agent()
+        self.send_report(token, self.payload(target))
+        self.expect_http(401, self.status, token)
+        self.expect_http(401, self.owner.api, "/api/bridge/agent-status")
+        old = self.enter(token, target)
+        self.expect_http(400, self.bridge.api, "/api/bridge/agent-status?room=other", token=old)
+        self.assertEqual(self.status(old), {
+            "agentId": agent["id"], "generation": target["generation"],
+            "target": self.payload(target)["target"], "online": True, "lastReply": None,
+        })
+        campaign = self.make_room()
+        self.action(agent, "room", room=campaign)
+        self.expect_http(401, self.status, old)
+        target = self.target(token)
+        lease = self.enter(token, target)
+        replaced, lease = lease, self.enter(token, self.target(token))
+        self.expect_http(401, self.status, replaced)
+        self.assertTrue(self.status(lease)["online"])
+        self.owner.action(campaign, "ai.wake", {"seat": target["seat"]})
+        job, = self.state(lease)["jobs"]
+        self.reply(lease, job["id"])
+        self.assert_device_reply(lease, job)
+        other = self.make_agent(name="Second")
+        other_token = self.redeem(self.pair(other)["code"])["token"]
+        other_lease = self.enter(other_token, self.target(other_token))
+        self.assertIsNone(self.status(other_lease)["lastReply"])
+        self.owner.action(campaign, "room.settings", {"listen": "off"})
+        changed = self.status(lease)
+        self.assertEqual(changed["target"]["seat"], target["seat"])
+        self.assertNotEqual(changed["target"]["accessRevision"], target["accessRevision"])
+        self.assertIsNone(changed["lastReply"])
+        self.owner.action(campaign, "ai.wake", {"seat": target["seat"]})
+        job, = self.state(lease)["jobs"]
+        self.reply(lease, job["id"])
+        self.assertEqual(self.status(lease)["lastReply"]["job"], job["id"])
+        with self.db.transaction(True) as con:
+            con.execute("UPDATE keys SET expires=0 WHERE room=? AND seat=?", (campaign, target["seat"]))
+        self.expect_http(401, self.status, lease)
+        self.action(agent, "disconnect")
+        replacement = self.redeem(self.pair(agent)["code"])["token"]
+        fresh = self.enter(replacement, self.target(replacement))
+        self.assertIsNone(self.status(fresh)["lastReply"])
+
     def test_unassigned_target_has_generation(self):
         agent, token, _ = self.setup_agent()
         with self.db.transaction(True) as con:
@@ -132,6 +182,7 @@ class AgentReportTests(unittest.TestCase):
             )
         snapshot = self.bridge.api("/api/bridge/agent-target", token=token)
         self.assertIsNone(snapshot["target"])
+        self.expect_http(401, self.status, token)
         payload = {
             "generation": snapshot["generation"],
             "target": None,
@@ -206,8 +257,10 @@ class AgentReportTests(unittest.TestCase):
         self.assertIn("eventId", result)
         self.assertEqual(self.item()["lastReply"]["result"], "published")
         self.assertEqual(set(self.item()["lastReply"]), {"result", "at"})
+        self.assert_device_reply(lease, job)
         campaign = self.make_room()
         self.action(agent, "room", room=campaign, role="assistant")
+        self.expect_http(401, self.status, lease)
         target = self.target(token)
         lease = self.enter(token, target)
         self.owner.action(
@@ -220,6 +273,7 @@ class AgentReportTests(unittest.TestCase):
                 self.reply(lease, job["id"], "draft text"), {"draftPending": True}
             )
             self.assertEqual(self.item()["lastReply"]["result"], "draft_pending")
+            self.assert_device_reply(lease, job)
             self.owner.action(
                 campaign, "ai.draft", {"id": job["id"], "approve": approve}
             )
@@ -227,6 +281,7 @@ class AgentReportTests(unittest.TestCase):
                 self.item()["lastReply"]["result"],
                 "published" if approve else "rejected",
             )
+            self.assert_device_reply(lease, job)
 
     def test_private_draft_without_visible_reviewer_has_no_publication(self):
         agent, token, _ = self.setup_agent()
@@ -251,6 +306,7 @@ class AgentReportTests(unittest.TestCase):
         response = self.reply(lease, job["id"], "private draft")
         self.assertEqual(response, {"discarded": True, "reason": "no_reviewer"})
         self.assertEqual(self.item()["lastReply"]["result"], "discarded")
+        self.assert_device_reply(lease, job)
         self.assertNotIn("private", json.dumps(self.item()["lastReply"]))
 
     def test_runtime_expiry_and_rollback(self):
@@ -263,6 +319,7 @@ class AgentReportTests(unittest.TestCase):
         tx.close()
         read = runtime.transaction()
         self.assertIsNone(read.agent_report(key))
+        self.assertIsNone(read.agent_reply(key))
         tx = runtime.transaction(write=True)
         tx.save_agent_report(key, {"state": "ready"}, {"state": "waiting"})
         tx.save_agent_reply(key, "published")

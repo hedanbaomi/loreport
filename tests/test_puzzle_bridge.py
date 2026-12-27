@@ -68,6 +68,53 @@ class PuzzleBridge(unittest.TestCase):
                 else:
                     self.assertEqual(view["game"]["mode"], "combat")
 
+    def test_lost_archive_receipt_preserves_pending_narration(self):
+        from tests.puzzle_demo import local_table
+
+        with local_table() as (table, _):
+            action = table.bridge.action
+            attempts = []
+
+            def lose_first_receipt(op, data, identifier, **kwargs):
+                result = action(op, data, identifier, **kwargs)
+                if op == "room.archive":
+                    attempts.append((identifier, data))
+                    if len(attempts) == 1:
+                        raise client.TransportError("lost archive receipt")
+                return result
+
+            with patch.object(table.bridge, "action", side_effect=lose_first_receipt):
+                intent = {"op": "room.archive", "data": {"archived": True}}
+                with self.assertRaises(client.TransportError):
+                    table.publish(dict(self.reply, intents=[intent]))
+                job, = table.bridge.state()["jobs"]
+                self.assertNotIn("puzzleVersion", job)
+                table.step()
+            self.assertEqual(attempts, [attempts[0]] * 2)
+            view = table.view()
+            self.assertTrue(view["archived"])
+            message, = [e for e in view["events"] if e.get("seat") == table.sid and e["channel"] == "ic"]
+            self.assertEqual(message["text"], self.reply["text"])
+            self.assertNotIn("puzzle", message)
+
+    def test_card_capacity_change_before_send_keeps_text(self):
+        import puzzles
+        from tests.puzzle_demo import local_table
+
+        with local_table() as (table, _):
+            table.act("ai.wake", seat=table.sid, channel="ic")
+            table.step()
+            turn = mcp_stdio.tool(table.adapter.root, "next_turn", {})
+            mcp_stdio.tool(table.adapter.root, "reply", dict(self.reply, key=turn["key"]))
+            state = table.bridge.state()
+            self.assertEqual(state["jobs"][0]["puzzleVersion"], 1)
+            # Capacity changes between generation and the final server refresh.
+            with patch.object(puzzles, "MAX_OPEN", 0):
+                client.process_once(table.bridge, table.memory, table.adapter, table.admin, table.policy, state=state)
+            message, = [e for e in table.view()["events"] if e.get("seat") == table.sid and e["channel"] == "ic"]
+            self.assertEqual(message["text"], self.reply["text"])
+            self.assertNotIn("puzzle", message)
+
     def test_model_transports(self):
         material = wake._prompt(self.turn)
         prompt = json.loads(material)

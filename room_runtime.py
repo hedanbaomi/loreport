@@ -25,6 +25,7 @@ class RoomRuntime:
         self._agent_reports = {}
         self._agent_replies = {}
         self._agent_moves = {}
+        self._web_pairings = {}
         self._seat_health = {}
         self._next_purge = 0
 
@@ -47,12 +48,15 @@ class RoomRuntime:
         """Called under the runtime lock only after SQLite has committed."""
         for rid, bucket in list(self._records.items()):
             for record_id, record in list(bucket.items()):
-                if (record.get("actor") == user_id or record.get("admin") == user_id
-                        or (rid, record.get("seat")) in seats):
+                by_user = user_id is not None and user_id in (record.get("actor"), record.get("admin"))
+                if by_user or (rid, record.get("seat")) in seats:
                     del bucket[record_id]
             if not bucket:
                 del self._records[rid]
         self._clear_seats(seats)
+        for key, (_, request) in list(self._web_pairings.items()):
+            if (user_id is not None and request["owner"] == user_id) or request["agentId"] in agent_ids:
+                del self._web_pairings[key]
         for bucket in (self._agent_reports, self._agent_replies):
             for key in list(bucket):
                 if key[0] in agent_ids:
@@ -76,7 +80,7 @@ class RoomRuntime:
         for key, expires in list(self._presence.items()):
             if expires < now:
                 del self._presence[key]
-        for bucket in (self._agent_reports, self._agent_replies, self._agent_moves, self._seat_health):
+        for bucket in (self._agent_reports, self._agent_replies, self._agent_moves, self._web_pairings, self._seat_health):
             for key, value in list(bucket.items()):
                 if value[0] <= now:
                     del bucket[key]
@@ -93,6 +97,7 @@ class RuntimeTransaction:
         self._agent_reports = {}
         self._agent_replies = {}
         self._agent_moves = {}
+        self._web_pairings = {}
         self._seat_health = {}
         self._cleared_seats = set()
         self._forgotten = []
@@ -123,6 +128,7 @@ class RuntimeTransaction:
                     del self._agent_moves[key]
 
     def forget_account(self, user_id, agent_ids, seats):
+        """With no human user, forget only the specified AI identities and seats."""
         self._require_write()
         with self._private_guard():
             self._forgotten.append((user_id, agent_ids, seats))
@@ -238,6 +244,33 @@ class RuntimeTransaction:
     def agent_report(self, key):
         return self._agent_value(self._agent_reports, self._runtime._agent_reports, key)
 
+    def web_pairing(self, key):
+        return self._agent_value(self._web_pairings, self._runtime._web_pairings, key)
+
+    def web_pairings(self, *, owner=None, agent=None):
+        """Only short-lived, server-side digests. Never project this to clients."""
+        with self._private_guard():
+            now = self._runtime.monotonic()
+            return [
+                dict(row) for until, row in (self._runtime._web_pairings | self._web_pairings).values()
+                if until > now and (owner is None or row["owner"] == owner)
+                and (agent is None or row["agentId"] == agent)
+            ]
+
+    def web_now(self):
+        return self._runtime.monotonic()
+
+    def save_web_pairing(self, row):
+        self._require_write()
+        with self._private_guard():
+            self._web_pairings[row["id"]] = (row["purgeAt"], dict(row))
+
+    def revoke_web_pairings(self, agent):
+        now = self.web_now()
+        for row in self.web_pairings(agent=agent):
+            if row["status"] == "claimed" or (row["status"] in ("pending", "approved") and row["deadline"] > now):
+                self.save_web_pairing(dict(row, status="revoked"))
+
     def save_agent_report(self, key, bridge, wake):
         self._require_write()
         with self._private_guard():
@@ -250,12 +283,12 @@ class RuntimeTransaction:
     def agent_reply(self, key):
         return self._agent_value(self._agent_replies, self._runtime._agent_replies, key)
 
-    def save_agent_reply(self, key, result, *, draft=None):
+    def save_agent_reply(self, key, result, *, job=None):
         self._require_write()
         with self._private_guard():
             self._agent_replies[key] = (
                 self._runtime.monotonic() + AGENT_REPLY_TTL,
-                {"result": result, "at": int(self._runtime.clock() * 1000), "draft": draft},
+                {"result": result, "at": int(self._runtime.clock() * 1000), "job": job},
             )
 
     def start_agent_move(self, key, generation, *, deadline=None):
@@ -370,6 +403,7 @@ class RuntimeTransaction:
             or self._agent_reports
             or self._agent_replies
             or self._agent_moves
+            or self._web_pairings
             or self._seat_health
             or self._cleared_seats
             or self._forgotten
@@ -385,6 +419,7 @@ class RuntimeTransaction:
             runtime._receipts.update(self._receipts)
             runtime._agent_reports.update(self._agent_reports)
             runtime._agent_replies.update(self._agent_replies)
+            runtime._web_pairings.update(self._web_pairings)
             for key, move in self._agent_moves.items():
                 if move[0]:
                     runtime._agent_moves[key] = move
@@ -403,6 +438,7 @@ class RuntimeTransaction:
         self._agent_reports.clear()
         self._agent_replies.clear()
         self._agent_moves.clear()
+        self._web_pairings.clear()
         self._seat_health.clear()
         self._cleared_seats.clear()
         self._forgotten.clear()

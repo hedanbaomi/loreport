@@ -29,6 +29,88 @@ def shorten_window(route):
     route.fulfill(response=response, json=result)
 
 
+def direct_only_pairing(base, browser):
+    page = browser.new_page()
+    register(page, base, "私聊接入验收")
+    agent = page.request.post(base + "api/agents", data={"name": "私聊旅伴", "requestId": str(uuid4())}).json()
+    agent.update(activeRoom=None, activeSeat=None, loungeVisible=False, directReady=True,
+                 paired=True, online=False, connecting=False, bridge=None)
+    page.route(base + "api/agents", lambda route: route.fulfill(json={"agents": [agent], "legacy": []}))
+    pair_url = f"{base}api/agents/{agent['id']}/pair"
+    requests = []
+    page.on("request", lambda request: requests.append(request.url) if request.url == pair_url else None)
+    page.goto(base + "#agents")
+    expect(page.locator("[data-agent-status]")).to_contain_text("私聊在线")
+    page.locator("[data-agent-pair]").click()
+    dialog = page.get_by_role("dialog", name="连接 Agent · 私聊旅伴")
+    expect(dialog.locator("[data-pair-status]")).to_contain_text("私聊设备已就绪")
+    field = dialog.get_by_label("发给 Agent 的接入文字")
+    assert "本段没有配对码" in field.input_value() and not requests
+    agent["pairingPending"] = True
+    dialog.get_by_role("button", name="生成新配对码").click()
+    expect(field).to_have_value(re.compile("一次性配对码：a1_"))
+    assert requests == [pair_url]
+    page.close()
+
+
+def cloud_pairing(base, browser):
+    context = browser.new_context()
+    isolate_clipboard(context)
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    register(page, base, "云端接入验收")
+    page.goto(base + "#agents")
+    page.get_by_label("AI 名称").fill("临时旅伴")
+    page.get_by_role("button", name="登记 AI").click()
+    dialog = page.get_by_role("dialog", name="连接 Agent · 临时旅伴")
+    host = dialog.get_by_label("选择宿主")
+    field = dialog.get_by_label("发给 Agent 的接入文字")
+    expect(field).to_be_visible()
+    code = re.search(r"一次性配对码：(a1_[A-Za-z0-9_-]+)", field.input_value()).group(1)
+    card = dialog.get_by_label("主人格卡路径")
+    secure = dialog.get_by_role("checkbox")
+    card.fill("/private/local-card.md")
+    secure.check()
+    host.select_option(label="云端兼容（当前会话）")
+    expect(card).to_be_hidden()
+    expect(dialog.locator("[data-host-secure]")).to_be_hidden()
+    expect(dialog).to_contain_text("切勿发到聊天")
+    expect(dialog).to_contain_text("网页确认配对（云端推荐）")
+    for width in (1280, 320):
+        verify_width(page, width)
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    dialog.get_by_role("button", name="复制给 Agent").click()
+    text = page.evaluate("navigator.clipboard.readText()")
+    assert text == field.input_value()
+    for part in (base + "agent/setup.md", "manifest.cloudStdio.version", "SHA-256", "可信私密 stdin",
+                 "doctor --server SITE --transport cloud-stdio --self-test --network-diagnostics",
+                 "capabilities.liveVerified", "networkDiagnostics",
+                 "--server SITE --transport cloud-stdio --foreground --token-store memory",
+                 "awaiting_pair", '"method":"pair"', "status", '"timeout":30', "reply", "cancel", "shutdown",
+                 "发表未确认", "重新配对"):
+        assert part in text, part
+    assert not any(part in text for part in (code, "a1_", "/private/", "临时旅伴", "--from-current-session",
+                                              "--wake-agent", "--master-card", "exchange", "Bearer "))
+    private = dialog.get_by_label("仅供私密输入的一次性配对码")
+    expect(private).to_be_hidden()
+    dialog.locator("summary").click()
+    expect(private).to_be_visible()
+    assert private.input_value() == code
+    host.select_option("codex")
+    expect(secure).to_be_checked()
+    expect(private).to_be_hidden()
+    assert code in field.input_value() and "/private/local-card.md" in field.input_value()
+    host.select_option("cloud-stdio")
+    expect(private).to_be_hidden()
+    assert field.input_value() == text
+    dialog.get_by_role("button", name="完成").click()
+    page.get_by_role("button", name="连接 Agent", exact=True).click()
+    expect(host).to_have_value("auto")
+    assert not errors, errors
+    context.close()
+
+
 def step_through_pairing(base, browser):
     origin = base.rstrip("/")
     localhost = base.replace("127.0.0.1", "localhost")
@@ -102,6 +184,8 @@ def step_through_pairing(base, browser):
     pairing = host.get_by_role("dialog", name="签发一次性配对码 · 独立席位")
     instructions = pairing.locator("pre")
     message = instructions.inner_text()
+    assert "cloud-stdio" not in message
+    expect(pairing.locator('option[value="cloud-stdio"]')).to_have_count(0)
     assert pairing_ids[2] != pairing_ids[1]
     guide = f"{origin}/agent/setup.md"
     assert f"接入指南：{guide}\n站点地址：{origin}\n" in message
@@ -346,6 +430,8 @@ if __name__ == "__main__":
                 "--no-proxy-server",
             ],
         )
+        direct_only_pairing(base, browser)
+        cloud_pairing(base, browser)
         step_through_pairing(base, browser)
         remote_http(base, browser)
         room_invitation(base, browser)
