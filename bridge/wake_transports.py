@@ -1933,7 +1933,7 @@ def _prompt(turn, *, omit_trigger=False, public_only=False, detail=False):
         player_cards.attach(snapshot, job, player, prompt["context"], remaining + reserved)
         if "playerGuide" not in prompt["context"]:
             raise WakeTransportError("本轮无法容纳玩家的角色卡，请缩短触发消息后重试。")
-    return _encode(prompt)
+    return _encode(turn_context.order_player_prompt(prompt))
 
 
 def _valid_codex_credential_key(key):
@@ -2935,6 +2935,10 @@ def _codex(config, turn, cancel):
             codex_bin, workspace, schema, result, instructions, custom, model,
             persistent=bool(scope_key),
         )
+
+        if projected["context"]["snapshot"].get("me", {}).get("role") == "pl":
+            # Keep the fresh sandbox, but not its random cwd ahead of the player prompt.
+            command.extend(("--config", "include_environment_context=false"))
 
         read_private_documents = False
 

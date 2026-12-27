@@ -457,6 +457,41 @@ def _project_event_fields(item, delivery_map=None, *, include_media_paths=False)
     return reduced
 
 
+def order_player_prompt(prompt):
+    """Order an already filtered, budgeted view. Never reuse data from an earlier turn."""
+    context = prompt["context"]
+    view = context.get("snapshot", {})
+    if view.get("me", {}).get("role") != "pl":
+        return prompt
+
+    def first(row, *names):
+        # Updating an existing dict key preserves its position. Keep all other
+        # fields in their original order, including fields added by newer sites.
+        return {**wake._fields(row, names), **row}
+
+    game = view.get("game")
+    if game and "cards" in game:
+        game["cards"] = [
+            first(card, "id", "seat", "name", "npc", "archive", "core", "appearance")
+            for card in game["cards"]
+        ]
+        view["game"] = first(game, "cards")
+    # Room revisions, rolls and sliding history must not split the sheet or rules.
+    context["snapshot"] = first(
+        view, "id", "name", "kind", "archived", "ruleset", "ruleGuide", "settings",
+        "me", "game", "library", "modules", "seats", "scene", "events",
+    )
+    # A notebook with sourced entries can slide just like the chat window.
+    notes = [
+        name for name, field in NOTEBOOKS
+        if context.get(name, {}).get("notes") and not context[name].get(field)
+    ]
+    prompt["context"] = first(
+        context, "master_card", "ruleInstructions", "playerGuide", *notes, "snapshot"
+    )
+    return first(prompt, "context")
+
+
 def project(turn, args, *, local_documents=False, include_media_paths=True):
     """Return a fresh view; never mutate the authority used by next_wake or reply."""
     from . import encounter_guide, player_cards, site_guide
@@ -649,4 +684,4 @@ def project(turn, args, *, local_documents=False, include_media_paths=True):
         if event_channel is not None:
             clean["job"]["event"]["channel"] = channel
         return clean
-    return wake._game_material(result)
+    return order_player_prompt(wake._game_material(result))
