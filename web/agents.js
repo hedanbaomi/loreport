@@ -275,7 +275,20 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   ];
   const roomId = (agent) => agent.activeRoom === lobbyRoomId ? "lounge" : agent.activeRoom;
   const agentPath = (id) => `/api/agents/${encodeURIComponent(id)}`;
-  const getAgents = () => api("/api/agents", { signal, cache: "no-store" });
+  async function readPanel(path) {
+    const call = new AbortController();
+    const abort = () => call.abort();
+    if (signal.aborted) abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, 10000);
+    try {
+      return await api(path, { signal: call.signal, cache: "no-store" });
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  const getAgents = () => readPanel("/api/agents");
   const request = (path, data) =>
     api(path, { signal, method: "POST", body: JSON.stringify(data) });
   const resilientRequest = async (path, data) => {
@@ -290,6 +303,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   let legacy = [];
   let busy = false;
   let loading = false;
+  let stale = false;
   let revision = 0;
   let pairing = null;
   let activeAvatarDialog = null;
@@ -351,6 +365,8 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     return path;
   }
   const list = find("[data-agent-list]");
+  const refreshNote = element("div", { role: "status" }, "正在加载…");
+  list.before(refreshNote);
   const oldList = find("[data-legacy-list]");
   const canDisconnect = (agent) => agent.paired || agent.pairingPending || agent.online;
   const canResetSeat = (agent) => {
@@ -529,6 +545,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
         agents.length === result.agents.length &&
         agents.every((item, index) => item.id === result.agents[index].id && item.name === result.agents[index].name);
       const sameLegacy = JSON.stringify(legacy) === JSON.stringify(result.legacy);
+      stale = false;
       agents = result.agents;
       legacy = result.legacy;
       if (pairing?.received && !agents.some((agent) => agent.id === pairing.id && agent.pairingPending))
@@ -539,11 +556,13 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
         refreshStatus();
       } else if (quietly && rendered && sameAgents && sameLegacy && !redrawPending) refreshStatus();
       else draw();
-      if (!quietly || !rendered) feedback.textContent = "";
+      refreshNote.textContent = "";
       if (agentAddress().supported) await refreshWebRequests(current);
     } catch (error) {
       if (signal.aborted || current !== revision) return;
+      stale = true;
       if (error.status === 401 || error.status === 403) {
+        refreshNote.textContent = "";
         clearInterval(pollTimer);
         find("button", registration).disabled = true;
         feedback.textContent = "登录状态已失效，请重新登录后继续管理我的 AI。";
@@ -552,8 +571,11 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
         } else {
           notify?.("登录状态已失效，请重新登录。", "error");
         }
-      } else if (!quietly) {
-        feedback.textContent = error.message || "暂时无法加载我的 AI，请刷新列表。";
+      } else {
+        const message = list.firstChild
+          ? "刷新失败，以下是上次刷新的状态，正在自动重试。"
+          : "暂时无法加载我的 AI，正在自动重试。";
+        if (refreshNote.textContent !== message) refreshNote.textContent = message;
       }
     } finally {
       loading = false;
@@ -723,6 +745,10 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       copy.onclick = () => copyAgentInstructions(field, notify, () => dialog.open && field.isConnected);
       return;
     }
+    if (stale && !claimed) {
+      find("[data-pair-status]").textContent = "无法确认设备的最新状态。请等列表刷新后重新打开，或确认需要更换配对码后点击「生成新配对码」。旧码将失效。";
+      return;
+    }
     pairing.recheck = agent.paired && !claimed;
     void issuePairing(pairing);
   }
@@ -818,7 +844,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
 
   async function refreshWebRequests(current) {
     try {
-      const { requests } = await api("/api/agents/web-pairings", { signal, cache: "no-store" });
+      const { requests } = await readPanel("/api/agents/web-pairings");
       if (current !== revision || signal.aborted) return;
       webError.textContent = "";
       const previous = new Map([...webList.children].map(row => [row.dataset.request, row]));
@@ -842,8 +868,11 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       for (const row of previous.values()) row.remove();
       webList.hidden = !requests.length;
     } catch (error) {
+      if (error.status === 401 || error.status === 403) throw error;
       if (current === revision && !signal.aborted)
-        webError.textContent = error.message || "暂时无法刷新网页配对请求。";
+        webError.textContent = error.name === "AbortError"
+          ? "网页配对请求刷新超时，正在自动重试。"
+          : error.message || "暂时无法刷新网页配对请求。";
     }
   }
 
@@ -1252,7 +1281,6 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     activeAvatarDialog = null;
     root.replaceChildren();
   }
-  feedback.textContent = "正在加载…";
   void load();
   pollTimer = setInterval(() => load({ quietly: true }), 4000);
   return destroy;
