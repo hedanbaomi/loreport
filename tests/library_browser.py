@@ -86,6 +86,24 @@ def exercise(base, browser, width, folder, archive, screenshots):
     assert not page.evaluate(
         "Boolean(document.querySelector('#untrusted-note') || window.noteRan)"
     )
+    control("summary").fill(SUMMARY)
+    supplement = dialog.locator(f'[data-testid="library-file"][title="{SUPPLEMENT}"]')
+    prompts = []
+
+    def decline(prompt):
+        prompts.append(prompt.message)
+        prompt.dismiss()
+
+    page.on("dialog", decline)
+    supplement.click()
+    expect(control("summary")).to_have_value(SUMMARY)
+    control("zip").set_input_files(archive)
+    control("refresh").click()
+    control("close").click()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_visible()
+    expect(control("summary")).to_have_value(SUMMARY)
+    assert len(prompts) == 5 and all("未保存" in message for message in prompts)
     control("next").click()
     expect(text).to_contain_text(LITERAL)
     control("prev").click()
@@ -95,8 +113,17 @@ def exercise(base, browser, width, folder, archive, screenshots):
     expect(control("hit")).to_have_count(1)
     control("hit").click()
     expect(text).to_contain_text(LITERAL)
+    expect(control("summary")).to_have_value(SUMMARY)
+    assert len(prompts) == 5
+    room_url = page.url
+    for navigate in ("location.hash = '#agents'", "history.back()", "location.reload()"):
+        with page.expect_event("dialog") as prompt:
+            page.evaluate(f"() => setTimeout(() => {{ {navigate} }}, 0)")
+        assert prompt.value.type == ("beforeunload" if navigate == "location.reload()" else "confirm")
+        expect(page).to_have_url(room_url)
+        expect(control("summary")).to_have_value(SUMMARY)
+    page.remove_listener("dialog", decline)
     control("kind").select_option("chapter")
-    control("summary").fill(SUMMARY)
     control("pinned").check()
     control("current").check()
     with page.expect_response(
@@ -128,11 +155,29 @@ def exercise(base, browser, width, folder, archive, screenshots):
     if screenshots:
         page.screenshot(path=screenshots / f"{label}-{width}.png")
     page.once("dialog", lambda prompt: prompt.accept())
+    control("current").uncheck()
+    supplement.click()
+    expect(text).to_contain_text("航标7")
+    chapter.click()
+    expect(control("current")).to_be_checked()
+    page.once("dialog", lambda prompt: prompt.accept())
     control("delete").click()
     expect(control("file")).to_have_count(1)
     assert set(files()) == {SUPPLEMENT}
     control("file").click()
     expect(control("text")).to_contain_text("航标7")
+    control("pinned").check()
+    page.once("dialog", lambda prompt: prompt.accept())
+    page.evaluate("location.hash = ''")
+    expect(page.get_by_role("heading", name="我的战役")).to_be_visible()
+    expect(dialog).to_have_count(0)
+    page.go_back()
+    open_panel(page)
+    control("file").click()
+    expect(control("pinned")).not_to_be_checked()
+    control("summary").fill("撤权时直接关闭")
+    page.on("dialog", decline)
+    before_archive = len(prompts)
     archived = context.request.post(rooms + rid + "/action", data={
         "op": "room.archive", "id": uuid4().hex, "data": {"archived": True},
     })
@@ -140,6 +185,7 @@ def exercise(base, browser, width, folder, archive, screenshots):
     expect(dialog).to_have_count(0)
     expect(page.get_by_test_id("library-open")).to_have_count(0)
     assert context.request.get(endpoint).status == 403
+    assert len(prompts) == before_archive
     assert not errors, errors
     context.close()
     print(label, width, "passed", flush=True)
