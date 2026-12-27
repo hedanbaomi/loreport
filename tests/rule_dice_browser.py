@@ -114,6 +114,37 @@ def verify(page, base):
         modifier="+2", target=15, label="推门",
     )
 
+    card = page.get_by_label("选择角色卡", exact=True)
+    calculation = custom.get_by_label("D&D 属性计算方式")
+    calculation.select_option("modifier")
+    element("custom-dice-mode-coc").click()
+    card.select_option("")
+    card.select_option("pc")
+    element("custom-dice-mode-dnd").click()
+    roll.click()
+    assert last()["data"] == dict(
+        system="dnd", card="pc", attribute="力量", attributeMode="modifier",
+        modifier="+2", target=15, label="推门",
+    ), last()
+
+    page.evaluate("view.game.cards.push({id:'pc2',seat:'p',name:'乙',core:{力量:16}}); update()")
+    for change in ("unbind", "switch_card", "remove_attribute"):
+        element("custom-dice-mode-coc").click()
+        if change != "remove_attribute":
+            card.select_option("" if change == "unbind" else "pc2")
+        else:
+            page.evaluate("delete view.game.cards[0].core.力量; update()")
+        element("custom-dice-mode-dnd").click()
+        expect(calculation).to_have_value("auto")
+        roll.click()
+        assert last()["data"] == dict(system="dnd", modifier=0, target=15, label="推门"), last()
+        if change != "remove_attribute":
+            card.select_option("pc")
+            attr.select_option("力量")
+            calculation.select_option("modifier")
+            custom.get_by_label("额外调整值").fill("+2")
+    page.evaluate("view.game.cards.pop(); view.game.cards[0].core.力量 = 16; update()")
+
     page.evaluate("view.game.collecting = true; update()")
     initiative = custom.get_by_label("录入我的先攻值")
     initiative.check()

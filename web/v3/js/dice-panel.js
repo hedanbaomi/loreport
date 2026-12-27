@@ -120,13 +120,9 @@ export function createDicePanel({ act }) {
     }
   }
 
-  function resetCardOverrides() {
-    if (activeRollSystem() === "dnd" || customDrafts.get("dnd")?.attribute) resetDndOverrides();
-  }
-
   cardSelect.addEventListener("change", () => {
     pendingPrefill = null;
-    resetCardOverrides();
+    if (activeRollSystem() === "dnd") resetDndOverrides();
     selectedCardId = cardSelect.value;
     selectedAttr = "";
     syncAttributeDropdown();
@@ -292,6 +288,7 @@ export function createDicePanel({ act }) {
       selectedAttr = pendingKey;
       attrSelect.value = pendingKey;
     } else {
+      if (selectedAttr && !keys.includes(selectedAttr) && activeRollSystem() === "dnd") resetDndOverrides();
       attrSelect.value = keys.includes(selectedAttr) ? selectedAttr : "";
       selectedAttr = attrSelect.value;
     }
@@ -321,6 +318,7 @@ export function createDicePanel({ act }) {
     labelInput.value = draft?.label ?? "";
     sheetLabel = draft?.sheetLabel ?? false;
     const sameCard = draft?.card === selectedCardId;
+    if (mode === "dnd" && draft?.attribute && !sameCard) resetDndOverrides();
     selectedAttr = sameCard ? draft.attribute : "";
     pendingPrefill = sameCard ? draft.pendingPrefill : null;
     syncAttributeDropdown();
@@ -977,8 +975,7 @@ export function createDicePanel({ act }) {
   return {
     el: root,
     prefillAttributeRoll(cardId, attrKey) {
-      if (cardId !== selectedCardId) resetCardOverrides();
-      else if (activeRollSystem() === "dnd") resetDndOverrides();
+      if (activeRollSystem() === "dnd") resetDndOverrides();
       pendingPrefill = { cardId, attrKey };
       selectedCardId = cardId;
       selectedAttr = attrKey;
