@@ -96,7 +96,7 @@ function joinGame(visit) {
 const archived = (r) => Boolean(r.archived || r.siteArchived);
 const roomUrl = (id) => "#room/" + encodeURIComponent(id);
 
-export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onAuthInvalid, agents, cards, friends, contact, count: inboxCount, onCounts, intent }) {
+export function mountClub({ page, bar, nav, user, rooms, bridgeUpdates, current, visitRoom, onAuthInvalid, agents, cards, friends, contact, count: inboxCount, onCounts, intent }) {
   const visit = (id, dialog) => {
     if (!current()) return;
     if (dialog && !dialog.open) return refreshRooms();
@@ -177,6 +177,7 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
       if (!current() || revision !== refreshRevision) return;
       if (!session.user || session.user.id !== user.id) return safeAuthInvalid();
       if (!Array.isArray(session.rooms)) throw new Error("战役列表不完整");
+      showUpdates(session.bridgeUpdates);
       allRooms = session.rooms;
       campaigns = allRooms.filter((r) => r.type !== "lounge");
       recent = campaigns.find((r) => r.id === last && !archived(r)) ?? campaigns.find((r) => !archived(r));
@@ -217,7 +218,16 @@ export function mountClub({ page, bar, nav, user, rooms, current, visitRoom, onA
       action("创建战役", () => newGame("coc", visit), "receiver", "plus"),
     ),
   );
-  body.append(intro, toolbar, library);
+  const updates = el("a", { class: "bridge-reminder", href: "#agents" });
+  function showUpdates(count) {
+    updates.hidden = !(count > 0);
+    if (!updates.hidden) updates.replaceChildren(
+      glyph("restart", 18), el("strong", null, `${count} 个 AI 待检查更新`),
+      el("span", null, "查看详情", glyph("arrow", 16)),
+    );
+  }
+  showUpdates(bridgeUpdates);
+  body.append(intro, updates, toolbar, library);
   for (const [id, text] of [
     ["all", "全部"],
     ["active", "进行中"],

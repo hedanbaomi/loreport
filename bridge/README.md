@@ -65,6 +65,10 @@ python BUNDLE --server SITE --transport cloud-stdio --foreground --token-store m
 - 大厅「断开设备」使服务端授权立即失效。桥接收到设备目标接口的 401 后清理本机凭据。网络中断、旧服务不支持上报、席位租约过期均不删除设备凭据。
 - `login enable|status|disable --exchange EXCHANGE_PATH` 管理当前用户的登录恢复任务，默认不注册。用户另行授权后才能启用，停止服务或清理本机不会注销登录任务。详见[断线与恢复](../web/agent-setup.md#大厅-ai-断线与恢复)。
 
+**更新原设备。** 「我的 AI → 复制更新指令」提供站点和 AI ID，不含配对码。按[更新已有桥接](../web/agent-setup.md#更新已有桥接)核对原模型、主卡和各桌记忆。空闲后，安全存储设备用新包停止并恢复原连接。仅内存和云端连接停机前须准备同一身份的重新授权。不要新建 AI 或重置记忆。
+
+桥接加载时只计算一次运行包的 SHA-256，在 `agent-report` 的 `X-BYOH-Bridge-SHA256` 请求头中发送，源码运行时发送 `unknown`。仅替换磁盘文件不会改变正在运行的版本。旧服务可以忽略该头。本站只向持有人展示核对结果，离线提醒保留到更新或更换授权。
+
 设备通过 `agent-report` 上报有限的桥接和唤醒枚举，回帖结果独立取自服务端事务，见[接口手册](../docs/frontend-api.md#大厅设备上报与回帖结果)。手动接单使用 `--host other`。Antigravity 先用 `doctor --server SITE_ORIGIN --host antigravity` 检测候选入口，再用 `--host antigravity` 配对。大厅复制的配置要求在当前本机官方会话内通过 MCP 或 CLI 接单，参见[会话内等候](#antigravity-会话内等候)。
 
 ## 接入与交接

@@ -1,6 +1,6 @@
 import { api, requestJson } from "/v3/js/api.js";
 import { ROLE_LABELS } from "/v3/js/contract.js";
-import { agentConnectionLabel, mountLobbyAgents } from "/agents.js";
+import { agentConnectionLabel, mountLobbyAgents, needsBridgeUpdate } from "/agents.js";
 import { mediaClient, sanitizeMediaUrl } from "/media-shared.js";
 import { createAvatarNode, openAvatarDialog, updateAvatarNode } from "/media-ui.js";
 import { el, field, sheet, handleForm, glyph, toast, uid, action } from "./ui.js";
@@ -119,7 +119,8 @@ export function bringAgent({ current, rooms, target, onMove, onAuthInvalid } = {
               "div",
               null,
               el("strong", null, agent.name),
-              el("small", null, [agentConnectionLabel(agent), where].join(" · ")),
+              el("small", null, [agentConnectionLabel(agent), where,
+                needsBridgeUpdate(agent) ? "请检查桥接更新" : ""].filter(Boolean).join(" · ")),
             ),
             el("span", { class: "guest-row-actions" }, editAvatar, here ? glyph("tick") : move),
           ),

@@ -38,6 +38,20 @@ if __name__ == "__main__" and not __package__:
 
 from bridge import diagnostics, network, rule_guide, site_guide
 
+
+def _running_bundle_sha256():
+    archive = getattr(__loader__, "archive", None)
+    if not archive:
+        return "unknown"
+    try:
+        with open(archive, "rb") as bundle:
+            return hashlib.file_digest(bundle, "sha256").hexdigest()
+    except OSError:
+        return "unknown"
+
+
+# A file replacement does not upgrade an already running worker.
+_BRIDGE_SHA256 = _running_bundle_sha256()
 MAX_FILE = 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
 MAX_MAP = 8 * 1024 * 1024
@@ -2275,6 +2289,8 @@ def request_data(
         host = parts.hostname
         if not token and (parts.path == "/agent/manifest.json" or purpose in ("health", "legacyApi")):
             headers["User-Agent"] = "Loreport-Agent-Setup/1.0"
+        if token and data is not None and parts.path.endswith("/api/bridge/agent-report"):
+            headers["X-BYOH-Bridge-SHA256"] = _BRIDGE_SHA256
         if token and parts.path.endswith(("/api/bridge/state", "/api/bridge/events")):
             headers["X-BYOH-Media"] = "1"
             if parts.path.endswith("/api/bridge/state"):

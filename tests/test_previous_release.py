@@ -115,6 +115,12 @@ class PreviousReleaseTests(unittest.TestCase):
                         player.api(path + "/export?mode=" + mode)
                         for mode in ("full", "story")
                     ]
+                    old_agent = None
+                    if (Path(PREVIOUS) / "agent_accounts.py").is_file():
+                        actor = keeper.api("/api/agents", {"name": "Harbor", "requestId": uid()})
+                        code = keeper.api(f"/api/agents/{actor['id']}/pair", {"requestId": uid()})["code"]
+                        keeper.api("/api/bridge/agent-pair", {"code": code})
+                        old_agent = keeper.api("/api/agents")["agents"][0]
                 finally:
                     process.communicate("\n", timeout=15)
                 self.assertEqual(process.returncode, 0)
@@ -123,6 +129,14 @@ class PreviousReleaseTests(unittest.TestCase):
                 loop.start()
                 try:
                     keeper.base = player.base = f"http://127.0.0.1:{site.server_port}"
+                    if old_agent and "bridgeVersion" not in old_agent:
+                        migrated = keeper.api("/api/agents")["agents"][0]
+                        self.assertIsNone(migrated["bridge"])
+                        self.assertEqual(migrated["bridgeVersion"], "legacy")
+                        for key in ("id", "persona", "paired", "activeRoom", "activeSeat", "role"):
+                            self.assertEqual(migrated[key], old_agent[key])
+                        self.assertEqual(keeper.api("/api/me")["bridgeUpdates"], 1)
+                        self.assertNotIn("bridgeUpdates", player.api("/api/me"))
                     # The v3 media projection is additive. Check the exact defaults
                     # as well as every field returned by the previous release.
                     for view in old_view:

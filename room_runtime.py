@@ -18,6 +18,7 @@ class RoomRuntime:
     def __init__(self, *, clock=time.time, monotonic=time.monotonic):
         self.clock = clock
         self.monotonic = monotonic
+        self.bridge_sha256 = None
         self._lock = RLock()
         self._records = defaultdict(dict)
         self._receipts = {}
@@ -89,6 +90,7 @@ class RoomRuntime:
 class RuntimeTransaction:
     def __init__(self, runtime, write):
         self._runtime = runtime
+        self.bridge_sha256 = runtime.bridge_sha256
         self._write = write
         self._locked = False
         self._records = defaultdict(dict)

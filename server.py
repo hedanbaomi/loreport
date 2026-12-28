@@ -342,6 +342,11 @@ class App:
         self.updates = updates
         self.projects = notices.ProjectSource()
         self.runtime = AppRuntime() if runtime is None else runtime
+        # Build once outside report transactions, using the same package as the download route.
+        try:
+            self.runtime.rooms.bridge_sha256 = agent_download()[1]["sha256"]
+        except OSError:
+            self.runtime.rooms.bridge_sha256 = None
         self.db.bind_runtime(self.runtime.rooms)
         self.db.add_room_listener(self.runtime.bus.room_changed)
 
@@ -1797,7 +1802,9 @@ class Handler:
                     result, _ = agent_accounts.enter(con, account, data)
                 elif post and path.endswith("agent-report"):
                     account = agent_accounts.authenticate(con, bearer)
-                    result = agent_accounts.report(con, account, data)
+                    result = agent_accounts.report(
+                        con, account, data, digests=self.headers.get_all("X-BYOH-Bridge-SHA256", [])
+                    )
                 else:
                     raise LookupError()
             return self.send(200, result)
@@ -2079,6 +2086,8 @@ class Handler:
                         "rooms": listed,
                         "settings": platform_settings(con),
                     }
+                    if user and (updates := agent_accounts.bridge_update_count(con, user["id"])):
+                        result["bridgeUpdates"] = updates
                 elif post and path == "/api/rooms":
                     result = rooms.create(con, user, data)
                 elif post and path == "/api/lounge":
