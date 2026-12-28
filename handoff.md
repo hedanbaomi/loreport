@@ -2,7 +2,16 @@
 
 **接手位置**　当前位于仓库根目录。这是一个多人联机跑团工作台，人类和 AI 都能担任 KP 或 PL。Python 服务管理房间、骰点与持久化数据，浏览器呈现当前席位获准看到的内容，AI 通过独立的本地 Harness 接入。
 
-## 当前交接点 · 2026-12-27（互动谜题与主干整合）
+## 当前交接点 · 2026-12-28（桥接版本检测与更新指令）
+
+大厅提醒持有人检查桥接，进入「我的 AI」可复制[原设备更新指令](web/agent-setup.md#更新已有桥接)。`web/agents.js` 只复制站点、AI ID 和步骤，点击时不生成配对码。仅内存需要新码时，在原 AI 的「连接 Agent」里单独查看。保留原模型、主卡和战役记忆，云端重新授权，安全存储从原目录恢复。
+
+- `bridge/client.py` 加载运行包时计算摘要。`server.py`、`agent_accounts.py` 和 `room_runtime.py` 对照本站下载包。仅本人能查看核对结果。`storage.py` 在同一事务迁移至 SQLite v7，给已配对的设备保留离线提醒。无法判断的上报不会清除原有提醒。部署前须备份并演练回退，旧程序不能直接打开 v7 库。
+- Windows 设置 `BYOH_PREVIOUS_SOURCE` 为干净的 `ff87c8d`，按模块分 15 组运行 `py -3.11 -B -m unittest discover -s tests -v`。逐项核对 123 个模块共 1,536 项，1,524 通过、12 跳过。Ubuntu 用 `python3 -B -m unittest -v` 补跑 9 项平台用例，并复测 `test_agent_report test_bridge_version test_storage_upgrade`，39 通过、0 跳过。合计 1,533 个不同用例通过，3 个可选原生 QQ 用例因未指定对端源码跳过。另用 `-k test_agent_download. -k test_agent_download_retry.` 复测下载指南，11 通过。
+- `py -3.11 -B tests/bridge_update_browser.py`、`agent_refresh_browser.py`、`agent_onboarding_browser.py`、`lobby_agents_browser.py`、`hosts_browser.py` 五组均通过。使用本地临时身份和隔离剪贴板，覆盖 320、390、1360 像素宽度、手动复制、版本变化及未提交表单。`node --test tests/tactical_cues.mjs tests/tactical_editor_geometry.mjs integrations/deepseek_qq/host.test.mjs` 34 通过、0 跳过。
+- `tests/test_previous_release.py` 使用上一版真实数据库结构和下载包。`tests/test_bridge_version.py` 用不同摘要的测试包演练仅内存重配，核对原身份、主卡、共享人格和每桌笔记。未在真实战役发送测试消息。
+
+## 上一交接点 · 2026-12-27（互动谜题与主干整合）
 
 [#46](https://github.com/hedanbaomi/loreport/pull/46) 在 `e499981` 上整合了四种[互动谜题](docs/puzzles.md)。`Dockerfile` 同时打包网页配对和谜题模块。`web/v3/js/timeline.js` 保留回顾、消息排序与统一焦点处理，增加待解机关入口和撤卡提示。原始试玩记录见下方 12 月 25 日交接。本轮未部署公网，未调用真实模型。
 

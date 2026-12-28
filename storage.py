@@ -38,7 +38,7 @@ DEFAULT_SITE_NAME = "幕间"
 ACTIVE_ACCOUNT = "disabled=0 AND reset_required=0"
 BUSY_TIMEOUT = 12
 READ_POOL_SIZE = 16
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 _SECTION_BITS = {"game": 1, "scenes": 2, "modules": 4}
 _MISSING = object()
 _LOG = logging.getLogger(__name__)
@@ -417,6 +417,12 @@ class Database:
                                ON campaign_documents(room) WHERE current=1""")
             if version < 6:
                 _migrate_v6(con)
+            if version < 7:
+                columns = {c["name"] for c in con.execute("PRAGMA table_info(agent_accounts)")}
+                if "bridge_build" not in columns:
+                    con.execute("ALTER TABLE agent_accounts ADD COLUMN bridge_build TEXT")
+                    # Only devices paired before version reporting need an offline reminder.
+                    con.execute("UPDATE agent_accounts SET bridge_build='legacy' WHERE token_hash IS NOT NULL")
             con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def _enable_wal(self):

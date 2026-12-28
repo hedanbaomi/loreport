@@ -1,10 +1,13 @@
 """Device status privacy, assignment boundaries, and server-owned reply outcomes."""
 
 import copy
+import http.client
 import json
 import unittest
+from unittest.mock import patch
 
 import room
+from bridge import client
 from room_runtime import AGENT_REPORT_TTL, AGENT_REPLY_TTL, RoomRuntime
 from tests import test_agent_accounts as fixtures
 from tests.test_room import Player
@@ -63,6 +66,7 @@ class AgentReportTests(unittest.TestCase):
         item = self.item()
         self.assertEqual(item["bridge"]["state"], "ready")
         self.assertIsInstance(item["bridge"]["lastSeenAt"], int)
+        self.assertEqual(item["bridgeVersion"], "legacy")
         self.assertEqual(item["wake"], payload["wake"])
         self.assertIsNone(item["lastReply"])
         other = Player(self.origin)
@@ -75,6 +79,7 @@ class AgentReportTests(unittest.TestCase):
         for path, value in [
             ((), {"text": "private marker"}),
             (("bridge",), {"text": "private marker"}),
+            (("bridge",), {"versionStatus": "current"}),
             (("wake",), {"eventId": 123}),
             (("target",), {"owner": "secret"}),
         ]:
@@ -108,6 +113,111 @@ class AgentReportTests(unittest.TestCase):
         with self.db.transaction() as con:
             self.assertNotIn("private marker", "\n".join(con.iterdump()))
 
+    def test_version_header_is_advisory_private_and_validated(self):
+        agent, token, target = self.setup_agent()
+        payload = self.payload(target)
+        self.assertIsNone(self.item()["bridge"])
+        self.assertEqual(self.item()["bridgeVersion"], "unknown")
+        digest = self.bridge.api("/agent/manifest.json")["sha256"]
+        other = "0" * 64
+        wire = http.client.HTTPConnection(self.origin.removeprefix("http://"), timeout=5)
+        self.addCleanup(wire.close)
+        body = json.dumps(payload).encode()
+        with patch("server.agent_download", side_effect=AssertionError("packaging during report")):
+            for values, status in [
+                ([digest], "current"), (["unknown"], "unknown"),
+                ([""], "unknown"), (["A" * 64], "unknown"), (["a" * 63], "unknown"),
+                (["private-marker"], "unknown"), ([digest, digest], "unknown"),
+                ([digest + "," + other], "unknown"), ([other], "different"),
+                (["unknown"], "different"), ([], "legacy"), ([digest, digest], "legacy"),
+            ]:
+                with self.subTest(status=status, count=len(values)):
+                    wire.putrequest("POST", "/api/bridge/agent-report")
+                    wire.putheader("Authorization", "Bearer " + token)
+                    wire.putheader("Content-Type", "application/json")
+                    wire.putheader("Content-Length", str(len(body)))
+                    for value in values:
+                        wire.putheader("X-BYOH-Bridge-SHA256", value)
+                    wire.endheaders(body)
+                    with wire.getresponse() as response:
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(json.load(response), {"ok": True})
+                    item = self.item()
+                    self.assertEqual(item["bridgeVersion"], status)
+                    self.assertEqual(item["bridge"], {**payload["bridge"], "lastSeenAt": item["bridge"]["lastSeenAt"]})
+                    self.assertNotIn(digest, json.dumps(item))
+                    with self.db.transaction() as con:
+                        stored = con.execute("SELECT bridge_build FROM agent_accounts WHERE id=?", (agent["id"],)).fetchone()[0]
+                        self.assertEqual(stored, {"current": digest, "unknown": None}.get(status, status))
+        source = client.Server(self.origin)
+        self.addCleanup(source.close)
+        source.agent_report(token, payload)
+        self.assertEqual(self.item()["bridgeVersion"], "legacy")
+        self.expect_http(401, self.send_report, "invalid", payload)
+        self.expect_http(409, self.send_report, token, dict(payload, generation=target["generation"] + 1))
+        self.assertEqual(self.item()["bridgeVersion"], "legacy")
+        with self.db.transaction() as con:
+            persisted = "\n".join(con.iterdump())
+            for value in (digest, other, "private-marker", "versionStatus"):
+                self.assertNotIn(value, persisted)
+
+    def test_update_count_is_only_visible_to_the_owner(self):
+        self.assertNotIn("bridgeUpdates", self.owner.api("/api/me"))
+        for number in (1, 2):
+            agent = self.make_agent(name=f"Companion {number}")
+            token = self.redeem(self.pair(agent)["code"])["token"]
+            self.send_report(token, self.payload(self.target(token)))
+            self.assertEqual(self.owner.api("/api/me")["bridgeUpdates"], number)
+        self.assertNotIn("bridgeUpdates", self.bridge.api("/api/me"))
+        other = Player(self.origin)
+        self.auth(other, "Other")
+        self.assertNotIn("bridgeUpdates", other.api("/api/me"))
+        self.action(agent, "disconnect")
+        self.assertEqual(self.owner.api("/api/me")["bridgeUpdates"], 1)
+
+    def test_pending_update_requires_a_positive_match(self):
+        _, token, first = self.setup_agent()
+        self.send_report(token, self.payload(first))
+        server = client.Server(self.origin)
+        self.addCleanup(server.close)
+        digest = self.bridge.api("/agent/manifest.json")["sha256"]
+        with patch.object(client, "_BRIDGE_SHA256", digest):
+            with patch.object(self.db._runtime, "bridge_sha256", None):
+                server.agent_report(token, self.payload(first))
+                self.assertEqual(self.owner.api("/api/me")["bridgeUpdates"], 1)
+            server.agent_report(token, self.payload(first))
+        self.assertEqual(self.item()["bridgeVersion"], "current")
+        self.assertNotIn("bridgeUpdates", self.owner.api("/api/me"))
+
+    def test_build_follows_the_device_across_expiry_and_moves_but_not_replacement(self):
+        agent, token, first = self.setup_agent()
+        server = client.Server(self.origin)
+        self.addCleanup(server.close)
+        digest = self.bridge.api("/agent/manifest.json")["sha256"]
+        runtime = self.db._runtime
+        with patch.object(client, "_BRIDGE_SHA256", digest):
+            server.agent_report(token, self.payload(first))
+        with patch.object(runtime, "monotonic", return_value=runtime.monotonic() + AGENT_REPORT_TTL):
+            self.assertIsNone(self.item()["bridge"])
+            self.assertEqual(self.item()["bridgeVersion"], "current")
+            self.assertNotIn("bridgeUpdates", self.owner.api("/api/me"))
+            with patch.object(runtime, "bridge_sha256", "b" * 64):
+                self.assertEqual(self.item()["bridgeVersion"], "different")
+                self.assertEqual(self.owner.api("/api/me")["bridgeUpdates"], 1)
+        campaign = self.make_room()
+        self.action(agent, "room", room=campaign)
+        self.expect_http(409, self.send_report, token, self.payload(first))
+        self.assertEqual(self.item()["bridgeVersion"], "current")
+        code = self.pair(agent)["code"]
+        self.assertEqual(self.item()["bridgeVersion"], "current")
+        replacement = self.redeem(code)["token"]
+        self.assertEqual(self.item()["bridgeVersion"], "unknown")
+        self.expect_http(401, self.send_report, token, self.payload(first))
+        self.send_report(replacement, self.payload(self.target(replacement)))
+        self.assertEqual(self.item()["bridgeVersion"], "legacy")
+        self.action(agent, "disconnect")
+        self.assertIsNone(self.item()["bridgeVersion"])
+
     def test_move_return_revision_and_revocation_isolate_reports(self):
         agent, token, first = self.setup_agent()
         self.send_report(token, self.payload(first))
@@ -128,6 +238,7 @@ class AgentReportTests(unittest.TestCase):
         self.action(agent, "disconnect")
         self.expect_http(401, self.send_report, token, self.payload(first))
         self.assertIsNone(self.item()["lastReply"])
+        self.assertIsNone(self.item()["bridge"])
 
     def test_live_lease_status_is_authoritative_and_bound_to_current_access(self):
         agent, token, target = self.setup_agent()

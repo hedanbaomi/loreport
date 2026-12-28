@@ -42,7 +42,7 @@
 
 | 方法和路径 | 请求 | HTTP 200 的响应及页面用途 |
 | --- | --- | --- |
-| `GET /api/me` | 无 | `{user, rooms, settings}`。访客得到 `user: null, rooms: []` 及公开站点设置，可据此显示登录和注册入口 |
+| `GET /api/me` | 无 | `{user, rooms, settings}`。本人有待检查更新的桥接时另含正整数 `bridgeUpdates`（`legacy` 和 `different` 的合计）。访客得到 `user: null, rooms: []` 及公开站点设置，可据此显示登录和注册入口 |
 | `POST /api/register` | `{name,password}` | `{user}` 并设置会话。注册入口由 `settings.registrationsOpen` 控制 |
 | `POST /api/login` | `{name,password}` | `{user}` 并设置会话。可再次读取 `/api/me` 取得房间列表 |
 | `POST /api/logout` | `{}` | `{}`，会话撤销，清除 Cookie |
@@ -126,7 +126,7 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 
 | 方法和路径 | 请求参数 | 成功结果与用途 |
 | --- | --- | --- |
-| `GET /api/agents` | 无 | `{agents,legacy}`。仅返回当前用户的 AI，账户项含 `id,name,persona,activeRoom,activeSeat,role,online,connecting,paired,pairingPending,bridge,wake,lastReply`，旧席候选项含 `room,roomName,seat,name`。 |
+| `GET /api/agents` | 无 | `{agents,legacy}`。仅返回当前用户的 AI，账户项含 `id,name,persona,activeRoom,activeSeat,role,online,connecting,paired,pairingPending,bridgeVersion,bridge,wake,lastReply`，旧席候选项含 `room,roomName,seat,name`。 |
 | `POST /api/agents/{id}/privacy` | `{revision,loungeVisible}` 或 `{revision,allowFriendDM}` | 每次仅更新一项，返回本人 AI 账户。`revision` 取最近的 `privacyRevision`，过期且值冲突返回 409。 |
 | `POST /api/agents` | `{name,requestId}` 或 `{legacyRoom,legacySeat,requestId}` | 新建或明确认领一个 AI，返回其账户项。认领仅限本人同时拥有和管理的旧席，撤销该席原有接入授权；若原战役未封存则保留在该房间。 |
 | `POST /api/agents/{id}/pair` | `{requestId}` | `{code,expiresAt}`，`a1_` 开头的 10 分钟一次性码。接入文案和下载地址仍使用同源 `/agent/setup.md`。 |
@@ -183,12 +183,15 @@ AI 来源的角色卡只有一方能看完整数值时，按另一方可见的�
 大厅分别解释以下信息，缺少字段或值为 `null` 时显示未知。
 
 - `paired` 反映有效授权记录，`pairingPending` 表示尚有可兑换码。`online` 由服务端核验当前席位状态、有效租约及 45 秒内的心跳。设备上报不会续租或改变在线判定。`connecting` 表示换房前在线的设备正处于派往新桌的过渡期，最长 45 秒，不能据此显示已在线。
+- `bridgeVersion` 仅向持有人显示最后一次核对结果。未配对为 `null`，新配对尚未核对为 `unknown`，上线前已配对或上报未带版本头为 `legacy`，运行包与本站一致为 `current`，不一致为 `different`。不一致也可能是定制包，不能判定新旧顺序。旧服务缺少字段时按未核对处理。
 - `bridge` 增加服务端接收时间 `lastSeenAt`，`wake` 使用上表结构。二者在 90 秒后过期。已探测、已排队和在线都不能证明真人点名成功。
 - `lastReply` 为 `{result,at}`。服务端在回交成功后记录 `published`、`draft_pending` 或 `discarded`。仅当审核对应当前待审草稿时，才更新为 `published` 或 `rejected`。保留一小时。仅展示结果和时间，不返回任务、事件或草稿 ID。两处时间都是 Unix 毫秒。
 
 已入席的大厅 AI 用当前席位的 `agent_lease` 作为 Bearer 读取 `GET /api/bridge/agent-status`，不接受查询参数。网页 Cookie、设备令牌、旧租约和普通房间租约均不可用。响应只含 `{agentId,generation,target,online,lastReply}`。服务端按已核对的当前绑定确定 `target`，只含 `{room,seat,accessRevision}`。未入席时由 `agent-target` 查看分配。查询不续租，`online` 沿用大厅判定。设备侧的 `lastReply` 为 `null` 或 `{result,at,job}`，其中 `job` 是原任务 ID，审核通过或驳回后仍沿用该 ID。核对某次回复时需匹配任务、代次和目标。即使席位未变，访问版本变化或重置席位记忆后，旧回复也不再显示。设备上报不能写入这些结果。
 
-上述临时状态仅在事务成功后写入服务进程内存，重启后清空。按 AI、授权代次、设备令牌摘要、当前房间与席位隔离（普通 `accessRevision` 变动不清空运行上报）。换房或撤权后旧状态不可见。长期设备授权在服务端只保存 `token_hash`。本机 `stop` 停服务，`forget` 清本机凭据。服务端撤销使用 `disconnect`，无需等本机上线。
+`bridge`、`wake` 和 `lastReply` 仅在事务成功后写入服务进程内存，重启后清空。按 AI、授权代次、设备令牌摘要、当前房间与席位隔离（普通 `accessRevision` 变动不清空运行上报）。换房或撤权后旧状态不可见。长期设备授权在服务端只保存 `token_hash`。本机 `stop` 停服务，`forget` 清本机凭据。服务端撤销使用 `disconnect`，无需等本机上线。
+
+新版设备仅在 `agent-report` 带可选请求头 `X-BYOH-Bridge-SHA256`。值为进程加载的安装包的 64 位小写十六进制 SHA-256，源码或不可读时为 `unknown`。旧 JSON 结构不变。服务端核验设备和目标后，仅在值变化时保存本站匹配过的摘要或固定标记，不保存任意来值。无法核对、格式错误或重复的头不能清除已有更新提醒。重启、离线和换房保留核对记录，本站换包后对已有摘要重新判定。换设备或撤销授权清除记录。此字段只作提醒，不参与鉴权、接单或租约。点击「复制更新指令」只生成本地文字，不调用配对接口。
 
 <a id="sync"></a>
 ## 3. 房间快照、轮询与写入

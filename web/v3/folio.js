@@ -402,6 +402,7 @@ async function show(intent = "") {
             bar,
             nav,
             rooms,
+            bridgeUpdates: session.bridgeUpdates,
             user,
             current,
             visitRoom,

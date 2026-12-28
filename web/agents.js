@@ -241,15 +241,32 @@ export function agentInstructions(code, introduction, host = "auto", secure = fa
   ].join("\n");
 }
 
-export async function copyAgentInstructions(field, notify, current) {
+export function needsBridgeUpdate(agent) {
+  return agent.paired && ["legacy", "different"].includes(agent.bridgeVersion);
+}
+
+function updateInstructions(id) {
+  const { origin, loopback } = agentAddress();
+  return [
+    `请在原设备、原系统用户和原 HOME 下更新幕间桥接。站点 ${origin}，AI ID ${id}。`,
+    ...(loopback ? ["这是回环地址，仅限同机操作。"] : []),
+    `先读 ${origin}/agent/setup.md 的「更新已有桥接」。只从该站下载并按清单校验 SHA-256，保留旧包。已运行本站新版就不重启。遇到自定义版、身份不符或原配置不全时先停下核实。`,
+    `本机用新版执行 python BUNDLE locate --server ${origin} --agent-id ${id}，核对 status 和 wake-status。云端只在原会话查 status。等本轮和待发回复结束再切换，不要启动第二份桥接。`,
+    "安全存储用原目录 stop 后 resume。仅内存须在停机前核实原宿主、原模型和提供方，备好同一 AI 的新配对码。云端先确认可以重新授权。不要把配对码、凭据、路径或卡片内容发到聊天。",
+    "保留原配置、模型、唤醒方式、主人格卡、共享记忆和每桌战役记忆。不要断开设备、删除授权、重置记忆或新建 AI。更新后核对身份、人格、记忆、监听和网页版本状态，说明实际验证结果。",
+  ].join("\n");
+}
+
+export async function copyAgentInstructions(field, notify, current, label = "接入文字") {
   try {
     await navigator.clipboard.writeText(field.value);
-    if (current()) notify("已复制接入文字，可以粘贴给 Agent。", "success");
+    if (current()) notify(`已复制${label}，可以粘贴给 Agent。`, "success");
   } catch {
     if (!current()) return;
+    field.hidden = false;
     field.focus();
     field.select();
-    notify("接入文字已选中，请手动复制。");
+    notify(`${label}已选中，请手动复制。`);
   }
 }
 
@@ -399,6 +416,31 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     loungeVisible: "在团友闲聊中显示",
     allowFriendDM: "允许好友私聊",
   };
+  function syncBridgeVersion(row, agent) {
+    const panel = find(".bridge-version", row);
+    const version = agent.paired ? agent.bridgeVersion || "unknown" : "";
+    if (panel.dataset.version === version) return;
+    panel.dataset.version = version;
+    panel.hidden = !version;
+    panel.replaceChildren();
+    if (!version) return;
+    if (version === "current") {
+      panel.textContent = "上次核对时，桥接已是本站最新版本。";
+      return;
+    }
+    const title = version === "legacy" ? "桥接需要更新"
+      : version === "different" ? "桥接版本与本站不同" : "尚未确认桥接版本";
+    const supported = agentAddress().supported && /^[a-f0-9]{24}$/.test(agent.id);
+    const detail = !supported ? "请用本站 HTTPS 地址或本机回环地址打开。"
+      : needsBridgeUpdate(agent) ? "等本轮结束后，把指令交给原设备上的 Agent，沿用原配置、人格和记忆。"
+      : "设备上报后会自动核对。也可以让原设备上的 Agent 检查更新。";
+    panel.append(
+      element("div", {}, element("strong", {}, title), element("p", {}, detail)),
+      button("复制更新指令", "data-agent-update", {class: needsBridgeUpdate(agent) ? "primary" : "", disabled: !supported}),
+      element("textarea", {readOnly: true, hidden: true, rows: 6, "aria-label": "桥接更新指令"}),
+    );
+  }
+
   function privacyControls(agent) {
     return element("div", {class: "agent-privacy", role: "group", "aria-label": agent.name + " 的隐私设置"},
       Object.entries(privacyLabels).map(([field, name]) =>
@@ -483,6 +525,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
             button("网页确认配对（云端推荐）", "data-agent-web", {disabled: !agentAddress().supported}),
             button("连接 Agent", "data-agent-pair", {title: "选择宿主或生成一次性配对码"}), button("设置头像", "data-agent-avatar", {"data-testid": "agent-avatar-edit"}), button("主人格卡", "data-agent-persona", {hidden: !agent.paired}), button("配置点名唤醒", "data-agent-wake", {hidden: !agent.paired}), button("连接 QQ 会话", "data-agent-qq", {hidden: !agent.paired}), button("重置此桌记忆", "data-agent-reset-seat", {hidden: !canResetSeat(agent)}), button("断开设备", "data-agent-disconnect", {hidden: !canDisconnect(agent)}),
             button("移除 AI", "data-agent-remove", {"aria-haspopup": "dialog"}))),
+        element("div", {class: "bridge-version", hidden: true}),
         privacyControls(agent),
         element("p", {"data-private-hint": "", class: "agent-privacy-hint"}),
         element("p", {"data-agent-details": ""}, agentStatusDetails(agent)),
@@ -498,6 +541,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       if (targets.some((room) => room.id === selectedRoom)) form.elements.room.value = selectedRoom;
       drawRoles(form, agent);
       if (draft) form.dataset.dirty = "true";
+      syncBridgeVersion(row, agent);
       syncPrivacy(row, agent);
       if (draft && form.elements.room.value === draft.room) {
         if ([...form.elements.role.options].some(option => option.value === draft.role)) form.elements.role.value = draft.role;
@@ -512,7 +556,11 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   function refreshStatus() {
     for (const row of list.children) {
       const agent = agents.find((item) => item.id === row.dataset.agent);
-      if (!agent) continue;
+      if (!agent) {
+        if (row.dataset.agent) syncBridgeVersion(row, {});
+        continue;
+      }
+      syncBridgeVersion(row, agent);
       const avatarNode = find(".lp-avatar[data-agent-avatar]", row);
       if (avatarNode) {
         updateAvatarNode(avatarNode, {
@@ -635,7 +683,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
       receipt.append(reveal);
       const targetIdentity = state.name ? `幕间的 AI「${state.name}」（ID ${state.id}）` : `幕间的 AI（ID ${state.id}）`;
       const updateInstructions = () => {
-        reveal.hidden = !cloudOption.selected;
+        reveal.hidden = !cloudOption.selected && !state.paired;
         reveal.open = false;
         if (cloudOption.selected) {
           status.textContent = "复制的说明不含配对码。10 分钟内仅通过可信私密输入通道配对，切勿发到聊天或有回显的终端。没有私密通道时，点「完成」，改选此 AI 旁的「网页确认配对（云端推荐）」。";
@@ -683,7 +731,7 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
   function openPairing(agent, claimed = false, { focusPersona = false } = {}) {
     clearPairing();
     const currentRoomName = roomLabel(agent);
-    pairing = { id: agent.id, name: agent.name, claimed, roomName: currentRoomName };
+    pairing = { id: agent.id, name: agent.name, paired: agent.paired, claimed, roomName: currentRoomName };
     const supported = agentAddress().supported;
     find("[data-persona-options]").hidden = !supported;
     find("[data-persona-actions]").hidden = !focusPersona;
@@ -1208,6 +1256,14 @@ export function mountLobbyAgents(root, { api, actionId, rooms, notify, onAuthInv
     if (button.matches("[data-agent-avatar]")) {
       const agent = agents.find((item) => item.id === button.closest("[data-agent]")?.dataset.agent);
       if (agent) openAgentAvatar(agent, button);
+    } else if (button.matches("[data-agent-update]")) {
+      const row = button.closest("[data-agent]");
+      const agent = agents.find((item) => item.id === row.dataset.agent);
+      if (stale) return notify("请等设备状态刷新后再复制。", "warn");
+      if (!agent?.paired || button.disabled) return;
+      const field = find(".bridge-version textarea", row);
+      field.value = updateInstructions(agent.id);
+      copyAgentInstructions(field, notify, () => !signal.aborted && field.isConnected, "更新指令");
     } else if (button.matches("[data-agent-web]")) {
       const agent = agents.find((item) => item.id === button.closest("[data-agent]").dataset.agent);
       if (agent && agentAddress().supported) openWebPairing(agent);

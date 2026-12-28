@@ -27,6 +27,21 @@
 .club-count { font:500 20px/1 var(--font-mono); color:var(--subtle); }
 .club-actions { margin-bottom:6px; }
 .club-actions button { min-width:126px; }
+.bridge-reminder:not([hidden]),.bridge-version:not([hidden]) {
+  display:flex; align-items:center; gap:10px; padding:14px 18px; font-size:15px;
+  background:var(--accent-soft); color:var(--pine); border-radius:var(--radius-md);
+}
+.bridge-reminder { margin:0 0 24px; }
+.bridge-reminder strong { text-wrap:balance; }
+.bridge-reminder:not([hidden]) { padding-inline:clamp(12px,3vw,18px); }
+.bridge-reminder span { display:flex; align-items:center; gap:6px; margin-left:auto; white-space:nowrap; font-size:14px; }
+.bridge-reminder:hover span { text-decoration:underline; }
+.bridge-version:not([hidden]) { flex-wrap:wrap; margin-top:16px; }
+.bridge-version>div { flex:1 1 280px; }
+.bridge-version p { margin:4px 0 0; font-size:14px; line-height:1.6; color:var(--ink-secondary); }
+.bridge-version textarea { width:100%; font-size:14px; line-height:1.6; resize:vertical; }
+.bridge-version[data-version="unknown"] { background:var(--paper); }
+.bridge-version[data-version="current"] { padding:0; background:none; font-size:14px; color:var(--ink-secondary); }
 .club-toolbar { padding-bottom:13px; border-bottom:1px solid var(--hairline); margin-bottom:26px; }
 .status-filter { gap:25px; margin-right:auto; }
 .status-filter button { font-size:15px; color:var(--subtle); font-weight:500; }

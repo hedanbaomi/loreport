@@ -71,6 +71,31 @@ def fixture(rid="room", revision=7):
 
 
 class SQLiteUpgradeTests(unittest.TestCase):
+    def test_v6_marks_only_previously_paired_devices_and_preserves_their_state(self):
+        db = self.connect()
+        with db.transaction(True) as con:
+            con.execute("ALTER TABLE agent_accounts DROP COLUMN bridge_build")
+            for name, token in (("online", "first"), ("offline", "second"), ("never", None)):
+                con.execute(
+                    """INSERT INTO agent_accounts(id,owner,name,persona,token_hash,dm_seen,generation,active_room)
+                       VALUES(?,?,?,?,?,?,?,?)""",
+                    (name, "owner", name, "persona", token, 123 if name == "online" else 0, 17, "room"),
+                )
+            before = [dict(row) for row in con.execute("SELECT * FROM agent_accounts ORDER BY id")]
+            con.execute("PRAGMA user_version=6")
+        db.close()
+        upgraded = self.connect()
+        with upgraded.transaction(True) as con:
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            after = [dict(row) for row in con.execute("SELECT * FROM agent_accounts ORDER BY id")]
+            self.assertEqual([row.pop("bridge_build") for row in after], [None, "legacy", "legacy"])
+            self.assertEqual(after, before)
+            con.execute("UPDATE agent_accounts SET bridge_build=? WHERE id='offline'", ("a" * 64,))
+        upgraded.close()
+        with self.connect().transaction() as con:
+            row = con.execute("SELECT bridge_build FROM agent_accounts WHERE id='offline'").fetchone()
+            self.assertEqual(row[0], "a" * 64)
+
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

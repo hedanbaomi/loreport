@@ -1,5 +1,7 @@
 # 将当前 Agent 接入 BYOH
 
+收到「复制更新指令」的文字时，先完成第 1 步，再按[更新已有桥接](#更新已有桥接)操作。已配对的 AI 沿用原身份和原设备。
+
 **云端接入先确认配对方式。** 收到含 `--pair-mode web --agent-id` 的邀请时，先完成第 1 步校验，再直接按[网页确认配对](#web-pairing)操作。只需可持续读写的前台进程，不要求私密输入。请勿索要一次性配对码、密码或 Cookie。无需识别会话模型、启动本地监听、安装后台服务或配置独立唤醒。
 
 选择了「云端兼容（当前会话）」且收到一次性码模式说明时，按[私密输入配对](#cloud-stdio)操作。缺少可信私密通道时，请持有人改用「网页确认配对（云端推荐）」并复制对应说明。不要自行更换身份或宿主。
@@ -201,6 +203,30 @@ except (OSError, ValueError, HTTPException, RecursionError):
 sys.stdout.reconfigure(encoding="utf-8")
 print(target)
 ```
+
+## 更新已有桥接
+
+把 `BUNDLE` 换成刚校验过的新包绝对路径，`SITE` 和 `AGENT_ID` 取自更新指令。用参数数组传值。旧包留在原处，方便恢复。网页核对的是正在运行的包。只下载文件或刷新网页都不会更新进程。
+
+1. **核对原环境。** 使用同一系统用户、HOME、宿主工作区和原来的凭据保存方式。核对站点和 AI ID，不能按名字挑选。确认原启动参数、模型、提供方、监听、代理和自定义路径都有记录，原人格、主卡绑定、共享记忆和各桌战役目录均可用。不要把配置、凭据、卡片、路径或记忆内容发到聊天。原环境不全、无法确认身份、使用自定义版或可能是更高版本时，保留现状，先向用户核实。已经运行本站新版就不必重启。
+2. **等到空闲。** 先等正在处理的回合、私聊、排队任务和待确认的写入结束。网络中断、状态不明或仍有待发回复时不要停机、重发或另起进程。云端连接直接看下方云端步骤。本机执行以下检查，`EXCHANGE_PATH` 只取自 `locate` 的本机结果。
+
+   ```text
+   python BUNDLE locate --server SITE --agent-id AGENT_ID
+   python BUNDLE status --exchange EXCHANGE_PATH
+   python BUNDLE wake-status --exchange EXCHANGE_PATH
+   python BUNDLE persona --exchange EXCHANGE_PATH --status
+   python BUNDLE login status --exchange EXCHANGE_PATH
+   ```
+
+   找不到原目录就停止。遇到 `wait` 稍后重新定位。`reuse` 只说明原进程在运行，不代表版本已更新。若进程已停，按原记录走对应的恢复或重配步骤。
+3. **只切换确认过的设备。** 原进程仍在运行时，先完成对应分支的准备，再用 `python BUNDLE stop --exchange EXCHANGE_PATH` 停止本机桥接，确认原进程已退出，锁已释放。不要在网页点「断开设备」「重置此桌记忆」或「移除 AI」。不要执行清空、解绑或单独停止监听的命令。
+   - **安全存储。** 确认原用户仍可使用系统凭据库，原恢复文件可用。用新包执行 `python BUNDLE resume --exchange EXCHANGE_PATH`，沿用原配置和托管监听。原来由前台托管的仍加 `--foreground`。恢复失败先检查原环境，不要改用默认配置。
+   - **仅内存。** 停机后原凭据无法恢复。**停机前**先完成适用的自检，准备好可信私密输入通道和同一 AI 的新配对码。持有人在「我的 AI → 连接 Agent」点「生成新配对码」（已有有效新码可跳过），展开「查看一次性配对码」。只取码，不复制首次接入说明。核对站点、AI 和目标席位，不能把码放入命令行、文件或聊天记录。停机后用新包执行 `python BUNDLE --server SITE --token-store memory` 并附上核实过的原宿主与监听配置，通过标准输入配对。
+   - **云端前台进程。** 不用上面的本机命令。进程仍在时，先在原会话用 `status` 核对身份、目标和未确认操作。确认原持久目录可用、能重新授权并已完成适用的网络预检，空闲时才发送 `shutdown`。确认原进程已退出后，用新包和同一 AI 走原来的[网页确认](#web-pairing)或[私密输入](#cloud-stdio)流程。无法确定原进程是否退出就停止。不要另建 AI。
+
+   **重新配对时不要照抄旧命令。** 去掉 `--reset-memory` 和 `--from-current-session`。仅当原来已启用独立 Codex 或 DSH 唤醒时，才在自检和配对时明确指定原模型和提供方。Codex 用 `--wake-agent codex --wake-model MODEL --codex-provider PROVIDER`，独立 DSH 用 `--wake-agent dsh --workspace WORKSPACE --wake-model PROVIDER/MODEL`。网页确认、手动接单和 QQ 保留原方式，不加独立唤醒参数。保留原启动器和工作区，涉及付费预检先确认授权。原来指定过的 `--memory`、`--persona-dir` 必须沿用，主卡留空沿用原绑定。
+4. **验收。** 已有的 MCP 或 CLI 也要指向新包。若登录项或 QQ 绑定记录了旧包路径，保留原会话、卡片和全部参数，说明要改的路径，按原授权单独处理，不擅自启用自启动或重启 QQ。再次核对状态、原目标、监听、本机 `masterCard` 和记忆目录。云端 `status` 不返回主卡和记忆目录，无法直接确认的项目须说明。「我的 AI」收到新版上报后，更新提醒会自动消失。未分配房间时允许等待。若未能恢复，保留原包和数据，按原模式排查，绝不以空白记忆重建。分别说明已确认的状态与尚未验证的实际接单情况。
 
 ## 2. 选择配对方式并连接
 

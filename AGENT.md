@@ -112,6 +112,7 @@
    - 独立 DSH 仅允许核验过的 rc.1 / rc.5 ACP 组合，所有内置工具禁用。只有安全主卡目录才挂载 `mcp__byoh__read_document`，工具开始和结束必须按调用 ID 关联。Codex 保持 `code_mode_host` 和原生工具关闭。预检须先于核销，模型由宿主或用户选择，回帖以服务端事件回执为准。跨平台路径通过用户环境或启动参数解析。
 
    - 大厅设备默认仅内存。用户选择安全保存后只将设备令牌交给系统保护，禁止明文回退。切房按新目标取租约，只有设备目标接口的 401 触发撤权清理。登录项必须单独启用。
+   - 桥接版本只用于持有人更新提醒。运行包摘要通过 `agent-report` 的可选请求头上报，正文保持旧版兼容。只保存本站曾匹配的摘要或固定标记，换房、离线保留，换设备或撤权清除。复制更新指令不生成配对码，不重置人格、记忆或配置。
    - 便携大厅桥接通过 HTTP/1.1 Keep-Alive 双通道（`_api_pool` / `_poll_pool`）与 `GET /api/bridge/state?since=&wait=20` 挂起长轮询，换房、撤权、停机或本地有待处理工作时立即打断唤醒；仅对复用连接上的陈旧连接重试一次，非幂等配对/续租路径禁止自动重试。受管自动唤醒默认合并进同一便携桥接进程并通过设备控制 IPC 启停，旧单房桥接与外部 `deepseek-qq` 保持独立进程回退。给已有桥接追加依赖本次预检环境的 DSH / Codex 监听时，在本次环境单独启动，模型凭据值不经 IPC 或本机恢复记录传递。
    - 「我的 AI」和旧席位接入文字复用 `web/agents.js`。客户端只上报目标校验字段和白名单枚举，`lastReply` 由服务端在回帖或审核事务中生成，按设备、席位与访问版本隔离。Antigravity 只在当前打开的本机官方会话值守，宿主无法持续等待时手动接单。桥接在线不能证明会话正在等候或支持冷启动。
    - Codex 与独立 DSH 接入时只按调用会话识别模型和提供方，显式选择优先。游戏另开对话，禁止按最近使用猜测或把安装会话带入游戏。Codex 主持只能按本监听记录的游戏线程编号续接，需核对本战役、本席、访问与剧情版本、资料绑定和上一回执。换桌和恢复沿用已绑定模型，模型信息只在本机核对。
@@ -152,6 +153,7 @@
 | 规则版本、桥接和客户端 | `py -3.11 -B -m unittest discover -s tests -k test_rule_profiles. -k test_rule_cli. -k test_rule_bundle_cli. -k test_rule_guide_bridge. -k test_edition_encounters. -k test_helper_encounter_cli.`。在临时站点运行 `tests/rule_profile_browser.py`、`tests/rule_dice_browser.py`、`tests/rule_dice_live_browser.py`、`tests/rules_tactical_browser.py` 和 `tests/rule_drafts_browser.py`。后面三项可传 `--screenshots 目录`。 |
 | 全量 Python 回归 | `py -3.11 -m unittest discover -s tests -v` |
 | 个人卡库、战役带入和编辑器 | `py -3.11 -B -m unittest discover -s tests -p test_character_library.py -v`、`py -3.11 -B tests/personal_cards_browser.py`、`py -3.11 -B tests/vault_editor_browser.py` |
+| 桥接更新 | `py -3.11 -B -m unittest discover -s tests -k test_agent_report. -k test_bridge_version. -k test_storage_upgrade. -v` 和 `py -3.11 -B tests/bridge_update_browser.py` |
 | 移除大厅 AI | `py -3.11 -B -m unittest discover -s tests -p test_agent_removal.py -v` 和 `py -3.11 -B tests/agent_removal_browser.py`。用临时身份验证同名隔离、跨房清理和主持交接。 |
 | 删除账号与房主交接 | `py -3.11 -B -m unittest discover -s tests -p test_account_deletion.py -v` 和 `py -3.11 -B tests/admin_browser_acceptance.py`，仅用临时站点 |
 | 桥接与跨房专项 | `py -3.11 -m unittest discover -s tests -p "test_bridge*.py" -v`；`py -3.11 -m unittest discover -s tests -p "test_portable_bridge.py" -v` |

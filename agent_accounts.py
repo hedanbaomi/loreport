@@ -124,6 +124,22 @@ def _lease_online(con, state, seat):
     )
 
 
+def _bridge_version(build, runtime):
+    if build in ("legacy", "different"):
+        return build
+    if not build or not runtime or not runtime.bridge_sha256:
+        return "unknown"
+    return "current" if build == runtime.bridge_sha256 else "different"
+
+
+def bridge_update_count(con, owner):
+    rows = con.execute(
+        "SELECT bridge_build FROM agent_accounts WHERE owner=? AND token_hash IS NOT NULL",
+        (owner,),
+    )
+    return sum(_bridge_version(row[0], con.runtime) in ("legacy", "different") for row in rows)
+
+
 def public_agent(con, account):
     state, seat = _assignment(con, account)
     key = _runtime_key(account, state, seat) if account["token_hash"] else None
@@ -151,6 +167,7 @@ def public_agent(con, account):
         "online": _lease_online(con, state, seat),
         "connecting": connecting,
         "paired": bool(account["token_hash"]),
+        "bridgeVersion": _bridge_version(account["bridge_build"], runtime) if account["token_hash"] else None,
         "bridge": report["bridge"] if report else None,
         "wake": report["wake"] if report else None,
         "lastReply": {k: reply[k] for k in ("result", "at")} if reply else None,
@@ -537,7 +554,7 @@ def _disconnect(con, account):
     if not account["token_hash"]:
         return set()
     con.execute(
-        "UPDATE agent_accounts SET token_hash=NULL WHERE id=?", (account["id"],)
+        "UPDATE agent_accounts SET token_hash=NULL, bridge_build=NULL WHERE id=?", (account["id"],)
     )
     return _revoke_lease(con, account)
 
@@ -760,7 +777,7 @@ def issue_device(con, account):
         social.revoke_agent(con, account["id"])
     token = "at1_" + secrets.token_urlsafe(32)
     con.execute(
-        "UPDATE agent_accounts SET token_hash=? WHERE id=?",
+        "UPDATE agent_accounts SET token_hash=?, bridge_build=NULL WHERE id=?",
         (digest(token), account["id"]),
     )
     changed = _revoke_lease(con, account)
@@ -867,7 +884,7 @@ def room_wake_health(con, state):
     return health
 
 
-def report(con, account, data):
+def report(con, account, data, *, digests=()):
     if not isinstance(data, dict):
         raise ValueError("上报必须是对象")
     _fields(data, {"generation", "target", "bridge", "wake"})
@@ -944,6 +961,19 @@ def report(con, account, data):
     actual = (target["room"], target["seat"]) if target is not None else None
     if data["generation"] != account["generation"] or actual != expected:
         raise TargetChanged("AI 活动席位已变化，请重新查询")
+    # Keep the site's own known build or a fixed label, never arbitrary client data.
+    # Device identity survives a table move. The live report still expires with its target.
+    site_digest = con.runtime.bridge_sha256
+    build = account["bridge_build"]
+    if not digests:
+        build = "legacy"
+    elif site_digest and len(digests) == 1 and re.fullmatch(r"[0-9a-f]{64}", digests[0]):
+        build = site_digest if digests[0] == site_digest else "different"
+    elif site_digest and build == site_digest:
+        # An unverifiable report cannot establish currency or clear a pending update.
+        build = None
+    if account["bridge_build"] != build:
+        con.execute("UPDATE agent_accounts SET bridge_build=? WHERE id=?", (build, account["id"]))
     con.runtime.save_agent_report(_runtime_key(account, state, seat), bridge, wake_payload)
     return {"ok": True}
 
